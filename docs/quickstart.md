@@ -69,6 +69,10 @@ the issue with a heading and one behavior per bullet:
 - [ ] The sign-in page shows "Wrong password" after a wrong password is submitted
 ```
 
+A bold `**Acceptance criteria**` label or a numbered list works too. Write each
+criterion as its own item: criteria written on the label's own line stop the
+run at collect, naming the forms qare reads (#456).
+
 Commit `.qa/` and the workflow, then open a pull request whose body says
 `Closes #<issue>`. The pipeline boots the app at the base and at the head,
 plans a check per criterion, runs it with no secrets on the machine, and

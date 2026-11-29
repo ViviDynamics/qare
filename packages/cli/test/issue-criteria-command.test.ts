@@ -160,3 +160,27 @@ test('an unknown or repeated flag is a usage error, not an issue path', async ()
   ).toBe(4)
   expect(repeated.lines.join('')).toContain('--out once')
 })
+
+// #456: qare's own issues state criteria under a bold label as a numbered
+// list, which the command read as none, so their runs checked nothing.
+test('reads criteria under a bold label as a numbered list, as qare\'s own issues write them (#456)', async () => {
+  const { dir, paths } = await issues('**Problem.** It said nothing.\n\n**Acceptance criteria**\n1. The run says what it did.\n2. The summary names it.\n')
+  const out = join(dir, 'criteria.json')
+
+  const code = await main(['issue-criteria', '--out', out, ...paths], capture().writer, capture().writer)
+
+  expect(code).toBe(0)
+  expect((JSON.parse(await readFile(out, 'utf8')) as Array<{ text: string }>).map((criterion) => criterion.text)).toEqual(['The run says what it did.', 'The summary names it.'])
+})
+
+test('exits 4 and writes nothing on criteria it cannot read, naming the issue and the forms it reads (#456)', async () => {
+  const { dir, paths } = await issues('Acceptance criteria: the page loads and the form saves.\n')
+  const out = join(dir, 'criteria.json')
+  const err = capture()
+
+  const code = await main(['issue-criteria', '--out', out, ...paths], capture().writer, err.writer)
+
+  expect(code).toBe(4)
+  expect(existsSync(out)).toBe(false)
+  expect(err.lines.join('')).toContain('issue-1.md: the issue states acceptance criteria in a form qare cannot read')
+})

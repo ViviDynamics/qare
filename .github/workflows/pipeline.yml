@@ -590,8 +590,14 @@ jobs:
           done < linked.txt
           # Read here, without a model: an issue that states no criteria (a bug
           # report closed by a one-line fix) has nothing to check, the same
-          # neutral outcome as closing no issue at all.
-          qare issue-criteria --out criteria.json "${issues[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          # neutral outcome as closing no issue at all. One that states them in
+          # a form qare cannot read stops the job (#456), with why in the
+          # summary and as an annotation, not only in the log.
+          if ! qare issue-criteria --out criteria.json "${issues[@]}" 2> issue-criteria.err | tee -a "$GITHUB_STEP_SUMMARY"; then
+            cat issue-criteria.err >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::$(head -c 2000 issue-criteria.err | tr '\n' ' ')"
+            exit 1
+          fi
           if [ ! -f criteria.json ]; then
             echo "criteria=none" >> "$GITHUB_OUTPUT"
             exit 0
