@@ -646,6 +646,88 @@ things hold:
 When the run ends, the pipeline takes its compose projects down, volumes
 included. Images the stack built stay in the runner's cache.
 
+### Signing in to an app that uses OIDC alone
+
+A run's browser reaches the booted app on the one port the stack publishes,
+and nothing else in the stack (#424). An app that signs in only through an
+identity provider (OIDC) cannot send that browser to the provider and back: a
+provider outside the stack would need credentials in the execute job, which
+holds none, and one inside the stack is out of the browser's reach. Without
+help, such an app can be checked only signed out.
+
+The route qare supports today is a sign-in route the app serves only in its QA
+stack. It sets a session for a user the seed planted, the way the provider's
+callback would, and a flow opens it before it does anything that needs a
+signed-in user. qare needs no change for it: the route is the app's, the
+switch is the QA stack's compose file, and the profile tells the planner it is
+there.
+
+Hold the route to these rules, because it signs anyone in who can reach it:
+
+- It answers only when an environment variable that only `compose.qa.yaml`
+  sets is there, here `QA_SIGN_IN=1`, and is a plain 404 otherwise. Nothing in
+  the production image, its configuration or its deployment sets that
+  variable, and one of the app's own tests proves the route is off by default.
+- It signs in only users the seed planted for QA, by an identifier the seed
+  chose, and refuses any other. It takes no password and no token, so the
+  profile seeds no secret for it.
+- It sits under a path no real route uses, here `/__qa/sign-in`, so a stray
+  request in production fails loudly rather than reaching something real.
+
+The profile needs no `app.login` and no `fixtures/` directory for it (#422):
+
+```yaml
+# .qa/config.yml
+app:
+  boot: { compose: compose.qa.yaml, service: web }
+  health: { http: "http://localhost:8000/healthz", timeout: 120s }
+  seed: { command: "docker compose -p qare-{{run.id}} -f compose.qa.yaml exec -T web python -m app.seed_qa" }
+stubs: []
+visual: { widths: [1280], themes: [light] }
+suites: []
+```
+
+```yaml
+# compose.qa.yaml
+services:
+  web:
+    build: .
+    ports: ["127.0.0.1:${QARE_APP_PORT:-8000}:8000"]
+    environment:
+      QA_SIGN_IN: "1"    # the QA-only sign-in route answers in this stack and nowhere else
+```
+
+`QA.md` tells the planner how a flow signs in:
+
+```markdown
+## Signing in
+
+The app signs in only through OIDC, which a run cannot reach. In the QA stack,
+open /__qa/sign-in?user=owner@qa.test first: it signs in the owner the seed
+planted and lands on /dashboard. There is no password sign-in.
+```
+
+The planner then opens the route at the start of every flow that needs a
+signed-in user, and can prove where it lands with `assertUrl` (#430):
+
+```json
+{
+  "kind": "flow",
+  "name": "the owner sees their portfolio",
+  "actions": [
+    { "action": "open", "url": "/__qa/sign-in?user=owner@qa.test" },
+    { "action": "assertUrl", "path": "/dashboard" },
+    { "action": "assertText", "text": "Portfolio" }
+  ]
+}
+```
+
+What this does not check is the OIDC sign-in itself: the redirect to the
+provider and the callback that turns its answer into a session. Check those in
+the app's own tests. Signing in through an identity provider that runs as a
+stub in the stack, reached by the browser through the stack's relay, is
+tracked in #454.
+
 ### The stack's egress is contained
 
 A booted stack reaches nothing outside its declared stubs (#382). Before
