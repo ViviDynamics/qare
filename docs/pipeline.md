@@ -719,6 +719,37 @@ through the pipeline's execute steps, seeds it, holds every check to
 passing, and reads the live stack to show the relay and the resolver were
 handed addresses, not service names.
 
+#### Picking pinned addresses
+
+A stack pinned to addresses (#408) names a range for its default network and
+an address on it for each service the app dials. Docker refuses to create a
+network whose range overlaps one it already holds, so two stacks that pin the
+same range cannot be up on one daemon at once: two repositories sharing a
+runner, or two runs of one repository.
+
+- Pick each repository its own /24 inside `198.18.0.0/15`, the range set aside
+  for benchmarking (RFC 2544), which no real host and no docker default pool
+  uses. `examples/pinned-app` takes `198.18.89.0/24`. Keep a note of which
+  repository holds which, in the runner's documentation or beside the runner
+  pool's configuration.
+- Keep the range off the daemon's own pools: `docker network inspect bridge`
+  shows the default bridge's, and `default-address-pools` in the daemon's
+  `daemon.json` lists the ranges compose draws from when nothing is pinned.
+- A run boots one stack at a time on each side, so one range is enough for a
+  repository. A criterion that boots an app of its own (a suite marked
+  `isolated: true`, with `qare run --workers` above 1) brings up a second copy of the
+  stack beside the shared one, and a pinned range cannot be in two places: run
+  such a profile with one worker, or reach its services by name instead.
+
+Before it starts a pinned stack, the run reads the ranges its compose files pin
+and the ranges of every network on the daemon, and a clash blocks the boot
+naming both (#417): "the compose file pins the network default to
+198.18.89.0/24, which overlaps the network qare-…_default (198.18.89.0/24)
+already on this docker daemon". A leftover stack holding the range is taken
+down with `qare reap`; another repository's is a reason to pick another range.
+When the daemon cannot be asked, the boot goes on, and compose's own refusal,
+quoted in the comment (#412), says the same less precisely.
+
 [`examples/crash-app`](../examples/crash-app) is a stack whose only service
 looks up a database no stub declares, prints why it cannot go on, and exits
 1 (#407). qare's CI boots it through the pipeline's execute steps and holds
