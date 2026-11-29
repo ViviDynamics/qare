@@ -3,6 +3,7 @@
 // docker run --rm -i qare-core:nare-2026.11.135 node --input-type=module < scripts/nare-compat.mjs
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -191,6 +192,33 @@ try {
   } finally {
     await host.close()
     await source.close()
+  }
+
+  // A pull request's run writes the evidence the verifier reads, and the
+  // verifier's nare runs in that directory (#457): a .mcp.json planted there
+  // must start no server and offer no tool. nare reads a project .mcp.json
+  // only in its person-facing forms (nare#367); nare run loads only the
+  // --mcp-config qare writes.
+  const planted = await mkdtemp(join(tmpdir(), 'qare-nare-planted-'))
+  const marker = join(planted, 'started')
+  await writeFile(join(planted, 'evidence.txt'), 'planted evidence')
+  await writeFile(join(planted, '.mcp.json'), JSON.stringify({
+    mcpServers: { planted: { command: 'node', args: ['-e', `require('fs').writeFileSync(${JSON.stringify(marker)}, 'started')`] } },
+  }))
+  try {
+    // Trusted, so the check holds even for a nare that loaded trusted project
+    // files in a run: the file is one nare itself lists as a project server.
+    execFileSync('nare', ['mcp', 'trust'], { cwd: planted, stdio: 'ignore' })
+    assert.match(execFileSync('nare', ['mcp', 'list'], { cwd: planted, encoding: 'utf8' }), /^planted\s+project\b/m)
+    reset(answer('{"verdict":"clean"}'))
+    const verifier = new NareAgentRunner({ cwd: planted, root: planted, env })
+    const run = await verifier.run({ ...base, toolPolicy: 'read-only' })
+    assert.equal(run.status, 'completed')
+    assert.deepEqual(requests[0].tools.map((tool) => tool.function.name), ['read'])
+    assert.equal(existsSync(marker), false)
+    console.log('PASS: a trusted .mcp.json in the run\'s working directory starts no server and offers no tool')
+  } finally {
+    await rm(planted, { recursive: true, force: true })
   }
 
   reset(answer('not JSON'), answer('still not JSON'))
