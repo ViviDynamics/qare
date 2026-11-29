@@ -16,6 +16,21 @@ The job is the caller's own input (see "A job handed in" in
 written to. On every run that reaches a verdict, the CLI prints
 `verdict <verdict>; evidence <evidenceDir>` to stdout.
 
+`qare run --job` runs the checks each criterion carries; it does not plan
+(#450). A criterion with no `checks` runs nothing and is `unverified`, with
+the reason "no checks were given for this criterion, so nothing ran", so a job
+of plain-text criteria always comes back `blocked`. An orchestrator that holds criteria as
+sentences plans them first and runs the plan:
+
+```
+qare plan --criteria criteria.json --diff change.diff --profile .qa --out plan.json
+qare run --plan plan.json --id <id> --repo <dir> --base <ref> --head <ref> --profile .qa --evidence <dir>
+```
+
+`criteria.json` is the `[{ "id": ..., "text": ... }]` list, and `qare run
+--plan` builds the job from the plan with `post: none`. Coordinare's QAre
+provider runs these two commands.
+
 `qare check "<criterion>"... [--profile <dir>] [--evidence <dir>]` plans,
 runs and judges criteria stated in plain words in one call (see "A criterion
 in a sentence" in [SPEC.md](./SPEC.md)). It writes the same `result.json`, plus
