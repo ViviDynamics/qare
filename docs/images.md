@@ -214,8 +214,11 @@ fields, prompt caching, thinking cleanup, and safer session saves stay inside
 nare; qare consumes the terminal typed result. The optional TUI is not installed.
 
 To exercise the installed wheel, contract, schema correction, read-only tool
-execution, a prompt past one argument's limit and fail-closed results against
-a local model fixture after building:
+execution, a prompt past one argument's limit, host MCP servers through
+`--mcp-config`, a trusted `.mcp.json` in the run's working directory starting
+nothing (#457: the verifier runs in a directory of evidence a pull request's
+run wrote) and fail-closed results against a local model fixture after
+building:
 
 ```sh
 docker build -f images/core/Dockerfile -t qare-core:nare-2026.11.135 .
