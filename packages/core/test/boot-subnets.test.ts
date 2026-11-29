@@ -77,7 +77,7 @@ test('ranges overlap when either holds an address of the other, and not otherwis
   expect(subnetsOverlap('198.18.89.0/24', '198.18.0.0/16')).toBe(true)
   expect(subnetsOverlap('198.18.0.0/16', '198.18.89.128/25')).toBe(true)
   expect(subnetsOverlap('198.18.89.0/24', '198.18.90.0/24')).toBe(false)
-  expect(subnetsOverlap('10.0.0.0/8', '172.17.0.0/16')).toBe(false)
+  expect(subnetsOverlap('203.0.113.0/24', '198.51.100.0/24')).toBe(false)
   // A range that is not IPv4 is not compared: compose says what is wrong with it.
   expect(subnetsOverlap('fd00::/64', 'fd00::/48')).toBe(false)
   expect(subnetsOverlap('not a range', '198.18.89.0/24')).toBe(false)
@@ -87,7 +87,7 @@ test('a pinned range another network on the daemon already holds blocks the boot
   const run = isolation()
   const { verbs, runCompose } = compose()
   const { runDocker } = daemon([
-    { name: 'bridge', subnets: ['172.17.0.0/16'] },
+    { name: 'bridge', subnets: ['198.19.0.0/16'] },
     { name: 'qare-other-run_default', subnets: ['198.18.89.0/24'] },
   ])
 
@@ -104,7 +104,7 @@ test('a pinned range no network holds boots as before, and an external network i
   const run = isolation()
   const { verbs, runCompose } = compose()
   const { runDocker } = daemon([
-    { name: 'bridge', subnets: ['172.17.0.0/16'] },
+    { name: 'bridge', subnets: ['198.19.0.0/16'] },
     { name: 'shared', subnets: ['198.18.91.0/24'] },
     { name: 'qare-other-run_default', subnets: ['198.18.90.0/24'] },
   ])
@@ -118,7 +118,7 @@ test('a pinned range no network holds boots as before, and an external network i
 test('a stack that pins nothing asks the daemon nothing (#417)', async () => {
   const run = isolation()
   const { runCompose } = compose()
-  const { calls, runDocker } = daemon([{ name: 'bridge', subnets: ['172.17.0.0/16'] }])
+  const { calls, runDocker } = daemon([{ name: 'bridge', subnets: ['198.19.0.0/16'] }])
 
   const outcome = await bootApp(await profile('services:\n  admin:\n    image: admin\n'), { isolation: run, runCompose, runDocker, egressImage: '', probe: async () => ({ ok: true }), pollIntervalMs: 1 })
 
