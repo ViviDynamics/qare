@@ -71,9 +71,15 @@ can point at.
 `qare ingest` reads the sources a manifest names and proposes entries; it
 never writes the ledger. What it does with an issue body:
 
-- It reads the criteria under an "Acceptance criteria" or "Done when" heading,
-  one candidate per plain bullet or checkbox item (`-` or `*`). An issue with no such heading states
-  nothing to check, and contributes no proposal.
+- It reads the criteria under an "Acceptance criteria" or "Done when" label,
+  one candidate per item: a plain bullet or checkbox (`-`, `*` or `+`) or a
+  numbered item (`1.` or `1)`). The label is a Markdown heading, or the words
+  on a line of their own, bold, italic or plain, with or without a colon
+  (#456); the section ends at the next heading or bold label. An issue with no
+  such label states nothing to check, and contributes no proposal. One that
+  writes the label with the criteria on the same line (`Acceptance criteria:
+  the page loads`) is refused naming the forms qare reads, and a pull request
+  that closes it stops red at collect rather than passing with nothing checked.
 - The words are the criterion. The entry's note carries the item's wording
  unchanged, and the wording (normalized) is hashed into the proposed entry's
  id, so the same words are always the same criterion and a reworded rule is a

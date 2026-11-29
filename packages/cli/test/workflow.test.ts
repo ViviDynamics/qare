@@ -180,6 +180,15 @@ test('collect reads the criteria without a model, and an issue that states none 
   expect(section('plan')).not.toContain('--issue')
 })
 
+// #456: an issue that states criteria in a form qare cannot read stops collect
+// red, with why in the summary and as an annotation, never green and unchecked.
+test('collect stops, saying why, on criteria qare cannot read', () => {
+  const collect = section('collect')
+  expect(collect).toContain('if ! qare issue-criteria --out criteria.json "${issues[@]}" 2> issue-criteria.err | tee -a "$GITHUB_STEP_SUMMARY"; then')
+  expect(collect).toMatch(/cat issue-criteria\.err >> "\$GITHUB_STEP_SUMMARY"\n\s+echo "::error::/)
+  expect(collect).toMatch(/echo "::error::[^\n]*"\n\s+exit 1/)
+})
+
 test('the pipeline needs no GitHub CLI on the runner: collect reads a linked issue from the API, and says which one it could not read (#238)', () => {
   // A command position, not the word in a sentence: the start of a line, or after a pipe, a semicolon or `$(`.
   expect(workflow).not.toMatch(/^\s*(.*[|;(&]\s*)?gh\s+[a-z]+\s/m)

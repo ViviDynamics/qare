@@ -7,8 +7,10 @@ import type { PlanCriterionInput } from './plan-step.js'
  * `none-stated`: the issue has no criteria section, so it states nothing to
  * check. `empty-section`: it has the heading and nothing usable under it,
  * which is a malformed statement of criteria rather than an absent one.
+ * `unreadable`: it states criteria in a form qare cannot read, the label with
+ * the criteria on the same line (#456), which must not end green.
  */
-export type IssueCriteriaProblem = 'none-stated' | 'empty-section'
+export type IssueCriteriaProblem = 'none-stated' | 'empty-section' | 'unreadable'
 
 export class IssueCriteriaError extends Error {
   readonly problem: IssueCriteriaProblem
@@ -20,10 +22,37 @@ export class IssueCriteriaError extends Error {
   }
 }
 
-/** The headings this org writes acceptance criteria under. */
-const HEADING = /^#{1,6}\s*(acceptance criteria|done when)\s*$/i
+/** The labels this org writes acceptance criteria under. */
+const LABELS = ['acceptance criteria', 'done when']
 const ANY_HEADING = /^#{1,6}\s+\S/
-const ITEM = /^\s*[-*]\s+(.+?)\s*$/
+/** A line opening with a bold run, `**Problem.**` or `**Notes**`: the start of another labelled part (#456). */
+const BOLD_LABEL = /^\s*(\*\*|__)[^*_\s][^*_]*(\*\*|__)/
+/** A list item: `-`, `*` or `+`, or numbered as `1.` or `1)` (#456). */
+const ITEM = /^\s*(?:[-*+]|\d+[.)])\s+(.+?)\s*$/
+/** The forms qare reads, named when it meets one it cannot. */
+const READ_FORMS =
+  'a heading "## Acceptance criteria" or "## Done when", or the label on a line of its own (bold, italic or plain, with or without a colon), followed by one list item per criterion'
+
+/**
+ * Whether a line is the criteria label alone (#456): a Markdown heading, or
+ * the words on a line of their own, bold, italic or plain, with or without a
+ * colon inside or outside the markup.
+ */
+function isLabel(line: string): boolean {
+  const bare = line
+    .trim()
+    .replace(/^#{1,6}\s*/, '')
+    .replace(/^(\*\*|__|\*|_)(.*?)\1(:?)$/, '$2$3')
+    .replace(/:$/, '')
+    .trim()
+    .toLowerCase()
+  return LABELS.includes(bare)
+}
+
+/** A line that opens with the label and then states criteria on the same line, which qare cannot split (#456). */
+function isInlineLabel(line: string): boolean {
+  return new RegExp(`^\\W*(${LABELS.join('|')})\\W*:\\s*\\S`, 'i').test(line.trim()) && !isLabel(line)
+}
 
 /**
  * The id for a criterion, derived from its wording.
@@ -48,17 +77,19 @@ export function criterionIdFor(text: string): string {
  */
 export function criteriaFromIssue(body: string): PlanCriterionInput[] {
   const lines = String(body ?? '').split('\n')
-  const start = lines.findIndex((line) => HEADING.test(line.trim()))
-  if (start === -1)
-    throw new IssueCriteriaError(
-      'none-stated',
-      'the issue states no acceptance criteria: expected a heading "Acceptance criteria" or "Done when"',
-    )
+  const start = lines.findIndex((line) => isLabel(line))
+  if (start === -1) {
+    // The label with the criteria on the same line is a statement qare cannot
+    // read, not an absent one: ending green would check nothing (#456).
+    if (lines.some((line) => isInlineLabel(line)))
+      throw new IssueCriteriaError('unreadable', `the issue states acceptance criteria in a form qare cannot read: write ${READ_FORMS}`)
+    throw new IssueCriteriaError('none-stated', `the issue states no acceptance criteria: expected ${READ_FORMS}`)
+  }
 
   const criteria: PlanCriterionInput[] = []
   const seen = new Set<string>()
   for (const line of lines.slice(start + 1)) {
-    if (ANY_HEADING.test(line)) break
+    if (ANY_HEADING.test(line) || BOLD_LABEL.test(line)) break
     const item = ITEM.exec(line)
     const text = item?.[1]?.replace(/^\[[ xX]\]\s*/, '').trim()
     if (!text) continue
