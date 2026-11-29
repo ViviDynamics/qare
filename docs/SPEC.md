@@ -1303,26 +1303,45 @@ go green is to edit the requirement.
 ### A job handed in
 
 The smallest possible input, and the one an orchestrator uses. Everything QARE
-needs arrives in one file:
+needs arrives in one file, and `qare run --job <path|->` runs it:
 
 ```yaml
-job:
-  id: card-4821                     # caller's own id, echoed back
-  repo:
-    path: /work/repo                # a checkout the caller already has
-    base: origin/main               # what "before" means
-    head: HEAD                      # what "after" means
-  profile: .qa/config.yml           # or the profile inline
-  post: none                        # none, or a pull request to comment on
-  criteria:
-    - id: card-4821-1
-      text: A host paid over the threshold sees the 1099 notice on the payouts page.
-      proof: flow
-    - id: card-4821-2
-      text: bin/rails test test/payout_tax_test.rb passes.
-      proof: command
-      check: { command: "bin/rails test test/payout_tax_test.rb" }
+id: card-4821                       # caller's own id, echoed back
+repoPath: /work/repo                # a checkout the caller already has
+baseRef: origin/main                # what "before" means
+headRef: HEAD                       # what "after" means
+profile: { path: .qa }              # a .qa/ profile directory, or { inline: ... }
+evidenceDir: /work/evidence/card-4821
+post: none                          # only none is understood for now
+criteria:
+  - id: card-4821-1
+    text: A host paid over the threshold sees the 1099 notice on the payouts page.
+    checks:
+      - kind: flow
+        name: the payouts page shows the 1099 notice
+        actions:
+          - { action: open, url: /payouts }
+          - { action: assertText, text: "1099" }
+  - id: card-4821-2
+    text: bin/rails test test/payout_tax_test.rb passes.
+    checks:
+      - { kind: command, name: payout tax test, run: "bin/rails test test/payout_tax_test.rb" }
 ```
+
+`qare run --job` runs the checks a job carries; it does not plan (#450). A
+criterion with no `checks` runs nothing and comes back `unverified`, with the
+reason "no checks were given for this criterion, so nothing ran", so a job of
+plain-text criteria always ends `blocked`. Criteria an orchestrator holds as sentences are
+planned first, and the plan is run:
+
+```
+qare plan --criteria criteria.json --diff change.diff --profile .qa --out plan.json
+qare run --plan plan.json --id card-4821 --repo /work/repo --base origin/main --head HEAD --profile .qa --evidence /work/evidence/card-4821
+```
+
+`criteria.json` is the `[{ "id": ..., "text": ... }]` list; `qare run --plan`
+builds the job from the plan with `post: none`. A command check in a job names
+its command in `run`, as a job built from a plan does (`docs/schemas.md`).
 
 Rules for this mode:
 
