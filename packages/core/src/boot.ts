@@ -2,12 +2,13 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import http from 'node:http'
 import https from 'node:https'
 import { existsSync } from 'node:fs'
-import { realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { clientCellProblem, startClientCell, type ClientCell } from './client-cell.js'
 import { electronDisplayProblem, type ElectronHost } from './flow-electron.js'
 import { clientExecutableName, isCommandBoot, type CommandBoot, type ComposeBoot, type ProfileApp, type ProfileClient, type QaProfile } from './profile.js'
+import { parse as parseYaml } from 'yaml'
 import { VERSION } from './version.js'
 import { serviceFailed } from './result.js'
 import { parseDurationMs } from './duration.js'
@@ -461,6 +462,88 @@ const EGRESS_CALL_TIMEOUT_MS = 120_000
 
 /** How the boot runs `docker` itself. */
 type RunDockerSeam = NonNullable<BootOpts['runDocker']>
+
+/** An IPv4 range as its first address and mask, or undefined for anything else (#417). */
+function ipv4Range(cidr: string): { base: number; mask: number } | undefined {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/.exec(cidr.trim())
+  if (match === null) return undefined
+  const octets = match.slice(1, 5).map(Number)
+  const bits = Number(match[5])
+  if (octets.some((octet) => octet > 255) || bits > 32) return undefined
+  const address = octets.reduce((sum, octet) => sum * 256 + octet, 0)
+  const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0
+  return { base: (address & mask) >>> 0, mask }
+}
+
+/**
+ * Whether two IPv4 ranges share an address (#417): the shorter mask, applied
+ * to both, gives the same network. A range that is not IPv4 is never said to
+ * overlap: compose says what is wrong with it.
+ */
+export function subnetsOverlap(a: string, b: string): boolean {
+  const left = ipv4Range(a)
+  const right = ipv4Range(b)
+  if (left === undefined || right === undefined) return false
+  const mask = (left.mask & right.mask) >>> 0
+  return ((left.base & mask) >>> 0) === ((right.base & mask) >>> 0)
+}
+
+/**
+ * Why the stack cannot have a range it pins, or undefined (#417). A stack
+ * that reaches its services by address pins its network to a range, and a
+ * network already on the daemon holding an overlapping range, another run's
+ * or another repository's, makes compose refuse to create it, without naming
+ * which. This reads what the stack pins and what the daemon holds, and names
+ * both. Anything it cannot read leaves the check to compose, whose own error
+ * the boot quotes (#412).
+ */
+async function pinnedSubnetClash(app: ComposeApp, isolation: RunIsolation, runDocker: RunDockerSeam): Promise<string | undefined> {
+  // The compose files are read as written, from where compose reads them:
+  // a file that cannot be read or parsed leaves the check to compose.
+  const pinned: Array<{ network: string; name: string; subnet: string }> = []
+  for (const file of [app.boot.compose, ...(app.overrides ?? [])]) {
+    let config: ComposeConfig
+    try {
+      config = (parseYaml(await readFile(resolve(file), 'utf8')) ?? {}) as ComposeConfig
+    } catch {
+      continue
+    }
+    for (const [network, definition] of Object.entries(config.networks ?? {})) {
+      // An external network is already on the daemon: it is not created, so it cannot clash with itself.
+      if (definition === null || typeof definition !== 'object' || (definition.external !== undefined && definition.external !== false)) continue
+      for (const entry of definition.ipam?.config ?? []) {
+        if (typeof entry?.subnet === 'string') pinned.push({ network, name: typeof definition.name === 'string' ? definition.name : `${isolation.project}_${network}`, subnet: entry.subnet })
+      }
+    }
+  }
+  if (pinned.length === 0) return undefined
+  const listed = await runDocker(['network', 'ls', '-q', '--no-trunc'], EGRESS_CALL_TIMEOUT_MS).catch(() => undefined)
+  const ids = listed === undefined || listed.code !== 0 ? [] : listed.stdout.split('\n').map((id) => id.trim()).filter((id) => id !== '')
+  if (ids.length === 0) return undefined
+  const inspected = await runDocker(['network', 'inspect', ...ids], EGRESS_CALL_TIMEOUT_MS).catch(() => undefined)
+  if (inspected === undefined || inspected.code !== 0) return undefined
+  let networks: Array<{ Name?: unknown; IPAM?: { Config?: Array<{ Subnet?: unknown }> | null } | null }>
+  try {
+    networks = JSON.parse(inspected.stdout) as typeof networks
+  } catch {
+    return undefined
+  }
+  const pinnedNames = new Set(pinned.map((entry) => entry.name))
+  for (const entry of pinned) {
+    for (const network of Array.isArray(networks) ? networks : []) {
+      const name = typeof network.Name === 'string' ? network.Name : ''
+      if (pinnedNames.has(name)) continue
+      for (const held of network.IPAM?.Config ?? []) {
+        if (typeof held.Subnet !== 'string' || !subnetsOverlap(entry.subnet, held.Subnet)) continue
+        return (
+          `the compose file pins the network ${entry.network} to ${entry.subnet}, which overlaps the network ${name} (${held.Subnet}) already on this docker daemon, ` +
+          'so compose cannot create it: another run or another repository holds that range; pick one no other stack on the runner pins (docs/pipeline.md, "Picking pinned addresses")'
+        )
+      }
+    }
+  }
+  return undefined
+}
 
 /**
  * The address of each running container of the project on its contained
@@ -1095,6 +1178,11 @@ export async function bootApp(profile: QaProfile, opts: BootOpts = {}): Promise<
   // below starts only once they are built, so it times the boot alone.
   const unbuilt = await buildImages(app, runCompose, isolation, buildEnv)
   if (unbuilt !== undefined) return { kind: 'blocked', ...unbuilt, isolation }
+
+  // A range the stack pins that another network already holds (#417): compose
+  // would refuse it anyway, but without saying which network has it.
+  const clash = await pinnedSubnetClash(app, isolation, opts.runDocker ?? defaultRunDocker)
+  if (clash !== undefined) return { kind: 'blocked', reason: clash, logs: '', isolation }
 
   // The stack's egress (#382): contained before anything of it starts.
   // A stack that did not come up is read before anything takes it down

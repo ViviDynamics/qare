@@ -61,7 +61,7 @@ export function relayOverrideFile(project: string): string {
 
 /** The part of `compose config --format json` the containment reads. */
 export interface ComposeConfig {
-  networks?: Record<string, { external?: unknown } | null> | null
+  networks?: Record<string, { external?: unknown; name?: unknown; ipam?: { config?: Array<{ subnet?: unknown } | null> | null } | null } | null> | null
   services?: Record<string, ComposeService | null> | null
 }
 
