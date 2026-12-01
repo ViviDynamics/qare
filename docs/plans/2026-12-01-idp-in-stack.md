@@ -28,9 +28,9 @@ checks, which open the app's own pages only.
 - A browser stub with no `ports` is reached on port 80.
 
 ## Tasks
-- [ ] 1. Profile: `stubs[].browser` is read as a boolean and refused otherwise: profile tests.
-- [ ] 2. Containment: a browser stub's ports are relay forwards published on 127.0.0.1 with no fixed host port, listed in the plan: stack-egress tests.
-- [ ] 3. Boot: once the relay is up, the boot reads where each browser stub port is published and returns the browser's host map; a port it cannot read blocks the boot: boot-egress tests.
-- [ ] 4. Flow session: the run hands the boot's host map to the flow session, which launches chromium with host resolver rules: flow-playwright and run tests.
-- [ ] 5. Example: examples/oidc-app with a stub provider, an app that signs in only through it, a flow plan, scripts/oidc-boot.sh and a CI step.
-- [ ] 6. Docs: docs/pipeline.md identity provider route and example profile, docs/SPEC.md stub field.
+- [x] 1. Profile: `stubs[].browser` is read as a boolean and refused otherwise: profile tests.
+- [x] 2. Containment: a browser stub's ports are relay forwards published on 127.0.0.1 with no fixed host port, listed in the plan: stack-egress tests.
+- [x] 3. Boot: once the relay is up, the boot reads where each browser stub port is published and returns the browser's host map; a port it cannot read blocks the boot: boot-egress tests.
+- [x] 4. Flow session: the run hands the boot's host map to the flow session, which launches chromium with host resolver rules: flow-playwright and run tests.
+- [x] 5. Example: examples/oidc-app with a stub provider, an app that signs in only through it, a flow plan, scripts/oidc-boot.sh and a CI step.
+- [x] 6. Docs: docs/pipeline.md identity provider route and example profile, docs/SPEC.md stub field.

@@ -218,8 +218,13 @@ app:
 stubs:
   - service: billing
     hosts: ["api.billing-vendor.example"]
-    ports: [8080]                  # optional: ports the stub answers on, when a contained command dials them (#224)
+    ports: [8080]                  # optional: ports the stub answers on, when a contained command or the browser dials them (#224)
     provided_by: { compose_service: billing-stub }
+  - service: identity
+    hosts: ["idp.qa.test"]
+    ports: [9400]
+    browser: true                  # optional: the run's browser reaches it too, through the stack's relay (#454)
+    provided_by: { compose_service: idp }
   - service: mail
     hosts: ["api.mailgun.net"]
     provided_by: { compose_service: mailpit }

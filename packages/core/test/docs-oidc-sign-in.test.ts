@@ -5,7 +5,8 @@ import { BROWSER_FLOW_DRIVER, parsePlan, validateProfileConfig } from '../src/in
 
 // #424: an app that signs in only through OIDC could be checked only signed
 // out. docs/pipeline.md describes how it gets a signed-in session in a run,
-// and the example it gives is held to the loaders here, so it cannot drift.
+// through a provider in the stack (#454) or a QA-only route, and the
+// examples it gives are held to the loaders here, so they cannot drift.
 
 const DOC = readFileSync(new URL('../../../docs/pipeline.md', import.meta.url), 'utf8')
 const HEADING = '### Signing in to an app that uses OIDC alone'
@@ -32,14 +33,14 @@ function block(language: string, marker: string): string {
 }
 
 test('the example profile loads, with no app.login, and its QA.md names the sign-in route (#424)', () => {
-  const profile = validateProfileConfig(parseYaml(block('yaml', '# .qa/config.yml')))
+  const profile = validateProfileConfig(parseYaml(block('yaml', 'stubs: []')))
   expect(profile.app).toBeDefined()
   expect(profile.app?.login).toBeUndefined()
   expect(block('markdown', '/__qa/sign-in')).toContain('/__qa/sign-in')
 })
 
 test('the example compose file turns the route on only in the QA stack (#424)', () => {
-  const compose = parseYaml(block('yaml', '# compose.qa.yaml')) as { services: Record<string, { environment?: Record<string, string> }> }
+  const compose = parseYaml(block('yaml', 'QA_SIGN_IN')) as { services: Record<string, { environment?: Record<string, string> }> }
   expect(Object.values(compose.services).some((service) => service.environment?.QA_SIGN_IN === '1')).toBe(true)
 })
 
@@ -51,6 +52,23 @@ test('the example flow loads against the browser driver and asserts where the si
   expect(actions.some((action) => action.action === 'assertUrl')).toBe(true)
 })
 
-test('the section points at the follow-up for a real identity provider (#424)', () => {
-  expect(section()).toContain('#454')
+test('the identity provider example profile loads, with the provider a stub the browser reaches on its issuer port (#454)', () => {
+  const profile = validateProfileConfig(parseYaml(block('yaml', 'browser: true')))
+  expect(profile.app?.login).toBeUndefined()
+  expect(profile.stubs).toEqual([{ service: 'identity', hosts: ['idp.qa.test'], ports: [9400], browser: true, provided_by: { compose_service: 'idp' } }])
+})
+
+test("the identity provider example compose file publishes none of the provider's ports, and names the stub's host and port as the issuer (#454)", () => {
+  const compose = parseYaml(block('yaml', 'OIDC_ISSUER')) as { services: Record<string, { ports?: string[]; environment?: Record<string, string> }> }
+  expect(compose.services.idp?.ports).toBeUndefined()
+  expect(new URL(compose.services.web?.environment?.OIDC_ISSUER ?? '').host).toBe('idp.qa.test:9400')
+})
+
+test('the identity provider example flow loads against the browser driver and follows the browser to the provider and back (#454)', () => {
+  const check = JSON.parse(block('json', 'QA identity provider')) as Record<string, unknown>
+  const plan = parsePlan({ schemaVersion: '1', criteria: [{ id: 'c1', text: 'a visitor signs in through the provider', checks: [check] }] }, [], BROWSER_FLOW_DRIVER)
+  const actions = (plan.criteria[0] as { checks: Array<{ actions: Array<{ action: string; path?: string }> }> }).checks[0]?.actions ?? []
+  expect(actions.map((action) => action.action)).toEqual(['open', 'click', 'assertText', 'click', 'assertUrl', 'assertText'])
+  expect(actions[4]).toMatchObject({ action: 'assertUrl', path: '/dashboard' })
+  expect(section()).toContain('examples/oidc-app')
 })

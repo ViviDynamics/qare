@@ -648,19 +648,108 @@ included. Images the stack built stay in the runner's cache.
 
 ### Signing in to an app that uses OIDC alone
 
-A run's browser reaches the booted app on the one port the stack publishes,
-and nothing else in the stack (#424). An app that signs in only through an
-identity provider (OIDC) cannot send that browser to the provider and back: a
-provider outside the stack would need credentials in the execute job, which
-holds none, and one inside the stack is out of the browser's reach. Without
-help, such an app can be checked only signed out.
+A run's browser reaches the booted app on the port the stack publishes
+(#424). An app that signs in only through an identity provider (OIDC) sends
+that browser to the provider and back, and the app and the browser must both
+reach the provider by one issuer URL. A provider outside the stack would need
+credentials in the execute job, which holds none. Without help, such an app
+can be checked only signed out.
 
-The route qare supports today is a sign-in route the app serves only in its QA
-stack. It sets a session for a user the seed planted, the way the provider's
-callback would, and a flow opens it before it does anything that needs a
-signed-in user. qare needs no change for it: the route is the app's, the
-switch is the QA stack's compose file, and the profile tells the planner it is
-there.
+There are two routes. The first runs the provider in the stack as a stub the
+browser reaches (#454), so a flow goes through the real redirect and callback.
+The second is a sign-in route the app serves only in its QA stack, which skips
+the provider.
+
+#### Through an identity provider in the stack
+
+Run a stub provider as a service of the QA stack: a mock OIDC server, or a
+small one of your own. Publish none of its ports, and declare it as a stub the
+browser reaches with `browser: true`:
+
+```yaml
+# .qa/config.yml
+app:
+  boot: { compose: compose.qa.yaml, service: web }
+  health: { http: "http://localhost:{{run.app_port}}/up", timeout: 120s }
+  seed: { command: "true" }
+stubs:
+  - service: identity
+    hosts: ["idp.qa.test"]
+    ports: [9400]          # the port in the issuer URL; 80 when none is named
+    browser: true          # the run's browser reaches it too, through the relay
+    provided_by: { compose_service: idp }
+visual: { widths: [1280], themes: [light] }
+suites: []
+```
+
+```yaml
+# compose.qa.yaml
+services:
+  web:
+    build: .
+    ports: ["127.0.0.1:${QARE_APP_PORT:-3000}:3000"]
+    environment:
+      OIDC_ISSUER: http://idp.qa.test:9400
+    depends_on: [idp]
+  idp:
+    image: your-stub-provider   # answers http on 9400 as http://idp.qa.test:9400, and publishes no port
+```
+
+- **The app reaches the provider through the run's resolver**, as it does any
+  stub: `idp.qa.test` is answered with the provider service's address, so the
+  app reads the discovery document and exchanges each code on the stack's own
+  network.
+- **The browser reaches it through the relay.** The relay carries each port
+  the stub names to the provider's service, and publishes it on `127.0.0.1`
+  alone, on a port docker picks, so two runs on one runner never want the
+  same one. Once the relay is up, the run reads where docker published it,
+  and the browser of every flow resolves `idp.qa.test:9400` there. The
+  browser still dials the URL the app gave it, so the provider sees
+  `Host: idp.qa.test:9400` and its own issuer. Only the hosts and ports the
+  stub names resolve; any other name stays unresolved in the browser.
+- **The issuer is http.** The browser trusts no certificate a stub made for
+  itself, so the stub answers http. An app that refuses an http issuer needs a
+  setting its QA stack turns on. The app itself is on `localhost`, so its
+  own cookies behave as they do in development.
+- **Pick names nothing real answers.** `.test` is reserved for this. The
+  provider must accept the app's redirect URI on `localhost` at any port,
+  since the run publishes the app on a free one.
+- **The stack must be contained.** An uncontained stack has no relay, so the
+  browser cannot reach the stub, and the comment says why the stack was not
+  contained. A `browser: true` stub whose `provided_by.compose_service` the
+  stack does not run blocks the boot, naming both.
+
+`QA.md` tells the planner how a flow signs in, and the planner follows the
+browser to the provider and back, proving where it lands with `assertUrl`:
+
+```json
+{
+  "kind": "flow",
+  "name": "sign in through the stack's provider",
+  "actions": [
+    { "action": "open", "url": "/" },
+    { "action": "click", "element": { "role": "link", "name": "Sign in" } },
+    { "action": "assertText", "text": "QA identity provider" },
+    { "action": "click", "element": { "role": "button", "name": "Continue as owner@qa.test" } },
+    { "action": "assertUrl", "path": "/dashboard" },
+    { "action": "assertText", "text": "Signed in as owner@qa.test" }
+  ]
+}
+```
+
+[`examples/oidc-app`](../examples/oidc-app) is an app that signs in only
+through OpenID Connect, beside a stub provider in plain node that publishes
+no port. qare's CI runs the pipeline's execute steps against it in the web
+image, holds this flow and a signed-out one to passing, and checks that the
+relay published the provider's port on loopback alone.
+
+#### Through a QA-only sign-in route
+
+The other route is a sign-in route the app serves only in its QA stack. It
+sets a session for a user the seed planted, the way the provider's callback
+would, and a flow opens it before it does anything that needs a signed-in
+user. qare needs no change for it: the route is the app's, the switch is the
+QA stack's compose file, and the profile tells the planner it is there.
 
 Hold the route to these rules, because it signs anyone in who can reach it:
 
@@ -722,11 +811,10 @@ signed-in user, and can prove where it lands with `assertUrl` (#430):
 }
 ```
 
-What this does not check is the OIDC sign-in itself: the redirect to the
-provider and the callback that turns its answer into a session. Check those in
-the app's own tests. Signing in through an identity provider that runs as a
-stub in the stack, reached by the browser through the stack's relay, is
-tracked in #454.
+What this route does not check is the OIDC sign-in itself: the redirect to
+the provider and the callback that turns its answer into a session. The
+identity provider route above checks both; with this one, check them in the
+app's own tests.
 
 ### The stack's egress is contained
 
@@ -761,7 +849,10 @@ adds an override of its own:
   its service, never to its name, so it works on a daemon that answers no
   embedded DNS (#408). The health check, the checks, a seed or suite that
   execs into a service, and a contained command's gate reach the app
-  exactly as before.
+  exactly as before. A stub the profile marks `browser: true` gets relay
+  ports of its own, on loopback, which the run's browser resolves the
+  stub's hosts to (#454; see
+  [Signing in to an app that uses OIDC alone](#signing-in-to-an-app-that-uses-oidc-alone)).
 
 After the checks the run reads what the resolver recorded. Every name the
 stack looked up that no stub declares refuses the run (`refused: missing
