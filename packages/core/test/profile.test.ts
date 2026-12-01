@@ -91,6 +91,31 @@ test('a stub may declare the ports its service answers on, and a bad port is ref
   expect((await loadProfile(dir)).stubs?.[0]?.hosts).toEqual(['api.billing-vendor.example'])
 })
 
+test('a stub may say the run browser reaches it too, and a value that is not true or false is refused (#454)', async () => {
+  const dir = copiedProfile()
+  const withBrowser = (line: string): string =>
+    fixtureConfig().replace('hosts: ["api.billing-vendor.example"]', `hosts: ["api.billing-vendor.example"]\n${line}`)
+  writeFileSync(join(dir, 'config.yml'), withBrowser('    ports: [9400]\n    browser: true'))
+  expect((await loadProfile(dir)).stubs?.[0]).toEqual({
+    service: 'billing',
+    hosts: ['api.billing-vendor.example'],
+    ports: [9400],
+    browser: true,
+    provided_by: { compose_service: 'billing-stub' },
+  })
+
+  // False is what an absent field means, so the stub reads as one without it.
+  writeFileSync(join(dir, 'config.yml'), withBrowser('    browser: false'))
+  expect((await loadProfile(dir)).stubs?.[0]).toEqual({ service: 'billing', hosts: ['api.billing-vendor.example'], provided_by: { compose_service: 'billing-stub' } })
+
+  for (const line of ['    browser: yes please', '    browser: 1', '    browser: { port: 9400 }']) {
+    writeFileSync(join(dir, 'config.yml'), withBrowser(line))
+    const error = await profileError(() => loadProfile(dir))
+    expect(error.field).toBe('stubs[0].browser')
+    expect(error.message).toContain('stub browser must be true or false')
+  }
+})
+
 test('a base section states what the base side costs: which criteria, and how long (#147)', async () => {
   const dir = copiedProfile()
   writeFileSync(join(dir, 'config.yml'), `${fixtureConfig()}\nbase:\n  criteria: ledger\n  budget: 10m\n`)
