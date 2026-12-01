@@ -104,6 +104,47 @@ test('an injected loader that fails rejects deterministically with the named err
   await expect(session).rejects.toThrow(NOT_INSTALLED_MESSAGE)
 })
 
+/** A chromium that records what each launch asked for, with a page that opens anything. */
+function launchRecorder(): { launches: unknown[]; chromium: unknown } {
+  const launches: unknown[] = []
+  return {
+    launches,
+    chromium: {
+      launch: (options: unknown) => {
+        launches.push(options)
+        return Promise.resolve({
+          newContext: async () => ({ on: () => undefined, newPage: async () => ({ goto: async () => undefined, url: () => 'about:blank', on: () => undefined }) }),
+          close: async () => undefined,
+        })
+      },
+    },
+  }
+}
+
+test("the browser maps each stub host it reaches to the relay's published address, keeping the host it dials (#454)", async () => {
+  const { launches, chromium } = launchRecorder()
+  const session = await makePlaywrightFlowSession({
+    loadPlaywright: async () => ({ chromium }) as never,
+    browserHosts: [
+      { host: 'idp.qa.test', port: 9400, address: '127.0.0.1:49153' },
+      { host: '*.cdn.qa.test', port: 80, address: '127.0.0.1:49154' },
+    ],
+  })
+  await session.page.open('http://localhost:3000/')
+  await session.dispose()
+  expect(launches).toEqual([{ headless: true, args: ['--host-resolver-rules=MAP idp.qa.test:9400 127.0.0.1:49153, MAP *.cdn.qa.test:80 127.0.0.1:49154'] }])
+})
+
+test('a browser with no stub to reach is launched with no host rules (#454)', async () => {
+  const { launches, chromium } = launchRecorder()
+  for (const browserHosts of [undefined, []]) {
+    const session = await makePlaywrightFlowSession({ loadPlaywright: async () => ({ chromium }) as never, ...(browserHosts === undefined ? {} : { browserHosts }) })
+    await session.page.open('http://localhost:3000/')
+    await session.dispose()
+  }
+  expect(launches).toEqual([{ headless: true }, { headless: true }])
+})
+
 test('session screenshots black out the profile masks at capture (#119)', async () => {
   const screenshotOpts: unknown[] = []
   const locators: string[] = []

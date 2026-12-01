@@ -2,7 +2,8 @@ import { mkdtemp, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
-import { missingStubsFromResult, parseResult, renderComment, runJob, type BootOpts, type Job, type QaProfile } from '../src/index.js'
+import { writeFile } from 'node:fs/promises'
+import { missingStubsFromResult, parseResult, renderComment, runJob, type BootOpts, type FlowPage, type Job, type QaProfile, type RunOpts } from '../src/index.js'
 import { NO_EGRESS_IMAGE } from '../src/stack-egress.js'
 
 // #382: a booted stack's egress is contained, what it looked up is read back
@@ -139,6 +140,53 @@ test('a criterion that boots its own stack is held to the stubs too (#382)', asy
   const { result } = await runJob(job, stack([[], [lookup('api.stripe.com', false)]]))
   expect(result.egress?.undeclared).toEqual(['api.stripe.com'])
   expect(result.verdict).toBe('refused')
+})
+
+/** A browser that records what each session was started with, and whose every action succeeds. */
+function recordingBrowser(): { started: Array<Record<string, unknown>>; flowSession: NonNullable<RunOpts['flowSession']> } {
+  const started: Array<Record<string, unknown>> = []
+  const page: FlowPage = {
+    open: async () => {},
+    click: async () => {},
+    type: async () => {},
+    choose: async () => {},
+    waitFor: async () => {},
+    assertText: async () => {},
+    assertElement: async () => {},
+    screenshot: async (path) => writeFile(path, 'png'),
+  }
+  return {
+    started,
+    flowSession: async (opts) => {
+      started.push({ ...opts })
+      return { page, trace: { start: async () => 'trace', stop: async () => {} }, dispose: async () => {}, outbound: () => [] }
+    },
+  }
+}
+
+test("a flow's browser is handed where the relay published each stub it reaches, on the run's stack and on a criterion's own (#454)", async () => {
+  const profile: QaProfile = { ...PROFILE, stubs: [{ service: 'identity', hosts: ['idp.qa.test'], ports: [9400], browser: true, provided_by: { compose_service: 'billing-stub' } }] }
+  const job = await jobFor(profile)
+  const flow = { kind: 'flow' as const, actions: [{ action: 'open' as const, url: '/' }] }
+  job.criteria = [
+    { id: 'shared', text: 'shared', checks: [flow] },
+    { id: 'own', text: 'own', isolated: true, checks: [flow] },
+  ]
+  const boot = stack([[], []])
+  const runCompose = boot.runCompose!
+  let published = 49_152
+  boot.runCompose = async (args, timeoutMs, env) => {
+    if (args.includes('port')) return { code: 0, stdout: `127.0.0.1:${++published}\n`, stderr: '' }
+    return runCompose(args, timeoutMs, env)
+  }
+  const browser = recordingBrowser()
+  const { result } = await runJob(job, { ...boot, flowSession: browser.flowSession })
+  expect(result.criteria.map((criterion) => criterion.outcome)).toEqual(['proven', 'proven'])
+  // Each stack's relay published the stub on a port of its own, and the browser of each is handed its own.
+  expect(browser.started).toEqual([
+    { masks: [], browserHosts: [{ host: 'idp.qa.test', port: 9400, address: '127.0.0.1:49153' }] },
+    { masks: [], browserHosts: [{ host: 'idp.qa.test', port: 9400, address: '127.0.0.1:49154' }] },
+  ])
 })
 
 test('the result loader holds an egress record to its shape (#382)', () => {
