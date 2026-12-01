@@ -28,4 +28,7 @@ test("qare's own profile says plainly what a self-run cannot show", async () => 
   expect(instructions).toContain('runs no model')
   expect(instructions).toContain('Docker the check drives itself')
   expect(instructions).toContain('one runner, with its own clock')
+  // An example's flow belongs to the stack CI boots, never the Wikipedia target (#454's self-run).
+  expect(instructions).toContain('A flow in an app qare boots is out of reach')
+  expect(instructions).toContain("Never run an example's flow")
 })
