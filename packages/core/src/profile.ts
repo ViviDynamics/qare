@@ -222,6 +222,13 @@ export interface ProfileStub {
    * command reaches as http or https alone, which the cell carries anyway.
    */
   ports?: number[]
+  /**
+   * True when the run's browser reaches the stub too (#454), by each of its
+   * hosts, on each of its ports (80 when it names none), through the
+   * contained stack's relay: an identity provider the app sends the browser
+   * to, for one. Absent for a stub only the stack dials.
+   */
+  browser?: true
 }
 
 export interface ProfileVisual {
@@ -1201,6 +1208,7 @@ function parseStub(value: unknown, index: number): ProfileStub {
     if (hosts.some((host) => host.startsWith('*.')))
       fail(`${base}.hosts`, 'a stub that names ports must name each host exactly, not as a wildcard')
   }
+  if (value.browser !== undefined && typeof value.browser !== 'boolean') fail(`${base}.browser`, 'stub browser must be true or false')
   const service = nonEmptyString(value.service, `${base}.service`, 'service name')
   // A stub is a compose service of the stack (#416): one that names none is
   // refused by its name, since no stub is ever read from a file.
@@ -1210,6 +1218,7 @@ function parseStub(value: unknown, index: number): ProfileStub {
     service,
     hosts,
     ...(ports === undefined ? {} : { ports }),
+    ...(value.browser === true ? { browser: true as const } : {}),
     provided_by: { compose_service: value.provided_by.compose_service },
   }
 }

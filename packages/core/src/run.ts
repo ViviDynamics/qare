@@ -23,6 +23,7 @@ import { applicationPathProblem, electronDisplayProblem, makeElectronFlowSession
 import { reapLiveCells, type CellProcess, type CellRecord } from './client-cell.js'
 import { startCommandCell, type CommandCell, type CommandCellOptions } from './command-cell.js'
 import { makePlaywrightFlowSession } from './flow-playwright.js'
+import type { BrowserHost } from './stack-egress.js'
 import { excerptAround, type PlatformLogEntry } from './platform-log.js'
 import { evidenceOf, judgeRun, toBaseSideResults, toSideResults } from './judge.js'
 import { JobValidationError, type Job, type JobCheck, type JobCommandCheck, type JobCriterion, type JobFlowCheck, type JobHttpCheck, type JobProfileGroup, type JobProfileRef, type JobToolCheck, type SeveralProfilesJob, type SingleProfileJob } from './job.js'
@@ -150,7 +151,15 @@ async function settleCheck(run: (attempt: number) => Promise<CheckAttempt>, atte
  * `outbound` lists every connection the session's page attempted, which a run
  * against a target checks against the hosts the profile declares (#122).
  */
-export type FlowSessionFactory = (opts: { masks: string[] }) => Promise<{
+export type FlowSessionFactory = (opts: {
+  masks: string[]
+  /**
+   * Where the browser reaches each stub the profile says it reaches (#454):
+   * the session maps each host and port to its address. Absent when the
+   * run's stack has no such stub, or was not contained.
+   */
+  browserHosts?: BrowserHost[]
+}) => Promise<{
   capabilities?: FlowDriverCapabilities
   page: FlowPage
   trace?: FlowTrace
@@ -879,6 +888,7 @@ async function runSide(job: Job, opts: SideOpts = {}, side?: SideContext): Promi
       visual,
       a11y: a11yContextOf(profile, visual.comparison, side, job.criteria),
       ...(side === undefined ? {} : { tracesRoot: side.tracesRoot }),
+      ...(boot.browserHosts === undefined ? {} : { browserHosts: boot.browserHosts }),
     }
     const egress = new StackEgressLedger()
     const criteria = await runCriteriaAcrossLanes(
@@ -1434,6 +1444,7 @@ async function runProfileGroup(
       visual,
       a11y: a11yContextOf(profile, visual.comparison, side, group.criteria),
       ...(side === undefined ? {} : { tracesRoot: side.tracesRoot }),
+      ...(boot.browserHosts === undefined ? {} : { browserHosts: boot.browserHosts }),
     }
     const ledger = new StackEgressLedger()
     const criteria = await runCriteriaAcrossLanes(
@@ -1503,6 +1514,8 @@ interface FlowContext {
   mcp?: ProfileMcpServer[]
   /** Where traces go; beside the evidence directory when the run names none. */
   tracesRoot?: string
+  /** Where the browser reaches each stub it reaches, through the relay of the stack the criterion runs against (#454). */
+  browserHosts?: BrowserHost[]
 }
 
 /**
@@ -1663,7 +1676,14 @@ async function runOwnBootCriterion(criterion: JobCriterion, ctx: LaneContext): P
     // reaches for is the one this criterion booted, under the project and
     // at the port the shard was given, never the run's shared app (#224).
     const shardCommands = commandCellContextOf(profile, shardIsolation, shardValues, opts)
-    const shardFlow = { ...ctx.flow, ...(shardCommands === undefined ? {} : { commands: shardCommands }) }
+    // So is its relay: the browser reaches the stubs of the criterion's own stack, never the run's (#454).
+    const sharedFlow: FlowContext = { ...ctx.flow }
+    delete sharedFlow.browserHosts
+    const shardFlow = {
+      ...sharedFlow,
+      ...(shardCommands === undefined ? {} : { commands: shardCommands }),
+      ...(boot.browserHosts === undefined ? {} : { browserHosts: boot.browserHosts }),
+    }
     const result = await runCriterion(criterion, job, ctx.rules, shardValues, shardMail, new Artefacts(), shardFlow, ctx.execution, ctx.cache, ctx.policy, ctx.profile?.commands)
     await cleanMail(shardMail, shardValues.mail_address, job.evidenceDir, `mail-cleanup-${criterion.id}.json`, ctx.rules)
     return result
@@ -3029,6 +3049,7 @@ async function runCriterion(
           flow.tracesRoot,
           a11y,
           flow.client,
+          flow.browserHosts,
         )
         evidence.push(...outcome.evidence)
         if (outcome.transient === true) notCacheable = true
@@ -3518,6 +3539,7 @@ async function runFlowCheckJob(
   tracesRoot?: string,
   a11y?: A11yRun,
   client?: FlowClientContext,
+  browserHosts?: BrowserHost[],
 ): Promise<FlowJobOutcome> {
   const inEvidence = (names: readonly string[]): string[] => names.map((name) => `${checkDir}/${name}`)
   if (check.suite !== undefined) {
@@ -3627,7 +3649,7 @@ async function runFlowCheckJob(
   const timeoutMs = check.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS
   let started
   try {
-    started = await factory({ masks })
+    started = await factory({ masks, ...(browserHosts === undefined ? {} : { browserHosts }) })
   } catch (error) {
     // A backend that will not start says nothing about the change: without a
     // browser the flow is unverifiable, which is an outcome and not a failure.

@@ -5,6 +5,7 @@ import { parseSegment, splitSegments } from './locator.js'
 import type { A11yAuditNode, A11yAuditViolation } from './a11y.js'
 import { makePlatformLog, type PlatformLogEntry } from './platform-log.js'
 import { normaliseAriaSnapshot, type SnapshotNode } from './snapshot.js'
+import type { BrowserHost } from './stack-egress.js'
 
 const NOT_INSTALLED_MESSAGE =
   'playwright-core is not installed; flow checks are unverified without a browser backend'
@@ -208,6 +209,17 @@ export function followPage(page: PlaywrightPage, label: string, record: (label: 
   page.on('close', () => record(`${label} closed`))
 }
 
+/**
+ * Chromium's host resolver rules for the stubs a browser reaches (#454):
+ * each host and port is resolved to the relay's published address. Chromium
+ * keeps the URL, so the request still names the stub's own host and port.
+ * Nothing when there is no stub to reach.
+ */
+export function hostRulesArgs(hosts: readonly BrowserHost[] | undefined): { args?: string[] } {
+  if (hosts === undefined || hosts.length === 0) return {}
+  return { args: [`--host-resolver-rules=${hosts.map((entry) => `MAP ${entry.host}:${entry.port} ${entry.address}`).join(', ')}`] }
+}
+
 export class PlaywrightFlowSessionError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options)
@@ -233,6 +245,12 @@ export async function makePlaywrightFlowSession(
     /** Where the accessibility rule engine's source comes from (#149); axe-core by default. */
     loadAxe?: () => Promise<{ source: string }>
     masks?: string[]
+    /**
+     * Each stub host the browser reaches through the stack's relay (#454).
+     * The browser still dials the host and port the page names, and sends
+     * them as the request's host, so the stub sees the URL the app gave it.
+     */
+    browserHosts?: readonly BrowserHost[]
     /** How long an assertion waits for what it names before it fails (#236). */
     assertTimeoutMs?: number
     pollIntervalMs?: number
@@ -276,7 +294,7 @@ export async function makePlaywrightFlowSession(
 
   const start = (): Promise<{ browser: Browser; context: Context; page: BrowserPage }> => {
     starting ??= chromium
-      .launch({ headless: true, executablePath: opts.browserExecutablePath })
+      .launch({ headless: true, executablePath: opts.browserExecutablePath, ...hostRulesArgs(opts.browserHosts) })
       .then(async (browser) => {
         const context = await browser.newContext()
         const record = (url: string): void => {

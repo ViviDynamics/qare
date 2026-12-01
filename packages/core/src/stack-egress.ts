@@ -35,6 +35,8 @@ export const EGRESS_RELAY_SERVICE = 'qare-egress-relay'
 export const CONTAINED_NETWORK = 'qare-contained'
 /** The ordinary network the relay publishes the stack's ports from. */
 export const INGRESS_NETWORK = 'qare-ingress'
+/** Where the relay publishes a port the browser reaches a stub on (#454): the runner's own loopback, never a wider address. */
+export const LOOPBACK = '127.0.0.1'
 /** Where the relay listens for the first published port; each further port takes the next. */
 export const RELAY_FIRST_PORT = 20_000
 
@@ -89,8 +91,24 @@ export type Containment =
       forwards: RelayPlan[]
       /** The contained services that provide a stub, whose addresses the sink is handed before the app starts. */
       stubServices: string[]
+      /** Where the browser reaches each host and port of a stub it reaches (#454): the relay's port for it, published on loopback. */
+      browser: BrowserHost[]
     }
   | { kind: 'uncontained'; reason: string }
+  | { kind: 'blocked'; reason: string }
+
+/** Where the run's browser reaches one host and port of a stub (#454): the loopback address the relay publishes it on. */
+export interface BrowserHost {
+  host: string
+  port: number
+  /** `127.0.0.1:<port>`, the host port the run allocated for it. */
+  address: string
+}
+
+/** How many host ports the relay publishes for the stubs the browser reaches (#454): one for each port of each such stub. */
+export function browserPortsNeeded(stubs: readonly ProfileStub[]): number {
+  return stubs.filter((stub) => stub.browser === true).reduce((count, stub) => count + (stub.ports ?? [80]).length, 0)
+}
 
 /** One port the relay listens on, and the service and port it carries each connection to. */
 export interface RelayPlan {
@@ -121,7 +139,15 @@ function flow(value: unknown): string {
 }
 
 /** The containment of a stack, or why it cannot be contained. */
-export function containmentOf(config: ComposeConfig, opts: { image: string; stubs: readonly ProfileStub[] }): Containment {
+export function containmentOf(
+  config: ComposeConfig,
+  opts: {
+    image: string
+    stubs: readonly ProfileStub[]
+    /** Free host ports on loopback, allocated by the run, one for each port the browser reaches a stub on, in order (#454). */
+    browserPorts?: readonly number[]
+  },
+): Containment {
   if (opts.image === '') return { kind: 'uncontained', reason: NO_EGRESS_IMAGE }
   const services = Object.entries(config.services ?? {})
   for (const name of [EGRESS_DNS_SERVICE, EGRESS_RELAY_SERVICE])
@@ -160,6 +186,26 @@ export function containmentOf(config: ComposeConfig, opts: { image: string; stub
         ...(published === undefined ? {} : { published }),
         ...(typeof port.host_ip === 'string' && port.host_ip !== '' ? { host_ip: port.host_ip } : {}),
       })
+    }
+  }
+
+  // A stub the browser reaches (#454) gets a relay port for each port it
+  // answers on, published on loopback alone, on a host port the run
+  // allocated as it allocates the app's: a port docker picked is not
+  // reachable from a container on the host network on every daemon. The
+  // browser dials the stub on the port the app does, so both name the stub
+  // by one URL.
+  const browser: BrowserHost[] = []
+  const free = [...(opts.browserPorts ?? [])]
+  for (const stub of opts.stubs) {
+    if (stub.browser !== true) continue
+    const service = stub.provided_by.compose_service
+    if (!joined.includes(service)) return { kind: 'blocked', reason: `the browser reaches the stub ${stub.service} through the relay, and the stack has no service ${service} to carry it to` }
+    for (const port of stub.ports ?? [80]) {
+      const published = free.shift()
+      if (published === undefined) return { kind: 'blocked', reason: `no host port was allocated for the browser to reach the stub ${stub.service} on port ${port}` }
+      forwards.push({ listen: RELAY_FIRST_PORT + forwards.length, service, target: port, published: String(published), host_ip: LOOPBACK })
+      for (const host of stub.hosts) browser.push({ host, port, address: `${LOOPBACK}:${published}` })
     }
   }
 
@@ -202,6 +248,7 @@ export function containmentOf(config: ComposeConfig, opts: { image: string; stub
     services: joined,
     forwards: forwards.map(({ listen, service, target }) => ({ listen, service, target })),
     stubServices: joined.filter((name) => provided.has(name)),
+    browser,
   }
 }
 
