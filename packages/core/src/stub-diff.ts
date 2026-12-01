@@ -93,5 +93,7 @@ function sameStub(a: ProfileStub, b: ProfileStub): boolean {
   for (let i = 0; i < aPorts.length; i++) {
     if (aPorts[i] !== bPorts[i]) return false
   }
+  // So is whether the run's browser reaches it (#454): that opens the stub to the browser through the relay.
+  if ((a.browser === true) !== (b.browser === true)) return false
   return (a.provided_by?.compose_service ?? '') === (b.provided_by?.compose_service ?? '')
 }

@@ -118,6 +118,20 @@ describe('flagAddedStubs', () => {
     expect(result.findings).toEqual(['stub-modified-in-change: payments (hosts: api.payments.example)'])
   })
 
+  test('a stub that only becomes one the browser reaches, or stops being one, is a modified stub, and refuses (#454)', () => {
+    const plain = [stub('identity', ['idp.qa.test'])]
+    const reached = [{ ...stub('identity', ['idp.qa.test']), browser: true as const }]
+    for (const [base, head] of [
+      [plain, reached],
+      [reached, plain],
+    ]) {
+      const result = flagAddedStubs(diffStubs(base, head), { requiredServices: ['identity'] })
+      expect(result.findings).toEqual(['stub-modified-in-change: identity (hosts: idp.qa.test)'])
+      expect(result.verdict).toBe('refused')
+    }
+    expect(diffStubs(reached, reached)).toMatchObject({ added: [], removed: [] })
+  })
+
   test('a modified non-required stub is flagged but allowed', () => {
     const diff = diffStubs([stub('mail', ['api.mail.example'])], [stub('mail', ['api.mail-v2.example'])])
     const result = flagAddedStubs(diff, { requiredServices: ['payments'] })
