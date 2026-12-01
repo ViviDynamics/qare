@@ -701,9 +701,9 @@ services:
   network.
 - **The browser reaches it through the relay.** The relay carries each port
   the stub names to the provider's service, and publishes it on `127.0.0.1`
-  alone, on a port docker picks, so two runs on one runner never want the
-  same one. Once the relay is up, the run reads where docker published it,
-  and the browser of every flow resolves `idp.qa.test:9400` there. The
+  alone, on a free port the run picks the way it picks the app's, so two
+  runs on one runner never share one. The browser of every flow resolves
+  `idp.qa.test:9400` there. The
   browser still dials the URL the app gave it, so the provider sees
   `Host: idp.qa.test:9400` and its own issuer. Only the hosts and ports the
   stub names resolve; any other name stays unresolved in the browser.

@@ -172,17 +172,11 @@ test("a flow's browser is handed where the relay published each stub it reaches,
     { id: 'shared', text: 'shared', checks: [flow] },
     { id: 'own', text: 'own', isolated: true, checks: [flow] },
   ]
-  const boot = stack([[], []])
-  const runCompose = boot.runCompose!
   let published = 49_152
-  boot.runCompose = async (args, timeoutMs, env) => {
-    if (args.includes('port')) return { code: 0, stdout: `127.0.0.1:${++published}\n`, stderr: '' }
-    return runCompose(args, timeoutMs, env)
-  }
   const browser = recordingBrowser()
-  const { result } = await runJob(job, { ...boot, flowSession: browser.flowSession })
+  const { result } = await runJob(job, { ...stack([[], []]), allocatePort: async () => ++published, flowSession: browser.flowSession })
   expect(result.criteria.map((criterion) => criterion.outcome)).toEqual(['proven', 'proven'])
-  // Each stack's relay published the stub on a port of its own, and the browser of each is handed its own.
+  // Each stack's relay publishes the stub on a host port allocated for it, and the browser of each is handed its own.
   expect(browser.started).toEqual([
     { masks: [], browserHosts: [{ host: 'idp.qa.test', port: 9400, address: '127.0.0.1:49153' }] },
     { masks: [], browserHosts: [{ host: 'idp.qa.test', port: 9400, address: '127.0.0.1:49154' }] },

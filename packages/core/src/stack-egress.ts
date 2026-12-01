@@ -91,42 +91,23 @@ export type Containment =
       forwards: RelayPlan[]
       /** The contained services that provide a stub, whose addresses the sink is handed before the app starts. */
       stubServices: string[]
-      /** Each host and port of a stub the browser reaches (#454), and the relay port that carries it. */
-      browser: BrowserPlan[]
+      /** Where the browser reaches each host and port of a stub it reaches (#454): the relay's port for it, published on loopback. */
+      browser: BrowserHost[]
     }
   | { kind: 'uncontained'; reason: string }
   | { kind: 'blocked'; reason: string }
 
-/**
- * One host and port the run's browser dials for a stub (#454), and the port
- * the relay listens on for it. Once the relay is up, the run reads where
- * docker published that port, and the browser maps the host and port there.
- */
-export interface BrowserPlan {
-  host: string
-  port: number
-  listen: number
-}
-
-/** Where the run's browser reaches one host and port of a stub (#454): the address docker published the relay's port on. */
+/** Where the run's browser reaches one host and port of a stub (#454): the loopback address the relay publishes it on. */
 export interface BrowserHost {
   host: string
   port: number
-  /** `127.0.0.1:<port>`, as `compose port` said it. */
+  /** `127.0.0.1:<port>`, the host port the run allocated for it. */
   address: string
 }
 
-/**
- * The address `compose port` printed for a browser port (#454), or undefined
- * when it printed anything else. The relay publishes those ports on loopback
- * alone, so an answer on any other address is not the one the run asked for.
- */
-export function publishedAddress(stdout: string): string | undefined {
-  const line = stdout.trim()
-  const match = /^127\.0\.0\.1:(\d{1,5})$/.exec(line)
-  if (match === null) return undefined
-  const port = Number(match[1])
-  return port > 0 && port <= 65_535 ? line : undefined
+/** How many host ports the relay publishes for the stubs the browser reaches (#454): one for each port of each such stub. */
+export function browserPortsNeeded(stubs: readonly ProfileStub[]): number {
+  return stubs.filter((stub) => stub.browser === true).reduce((count, stub) => count + (stub.ports ?? [80]).length, 0)
 }
 
 /** One port the relay listens on, and the service and port it carries each connection to. */
@@ -158,7 +139,15 @@ function flow(value: unknown): string {
 }
 
 /** The containment of a stack, or why it cannot be contained. */
-export function containmentOf(config: ComposeConfig, opts: { image: string; stubs: readonly ProfileStub[] }): Containment {
+export function containmentOf(
+  config: ComposeConfig,
+  opts: {
+    image: string
+    stubs: readonly ProfileStub[]
+    /** Free host ports on loopback, allocated by the run, one for each port the browser reaches a stub on, in order (#454). */
+    browserPorts?: readonly number[]
+  },
+): Containment {
   if (opts.image === '') return { kind: 'uncontained', reason: NO_EGRESS_IMAGE }
   const services = Object.entries(config.services ?? {})
   for (const name of [EGRESS_DNS_SERVICE, EGRESS_RELAY_SERVICE])
@@ -201,18 +190,22 @@ export function containmentOf(config: ComposeConfig, opts: { image: string; stub
   }
 
   // A stub the browser reaches (#454) gets a relay port for each port it
-  // answers on, published on loopback alone where docker picks, so two runs
-  // never want the same host port. The browser dials the stub on the port
-  // the app does, so both name the stub by one URL.
-  const browser: BrowserPlan[] = []
+  // answers on, published on loopback alone, on a host port the run
+  // allocated as it allocates the app's: a port docker picked is not
+  // reachable from a container on the host network on every daemon. The
+  // browser dials the stub on the port the app does, so both name the stub
+  // by one URL.
+  const browser: BrowserHost[] = []
+  const free = [...(opts.browserPorts ?? [])]
   for (const stub of opts.stubs) {
     if (stub.browser !== true) continue
     const service = stub.provided_by.compose_service
     if (!joined.includes(service)) return { kind: 'blocked', reason: `the browser reaches the stub ${stub.service} through the relay, and the stack has no service ${service} to carry it to` }
     for (const port of stub.ports ?? [80]) {
-      const listen = RELAY_FIRST_PORT + forwards.length
-      forwards.push({ listen, service, target: port, host_ip: LOOPBACK })
-      for (const host of stub.hosts) browser.push({ host, port, listen })
+      const published = free.shift()
+      if (published === undefined) return { kind: 'blocked', reason: `no host port was allocated for the browser to reach the stub ${stub.service} on port ${port}` }
+      forwards.push({ listen: RELAY_FIRST_PORT + forwards.length, service, target: port, published: String(published), host_ip: LOOPBACK })
+      for (const host of stub.hosts) browser.push({ host, port, address: `${LOOPBACK}:${published}` })
     }
   }
 

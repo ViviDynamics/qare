@@ -12,7 +12,7 @@ import { parse as parseYaml } from 'yaml'
 import { VERSION } from './version.js'
 import { serviceFailed } from './result.js'
 import { parseDurationMs } from './duration.js'
-import { composeEnv, hasMintedProject, mintIsolation, type RunIsolation } from './isolation.js'
+import { allocatePort, composeEnv, hasMintedProject, mintIsolation, type RunIsolation } from './isolation.js'
 import { parseSinkRecord, type SinkRecord } from './egress-sink.js'
 import {
   containedAddresses,
@@ -24,11 +24,10 @@ import {
   EGRESS_DNS_SERVICE,
   EGRESS_MAP_FILE,
   EGRESS_RELAY_SERVICE,
-  publishedAddress,
+  browserPortsNeeded,
   relayOverride,
   relayOverrideFile,
   type BrowserHost,
-  type BrowserPlan,
   type ComposeConfig,
   type RelayPlan,
 } from './stack-egress.js'
@@ -190,6 +189,8 @@ export interface BootOpts {
   egressImage?: string
   /** How long the stack's resolver has to say where it answers (#382); 30 seconds by default. */
   egressReadyTimeoutMs?: number
+  /** Allocates a free host port on loopback, as the run's own is (#454): how a browser stub's relay port is chosen. The OS's by default. */
+  allocatePort?: () => Promise<number>
   /** How long each `ps` or `logs` call reading a failed stack's services may take (#407); 15 seconds by default. */
   serviceLogTimeoutMs?: number
 }
@@ -584,7 +585,7 @@ async function abandonContainment(app: ComposeApp, isolation: RunIsolation, runC
 }
 
 /** Contained, the forwards the relay is handed once the stack is up; or why the stack boots as it is; or what blocks the boot. */
-type Contained = { app: ComposeApp; egress: StackEgress; forwards?: RelayPlan[]; browser?: BrowserPlan[] } | { blocked: string; logs: string }
+type Contained = { app: ComposeApp; egress: StackEgress; forwards?: RelayPlan[]; browserHosts?: BrowserHost[] } | { blocked: string; logs: string }
 
 /**
  * Contain the stack before it boots (#382): read it as compose resolves it,
@@ -617,7 +618,14 @@ async function containStack(
   } catch (error) {
     return { blocked: `the stack could not be read to contain its egress: ${error instanceof Error ? error.message : String(error)}`, logs: read.stderr }
   }
-  const plan = containmentOf(config, { image, stubs: profile.stubs ?? [] })
+  // The host ports the browser reaches stubs on (#454), allocated as the app's is.
+  const browserPorts: number[] = []
+  try {
+    for (let left = browserPortsNeeded(profile.stubs ?? []); left > 0; left -= 1) browserPorts.push(await (opts.allocatePort ?? allocatePort)())
+  } catch (error) {
+    return { blocked: `no host port could be allocated for the browser to reach the stack's stubs: ${error instanceof Error ? error.message : String(error)}`, logs: '' }
+  }
+  const plan = containmentOf(config, { image, stubs: profile.stubs ?? [], browserPorts })
   if (plan.kind === 'blocked') return { blocked: plan.reason, logs: '' }
   if (plan.kind === 'uncontained') return { app, egress: { containment: 'uncontained', reason: plan.reason } }
   const first = containmentOverrideFile(isolation.project)
@@ -639,7 +647,7 @@ async function containStack(
   const second = dnsOverrideFile(isolation.project)
   await writeFile(second, dnsOverride(plan.services, address), { mode: 0o600 })
   const resolving: ComposeApp = { ...held, overrides: [...(held.overrides ?? []), second] }
-  const contained: Contained = { app: resolving, egress: { containment: 'contained' }, forwards: plan.forwards, ...(plan.browser.length === 0 ? {} : { browser: plan.browser }) }
+  const contained: Contained = { app: resolving, egress: { containment: 'contained' }, forwards: plan.forwards, ...(plan.browser.length === 0 ? {} : { browserHosts: plan.browser }) }
   if (plan.stubServices.length === 0) return contained
 
   // The stubs are up, and the resolver knows where they are, before anything that may dial them starts (#408).
@@ -701,33 +709,6 @@ async function startStackRelay(
   const started = await runCompose(['-p', isolation.project, ...composeFiles(relayed), 'up', '-d', '--no-deps', EGRESS_RELAY_SERVICE], EGRESS_CALL_TIMEOUT_MS, env)
   if (started.code !== 0) return { blocked: withErrorTail(`the stack's relay did not start, so the ports it publishes cannot be reached: compose up exited ${started.code}`, `${started.stdout}${started.stderr}`), logs: `${started.stdout}${started.stderr}` }
   return { app: relayed }
-}
-
-/**
- * Where the relay published each port the browser reaches a stub on (#454),
- * as `compose port` says. A port it does not say it published blocks the
- * boot: a flow would send the browser to the stub and reach nothing.
- */
-async function readBrowserHosts(
-  app: ComposeApp,
-  browser: readonly BrowserPlan[],
-  runCompose: NonNullable<BootOpts['runCompose']>,
-  isolation: RunIsolation,
-  env: Record<string, string> | undefined,
-): Promise<{ hosts: BrowserHost[] } | { blocked: string; logs: string }> {
-  const published = new Map<number, string>()
-  const hosts: BrowserHost[] = []
-  for (const plan of browser) {
-    let address = published.get(plan.listen)
-    if (address === undefined) {
-      const said = await runCompose(['-p', isolation.project, ...composeFiles(app), 'port', EGRESS_RELAY_SERVICE, String(plan.listen)], EGRESS_CALL_TIMEOUT_MS, env)
-      address = said.code === 0 ? publishedAddress(said.stdout) : undefined
-      if (address === undefined) return { blocked: `the stack's relay did not say where it published the port the browser reaches ${plan.host}:${plan.port} on`, logs: `${said.stdout}${said.stderr}` }
-      published.set(plan.listen, address)
-    }
-    hosts.push({ host: plan.host, port: plan.port, address })
-  }
-  return { hosts }
 }
 
 /**
@@ -1271,12 +1252,8 @@ export async function bootApp(profile: QaProfile, opts: BootOpts = {}): Promise<
       booted = await upStack(app)
     } else {
       app = relayed.app
-      // Where docker published each port the browser reaches a stub on (#454), read from the relay now it is up.
-      if (contained.browser !== undefined) {
-        const read = await readBrowserHosts(app, contained.browser, runCompose, isolation, env)
-        if ('blocked' in read) return failed({ kind: 'blocked', reason: read.blocked, logs: read.logs, isolation, egress })
-        browserHosts = read.hosts
-      }
+      // The browser reaches the stubs through the relay now it is up (#454).
+      browserHosts = contained.browserHosts
     }
   }
   if ('error' in booted) return { kind: 'blocked', reason: `boot command failed to start: ${String(booted.error)}`, logs: '', isolation }

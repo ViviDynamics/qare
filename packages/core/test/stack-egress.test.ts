@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { parse } from 'yaml'
-import { containedAddresses, containmentOf, dnsOverride, EGRESS_DNS_SERVICE, EGRESS_MAP_FILE, EGRESS_RELAY_SERVICE, CONTAINED_NETWORK, INGRESS_NETWORK, relayOverride } from '../src/stack-egress.js'
+import { browserPortsNeeded, containedAddresses, containmentOf, dnsOverride, EGRESS_DNS_SERVICE, EGRESS_MAP_FILE, EGRESS_RELAY_SERVICE, CONTAINED_NETWORK, INGRESS_NETWORK, relayOverride } from '../src/stack-egress.js'
 
 const IMAGE = 'ghcr.io/vividynamics/qare-core:2026.11.21'
 
@@ -90,7 +90,7 @@ describe('the containment of a booted stack (#382)', () => {
     expect(merged).toEqual({ default: { ipv4_address: '198.18.89.10' }, [CONTAINED_NETWORK]: {} })
   })
 
-  test("a stub the browser reaches gets a relay port on loopback for each port it answers on, published where docker picks (#454)", () => {
+  test('a stub the browser reaches gets a relay port on loopback for each port it answers on, published on a host port the run allocated (#454)', () => {
     const stack = {
       name: 'qare-run',
       networks: { default: { name: 'qare-run_default', ipam: {} } },
@@ -107,6 +107,7 @@ describe('the containment of a booted stack (#382)', () => {
         { service: 'billing', hosts: ['*.billing.example'], browser: true, provided_by: { compose_service: 'billing-stub' } },
         ...stubs,
       ],
+      browserPorts: [41001, 41002, 41003],
     })
     if (plan.kind !== 'contained') throw new Error(plan.reason)
     // The app's own port is first; each browser port follows, carried to the stub's service on the port it answers on.
@@ -118,20 +119,21 @@ describe('the containment of a booted stack (#382)', () => {
     ])
     // Every host of the stub, on every port; a stub that names no ports is reached on 80.
     expect(plan.browser).toEqual([
-      { host: 'idp.qa.test', port: 9400, listen: 20001 },
-      { host: 'login.qa.test', port: 9400, listen: 20001 },
-      { host: 'idp.qa.test', port: 9401, listen: 20002 },
-      { host: 'login.qa.test', port: 9401, listen: 20002 },
-      { host: '*.billing.example', port: 80, listen: 20003 },
+      { host: 'idp.qa.test', port: 9400, address: '127.0.0.1:41001' },
+      { host: 'login.qa.test', port: 9400, address: '127.0.0.1:41001' },
+      { host: 'idp.qa.test', port: 9401, address: '127.0.0.1:41002' },
+      { host: 'login.qa.test', port: 9401, address: '127.0.0.1:41002' },
+      { host: '*.billing.example', port: 80, address: '127.0.0.1:41003' },
     ])
-    // Published on loopback alone, on a port docker picks: never a fixed host port two runs could both want.
+    // Published on loopback alone, each on the host port the run allocated for it.
     const override = parse(plan.override, { logLevel: 'error' })
     expect(override.services[EGRESS_RELAY_SERVICE].ports).toEqual([
       { target: 20000, published: '41234', host_ip: '127.0.0.1', protocol: 'tcp' },
-      { target: 20001, host_ip: '127.0.0.1', protocol: 'tcp' },
-      { target: 20002, host_ip: '127.0.0.1', protocol: 'tcp' },
-      { target: 20003, host_ip: '127.0.0.1', protocol: 'tcp' },
+      { target: 20001, published: '41001', host_ip: '127.0.0.1', protocol: 'tcp' },
+      { target: 20002, published: '41002', host_ip: '127.0.0.1', protocol: 'tcp' },
+      { target: 20003, published: '41003', host_ip: '127.0.0.1', protocol: 'tcp' },
     ])
+    expect(browserPortsNeeded([{ service: 'identity', hosts: ['idp.qa.test', 'login.qa.test'], ports: [9400, 9401], browser: true, provided_by: { compose_service: 'idp' } }, ...stubs])).toBe(2)
     // The app still dials the stub by its host name, through the resolver.
     expect(override.services[EGRESS_DNS_SERVICE].command).toContain('idp.qa.test=idp')
   })
@@ -140,6 +142,12 @@ describe('the containment of a booted stack (#382)', () => {
     const plan = containmentOf(mailStack, { image: IMAGE, stubs })
     if (plan.kind !== 'contained') throw new Error(plan.reason)
     expect(plan.browser).toEqual([])
+  })
+
+  test('a browser port the run allocated no host port for blocks the boot, naming the stub (#454)', () => {
+    const identity = { service: 'identity', hosts: ['idp.qa.test'], ports: [9400], browser: true as const, provided_by: { compose_service: 'billing-stub' } }
+    const stack = { ...mailStack, services: { ...mailStack.services, 'billing-stub': { networks: { default: null } } } }
+    expect(containmentOf(stack, { image: IMAGE, stubs: [identity] })).toEqual({ kind: 'blocked', reason: 'no host port was allocated for the browser to reach the stub identity on port 9400' })
   })
 
   test('a browser stub whose service the stack does not run blocks the boot, naming both (#454)', () => {
