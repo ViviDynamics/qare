@@ -1,0 +1,23 @@
+# The stack the OIDC example boots (#454): an app that signs in only through
+# OpenID Connect, and a stub provider beside it. The provider publishes no
+# port. The app reaches it by the issuer's host name through the run's
+# resolver; the run's browser reaches it by the same name through the run's
+# relay, because the profile marks the stub `browser: true`.
+services:
+  web:
+    build: .
+    ports:
+      - "127.0.0.1:${QARE_APP_PORT:-3000}:3000"
+    environment:
+      OIDC_ISSUER: http://idp.qa.test:9400
+      OIDC_CLIENT_ID: qa-app
+      OIDC_CLIENT_SECRET: qa-only-client-secret
+    depends_on:
+      - idp
+  idp:
+    build: .
+    command: ["node", "idp.mjs"]
+    environment:
+      OIDC_ISSUER: http://idp.qa.test:9400
+      OIDC_CLIENT_ID: qa-app
+      OIDC_CLIENT_SECRET: qa-only-client-secret

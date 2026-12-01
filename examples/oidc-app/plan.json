@@ -1,0 +1,38 @@
+{
+  "schemaVersion": "1",
+  "criteria": [
+    {
+      "id": "signs-in-through-provider",
+      "text": "A visitor signs in through the identity provider in the stack and lands on the dashboard, signed in",
+      "checks": [
+        {
+          "kind": "flow",
+          "name": "sign in through the stack's provider",
+          "actions": [
+            { "action": "open", "url": "/" },
+            { "action": "click", "element": { "role": "link", "name": "Sign in" } },
+            { "action": "assertText", "text": "QA identity provider" },
+            { "action": "click", "element": { "role": "button", "name": "Continue as owner@qa.test" } },
+            { "action": "assertUrl", "path": "/dashboard" },
+            { "action": "assertText", "text": "Signed in as owner@qa.test" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "dashboard-needs-sign-in",
+      "text": "A visitor who has not signed in is sent from the dashboard back to the start",
+      "checks": [
+        {
+          "kind": "flow",
+          "name": "the dashboard sends a signed-out visitor home",
+          "actions": [
+            { "action": "open", "url": "/dashboard" },
+            { "action": "assertUrl", "path": "/" },
+            { "action": "assertText", "text": "Sign in with your organisation account" }
+          ]
+        }
+      ]
+    }
+  ]
+}

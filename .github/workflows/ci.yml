@@ -246,12 +246,23 @@ jobs:
       # only when it names what that page really showed.
       - name: Explore the example compose app through the plan job's steps
         run: scripts/explore-boot.sh qare-web:ci
+      # Sign in through an identity provider in the stack (#454): the
+      # provider is a stub that publishes no port, the browser reaches it by
+      # the issuer's host name through the stack's relay, and the flow lands
+      # on the app's dashboard signed in. The evidence before it is set
+      # aside first, so both are uploaded.
+      - name: Sign in through an identity provider running in a contained stack
+        run: |
+          [ ! -d evidence ] || mv evidence evidence-before-oidc
+          scripts/oidc-boot.sh qare-web:ci
       - name: Upload the run's evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: electron-driver-evidence
-          path: evidence/
+          path: |
+            evidence/
+            evidence-before-oidc/
           if-no-files-found: ignore
 
   # The image family (#88): CI builds the flavours it can, holds the core
