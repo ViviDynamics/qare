@@ -35,6 +35,8 @@ export const EGRESS_RELAY_SERVICE = 'qare-egress-relay'
 export const CONTAINED_NETWORK = 'qare-contained'
 /** The ordinary network the relay publishes the stack's ports from. */
 export const INGRESS_NETWORK = 'qare-ingress'
+/** Where the relay publishes a port the browser reaches a stub on (#454): the runner's own loopback, never a wider address. */
+export const LOOPBACK = '127.0.0.1'
 /** Where the relay listens for the first published port; each further port takes the next. */
 export const RELAY_FIRST_PORT = 20_000
 
@@ -89,8 +91,43 @@ export type Containment =
       forwards: RelayPlan[]
       /** The contained services that provide a stub, whose addresses the sink is handed before the app starts. */
       stubServices: string[]
+      /** Each host and port of a stub the browser reaches (#454), and the relay port that carries it. */
+      browser: BrowserPlan[]
     }
   | { kind: 'uncontained'; reason: string }
+  | { kind: 'blocked'; reason: string }
+
+/**
+ * One host and port the run's browser dials for a stub (#454), and the port
+ * the relay listens on for it. Once the relay is up, the run reads where
+ * docker published that port, and the browser maps the host and port there.
+ */
+export interface BrowserPlan {
+  host: string
+  port: number
+  listen: number
+}
+
+/** Where the run's browser reaches one host and port of a stub (#454): the address docker published the relay's port on. */
+export interface BrowserHost {
+  host: string
+  port: number
+  /** `127.0.0.1:<port>`, as `compose port` said it. */
+  address: string
+}
+
+/**
+ * The address `compose port` printed for a browser port (#454), or undefined
+ * when it printed anything else. The relay publishes those ports on loopback
+ * alone, so an answer on any other address is not the one the run asked for.
+ */
+export function publishedAddress(stdout: string): string | undefined {
+  const line = stdout.trim()
+  const match = /^127\.0\.0\.1:(\d{1,5})$/.exec(line)
+  if (match === null) return undefined
+  const port = Number(match[1])
+  return port > 0 && port <= 65_535 ? line : undefined
+}
 
 /** One port the relay listens on, and the service and port it carries each connection to. */
 export interface RelayPlan {
@@ -163,6 +200,22 @@ export function containmentOf(config: ComposeConfig, opts: { image: string; stub
     }
   }
 
+  // A stub the browser reaches (#454) gets a relay port for each port it
+  // answers on, published on loopback alone where docker picks, so two runs
+  // never want the same host port. The browser dials the stub on the port
+  // the app does, so both name the stub by one URL.
+  const browser: BrowserPlan[] = []
+  for (const stub of opts.stubs) {
+    if (stub.browser !== true) continue
+    const service = stub.provided_by.compose_service
+    if (!joined.includes(service)) return { kind: 'blocked', reason: `the browser reaches the stub ${stub.service} through the relay, and the stack has no service ${service} to carry it to` }
+    for (const port of stub.ports ?? [80]) {
+      const listen = RELAY_FIRST_PORT + forwards.length
+      forwards.push({ listen, service, target: port, host_ip: LOOPBACK })
+      for (const host of stub.hosts) browser.push({ host, port, listen })
+    }
+  }
+
   const hosts = opts.stubs.flatMap((stub) => stub.hosts.map((host) => `${host}=${stub.provided_by.compose_service}`))
   const hardened = { cap_drop: ['ALL'], security_opt: ['no-new-privileges:true'], read_only: true, restart: 'no' }
   const lines = ['services:']
@@ -202,6 +255,7 @@ export function containmentOf(config: ComposeConfig, opts: { image: string; stub
     services: joined,
     forwards: forwards.map(({ listen, service, target }) => ({ listen, service, target })),
     stubServices: joined.filter((name) => provided.has(name)),
+    browser,
   }
 }
 

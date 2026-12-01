@@ -90,6 +90,63 @@ describe('the containment of a booted stack (#382)', () => {
     expect(merged).toEqual({ default: { ipv4_address: '198.18.89.10' }, [CONTAINED_NETWORK]: {} })
   })
 
+  test("a stub the browser reaches gets a relay port on loopback for each port it answers on, published where docker picks (#454)", () => {
+    const stack = {
+      name: 'qare-run',
+      networks: { default: { name: 'qare-run_default', ipam: {} } },
+      services: {
+        web: { networks: { default: null }, ports: [{ host_ip: '127.0.0.1', target: 3000, published: '41234', protocol: 'tcp' }] },
+        idp: { networks: { default: null } },
+        'billing-stub': { networks: { default: null } },
+      },
+    }
+    const plan = containmentOf(stack, {
+      image: IMAGE,
+      stubs: [
+        { service: 'identity', hosts: ['idp.qa.test', 'login.qa.test'], ports: [9400, 9401], browser: true, provided_by: { compose_service: 'idp' } },
+        { service: 'billing', hosts: ['*.billing.example'], browser: true, provided_by: { compose_service: 'billing-stub' } },
+        ...stubs,
+      ],
+    })
+    if (plan.kind !== 'contained') throw new Error(plan.reason)
+    // The app's own port is first; each browser port follows, carried to the stub's service on the port it answers on.
+    expect(plan.forwards).toEqual([
+      { listen: 20000, service: 'web', target: 3000 },
+      { listen: 20001, service: 'idp', target: 9400 },
+      { listen: 20002, service: 'idp', target: 9401 },
+      { listen: 20003, service: 'billing-stub', target: 80 },
+    ])
+    // Every host of the stub, on every port; a stub that names no ports is reached on 80.
+    expect(plan.browser).toEqual([
+      { host: 'idp.qa.test', port: 9400, listen: 20001 },
+      { host: 'login.qa.test', port: 9400, listen: 20001 },
+      { host: 'idp.qa.test', port: 9401, listen: 20002 },
+      { host: 'login.qa.test', port: 9401, listen: 20002 },
+      { host: '*.billing.example', port: 80, listen: 20003 },
+    ])
+    // Published on loopback alone, on a port docker picks: never a fixed host port two runs could both want.
+    const override = parse(plan.override, { logLevel: 'error' })
+    expect(override.services[EGRESS_RELAY_SERVICE].ports).toEqual([
+      { target: 20000, published: '41234', host_ip: '127.0.0.1', protocol: 'tcp' },
+      { target: 20001, host_ip: '127.0.0.1', protocol: 'tcp' },
+      { target: 20002, host_ip: '127.0.0.1', protocol: 'tcp' },
+      { target: 20003, host_ip: '127.0.0.1', protocol: 'tcp' },
+    ])
+    // The app still dials the stub by its host name, through the resolver.
+    expect(override.services[EGRESS_DNS_SERVICE].command).toContain('idp.qa.test=idp')
+  })
+
+  test('a stack with no browser stub lists no browser ports (#454)', () => {
+    const plan = containmentOf(mailStack, { image: IMAGE, stubs })
+    if (plan.kind !== 'contained') throw new Error(plan.reason)
+    expect(plan.browser).toEqual([])
+  })
+
+  test('a browser stub whose service the stack does not run blocks the boot, naming both (#454)', () => {
+    const plan = containmentOf(mailStack, { image: IMAGE, stubs: [{ service: 'identity', hosts: ['idp.qa.test'], ports: [9400], browser: true, provided_by: { compose_service: 'idp' } }] })
+    expect(plan).toEqual({ kind: 'blocked', reason: 'the browser reaches the stub identity through the relay, and the stack has no service idp to carry it to' })
+  })
+
   test('the relay override carries each forward to the address the run found, and skips a service that is not running (#408)', () => {
     const forwards = [
       { listen: 20000, service: 'web', target: 3000 },
