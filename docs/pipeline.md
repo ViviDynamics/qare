@@ -706,7 +706,8 @@ services:
   `idp.qa.test:9400` there. The
   browser still dials the URL the app gave it, so the provider sees
   `Host: idp.qa.test:9400` and its own issuer. Only the hosts and ports the
-  stub names resolve; any other name stays unresolved in the browser.
+  stub names go to the relay; the browser looks up every other name as it
+  did before.
 - **The issuer is http.** The browser trusts no certificate a stub made for
   itself, so the stub answers http. An app that refuses an http issuer needs a
   setting its QA stack turns on. The app itself is on `localhost`, so its
