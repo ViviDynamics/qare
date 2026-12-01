@@ -130,7 +130,7 @@ test("the browser maps each stub host it reaches to the relay's published addres
       { host: '*.cdn.qa.test', port: 80, address: '127.0.0.1:49154' },
     ],
   })
-  await session.page.open('http://localhost:3000/')
+  await session.page.open(APP_URL)
   await session.dispose()
   expect(launches).toEqual([{ headless: true, args: ['--host-resolver-rules=MAP idp.qa.test:9400 127.0.0.1:49153, MAP *.cdn.qa.test:80 127.0.0.1:49154'] }])
 })
@@ -139,7 +139,7 @@ test('a browser with no stub to reach is launched with no host rules (#454)', as
   const { launches, chromium } = launchRecorder()
   for (const browserHosts of [undefined, []]) {
     const session = await makePlaywrightFlowSession({ loadPlaywright: async () => ({ chromium }) as never, ...(browserHosts === undefined ? {} : { browserHosts }) })
-    await session.page.open('http://localhost:3000/')
+    await session.page.open(APP_URL)
     await session.dispose()
   }
   expect(launches).toEqual([{ headless: true }, { headless: true }])

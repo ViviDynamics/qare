@@ -1677,7 +1677,8 @@ async function runOwnBootCriterion(criterion: JobCriterion, ctx: LaneContext): P
     // at the port the shard was given, never the run's shared app (#224).
     const shardCommands = commandCellContextOf(profile, shardIsolation, shardValues, opts)
     // So is its relay: the browser reaches the stubs of the criterion's own stack, never the run's (#454).
-    const { browserHosts: _shared, ...sharedFlow } = ctx.flow
+    const sharedFlow: FlowContext = { ...ctx.flow }
+    delete sharedFlow.browserHosts
     const shardFlow = {
       ...sharedFlow,
       ...(shardCommands === undefined ? {} : { commands: shardCommands }),
