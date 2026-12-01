@@ -24,8 +24,11 @@ import {
   EGRESS_DNS_SERVICE,
   EGRESS_MAP_FILE,
   EGRESS_RELAY_SERVICE,
+  publishedAddress,
   relayOverride,
   relayOverrideFile,
+  type BrowserHost,
+  type BrowserPlan,
   type ComposeConfig,
   type RelayPlan,
 } from './stack-egress.js'
@@ -102,6 +105,13 @@ export interface BootOutcome {
    * the boot came up or nothing of the stack could be read.
    */
   services?: ServiceLog[]
+  /**
+   * Where the run's browser reaches each host and port of a stub the
+   * profile says it reaches (#454): the loopback address the relay
+   * published it on. Absent when no stub is reached by the browser, or the
+   * stack was not contained, so there is no relay to reach it through.
+   */
+  browserHosts?: BrowserHost[]
   /**
    * What a contained stack that did not come up looked up before it failed
    * (#407), read from its resolver before anything took it down. Absent when
@@ -574,7 +584,7 @@ async function abandonContainment(app: ComposeApp, isolation: RunIsolation, runC
 }
 
 /** Contained, the forwards the relay is handed once the stack is up; or why the stack boots as it is; or what blocks the boot. */
-type Contained = { app: ComposeApp; egress: StackEgress; forwards?: RelayPlan[] } | { blocked: string; logs: string }
+type Contained = { app: ComposeApp; egress: StackEgress; forwards?: RelayPlan[]; browser?: BrowserPlan[] } | { blocked: string; logs: string }
 
 /**
  * Contain the stack before it boots (#382): read it as compose resolves it,
@@ -608,6 +618,7 @@ async function containStack(
     return { blocked: `the stack could not be read to contain its egress: ${error instanceof Error ? error.message : String(error)}`, logs: read.stderr }
   }
   const plan = containmentOf(config, { image, stubs: profile.stubs ?? [] })
+  if (plan.kind === 'blocked') return { blocked: plan.reason, logs: '' }
   if (plan.kind === 'uncontained') return { app, egress: { containment: 'uncontained', reason: plan.reason } }
   const first = containmentOverrideFile(isolation.project)
   await writeFile(first, plan.override, { mode: 0o600 })
@@ -628,7 +639,7 @@ async function containStack(
   const second = dnsOverrideFile(isolation.project)
   await writeFile(second, dnsOverride(plan.services, address), { mode: 0o600 })
   const resolving: ComposeApp = { ...held, overrides: [...(held.overrides ?? []), second] }
-  const contained: Contained = { app: resolving, egress: { containment: 'contained' }, forwards: plan.forwards }
+  const contained: Contained = { app: resolving, egress: { containment: 'contained' }, forwards: plan.forwards, ...(plan.browser.length === 0 ? {} : { browser: plan.browser }) }
   if (plan.stubServices.length === 0) return contained
 
   // The stubs are up, and the resolver knows where they are, before anything that may dial them starts (#408).
@@ -690,6 +701,33 @@ async function startStackRelay(
   const started = await runCompose(['-p', isolation.project, ...composeFiles(relayed), 'up', '-d', '--no-deps', EGRESS_RELAY_SERVICE], EGRESS_CALL_TIMEOUT_MS, env)
   if (started.code !== 0) return { blocked: withErrorTail(`the stack's relay did not start, so the ports it publishes cannot be reached: compose up exited ${started.code}`, `${started.stdout}${started.stderr}`), logs: `${started.stdout}${started.stderr}` }
   return { app: relayed }
+}
+
+/**
+ * Where the relay published each port the browser reaches a stub on (#454),
+ * as `compose port` says. A port it does not say it published blocks the
+ * boot: a flow would send the browser to the stub and reach nothing.
+ */
+async function readBrowserHosts(
+  app: ComposeApp,
+  browser: readonly BrowserPlan[],
+  runCompose: NonNullable<BootOpts['runCompose']>,
+  isolation: RunIsolation,
+  env: Record<string, string> | undefined,
+): Promise<{ hosts: BrowserHost[] } | { blocked: string; logs: string }> {
+  const published = new Map<number, string>()
+  const hosts: BrowserHost[] = []
+  for (const plan of browser) {
+    let address = published.get(plan.listen)
+    if (address === undefined) {
+      const said = await runCompose(['-p', isolation.project, ...composeFiles(app), 'port', EGRESS_RELAY_SERVICE, String(plan.listen)], EGRESS_CALL_TIMEOUT_MS, env)
+      address = said.code === 0 ? publishedAddress(said.stdout) : undefined
+      if (address === undefined) return { blocked: `the stack's relay did not say where it published the port the browser reaches ${plan.host}:${plan.port} on`, logs: `${said.stdout}${said.stderr}` }
+      published.set(plan.listen, address)
+    }
+    hosts.push({ host: plan.host, port: plan.port, address })
+  }
+  return { hosts }
 }
 
 /**
@@ -1219,6 +1257,7 @@ export async function bootApp(profile: QaProfile, opts: BootOpts = {}): Promise<
     }
   }
 
+  let browserHosts: BrowserHost[] | undefined
   let booted = await upStack(app)
   // A contained stack's relay starts once the stack is up, so the daemon can say where each service it carries to is (#408).
   if ('up' in booted && booted.up !== 'watchdog' && booted.up.code === 0 && contained.forwards !== undefined) {
@@ -1230,7 +1269,15 @@ export async function bootApp(profile: QaProfile, opts: BootOpts = {}): Promise<
       app = plain
       egress = { containment: 'uncontained', reason: relayed.uncontained }
       booted = await upStack(app)
-    } else app = relayed.app
+    } else {
+      app = relayed.app
+      // Where docker published each port the browser reaches a stub on (#454), read from the relay now it is up.
+      if (contained.browser !== undefined) {
+        const read = await readBrowserHosts(app, contained.browser, runCompose, isolation, env)
+        if ('blocked' in read) return failed({ kind: 'blocked', reason: read.blocked, logs: read.logs, isolation, egress })
+        browserHosts = read.hosts
+      }
+    }
   }
   if ('error' in booted) return { kind: 'blocked', reason: `boot command failed to start: ${String(booted.error)}`, logs: '', isolation }
   const { up, started } = booted
@@ -1264,7 +1311,7 @@ export async function bootApp(profile: QaProfile, opts: BootOpts = {}): Promise<
     })
   }
 
-  if (await waitForHealth(app.health.http, timeoutMs, opts)) return { kind: 'up', logs: up.stdout, isolation, egress }
+  if (await waitForHealth(app.health.http, timeoutMs, opts)) return { kind: 'up', logs: up.stdout, isolation, egress, ...(browserHosts === undefined ? {} : { browserHosts }) }
 
   const logs = `${up.stdout}${up.stderr}`
   return failed({

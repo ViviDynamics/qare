@@ -39,7 +39,7 @@ interface Call {
   files: Record<string, string>
 }
 
-function recorder(answers: { config?: string; logs?: string[]; upSink?: number; upStubs?: number; exec?: number; down?: number } = {}): { calls: Call[]; runCompose: (args: string[], timeoutMs: number, env?: Record<string, string>) => Promise<{ code: number; stdout: string; stderr: string }> } {
+function recorder(answers: { config?: string; logs?: string[]; upSink?: number; upStubs?: number; exec?: number; down?: number; port?: { code: number; stdout: string } } = {}): { calls: Call[]; runCompose: (args: string[], timeoutMs: number, env?: Record<string, string>) => Promise<{ code: number; stdout: string; stderr: string }> } {
   const calls: Call[] = []
   const logs = [...(answers.logs ?? [READY])]
   return {
@@ -53,6 +53,7 @@ function recorder(answers: { config?: string; logs?: string[]; upSink?: number; 
       if (args.includes('billing-stub') && args.includes('up')) return { code: answers.upStubs ?? 0, stdout: '', stderr: answers.upStubs ? 'stub image missing' : '' }
       if (args.includes('exec')) return { code: answers.exec ?? 0, stdout: '', stderr: answers.exec ? 'exec failed' : '' }
       if (args.includes('down')) return { code: answers.down ?? 0, stdout: '', stderr: answers.down ? 'daemon gone' : '' }
+      if (args.includes('port')) return { code: answers.port?.code ?? 0, stdout: answers.port?.stdout ?? '', stderr: answers.port?.code ? 'no such service' : '' }
       return { code: 0, stdout: '', stderr: '' }
     },
   }
@@ -130,6 +131,52 @@ test('a stack boots contained: read, its resolver alone, its stubs, their addres
   await stopApp(await profile(), { runCompose, isolation: run })
   expect(calls.map((call) => call.args)).toEqual([['-p', run.project, '-f', 'compose.qa.yaml', '-f', first, '-f', second, '-f', third, 'down']])
   expect(existsSync(first) || existsSync(second) || existsSync(third)).toBe(false)
+})
+
+/** The fixture's profile with its stub reached by the browser too, on the port it answers on (#454). */
+const browserProfile = (): Promise<QaProfile> =>
+  profile().then((loaded) => ({ ...loaded, stubs: [{ service: 'billing', hosts: ['api.billing-vendor.example'], ports: [9400], browser: true as const, provided_by: { compose_service: 'billing-stub' } }] }))
+
+const bootBrowser = (run: RunIsolation, runCompose: ReturnType<typeof recorder>['runCompose']) =>
+  browserProfile().then((loaded) =>
+    bootApp(loaded, { runCompose, runDocker: daemon(run.project, [STUB_UP, APP_UP]).runDocker, probe: async () => ({ ok: true }), pollIntervalMs: 1, isolation: run, egressImage: IMAGE, egressReadyTimeoutMs: 50 }),
+  )
+
+test('a stub the browser reaches is carried by the relay, and the boot says where docker published it (#454)', async () => {
+  const run = isolation()
+  const { calls, runCompose } = recorder({ port: { code: 0, stdout: '127.0.0.1:49153\n' } })
+  const outcome = await bootBrowser(run, runCompose)
+  expect(outcome).toMatchObject({ kind: 'up', egress: { containment: 'contained' }, browserHosts: [{ host: 'api.billing-vendor.example', port: 9400, address: '127.0.0.1:49153' }] })
+  const third = relayOverrideFile(run.project)
+  const relayUp = calls.findIndex((call) => call.args.includes(EGRESS_RELAY_SERVICE) && call.args.includes('up'))
+  // The relay carries the stub's port to the stub's address, beside the app's own.
+  expect(calls[relayUp]?.files[third]).toContain('"--forward","20000=198.18.0.4:3000","--forward","20001=198.18.0.3:9400"')
+  // Where docker published it is read once the relay is up, from the relay itself.
+  expect(calls[relayUp + 1]?.args).toEqual(['-p', run.project, '-f', 'compose.qa.yaml', '-f', containmentOverrideFile(run.project), '-f', dnsOverrideFile(run.project), '-f', third, 'port', EGRESS_RELAY_SERVICE, '20001'])
+  await stopApp(await browserProfile(), { runCompose, isolation: run })
+})
+
+test('a browser port the relay does not say it published blocks the boot, naming the host and port (#454)', async () => {
+  for (const port of [{ code: 1, stdout: '' }, { code: 0, stdout: 'nowhere\n' }, { code: 0, stdout: '0.0.0.0:49153\n' }]) {
+    const run = isolation()
+    const { runCompose } = recorder({ port })
+    const outcome = await bootBrowser(run, runCompose)
+    expect(outcome.kind).toBe('blocked')
+    expect(outcome.reason).toBe("the stack's relay did not say where it published the port the browser reaches api.billing-vendor.example:9400 on")
+    await stopApp(await browserProfile(), { runCompose, isolation: run })
+  }
+})
+
+test('a browser stub the stack does not run blocks the boot before anything starts (#454)', async () => {
+  const run = isolation()
+  const { calls, runCompose } = recorder()
+  const loaded = await browserProfile()
+  const outcome = await bootApp(
+    { ...loaded, stubs: [{ service: 'identity', hosts: ['idp.qa.test'], browser: true, provided_by: { compose_service: 'idp' } }] },
+    { runCompose, runDocker: daemon(run.project, [STUB_UP, APP_UP]).runDocker, probe: async () => ({ ok: true }), pollIntervalMs: 1, isolation: run, egressImage: IMAGE },
+  )
+  expect(outcome).toMatchObject({ kind: 'blocked', reason: 'the browser reaches the stub identity through the relay, and the stack has no service idp to carry it to' })
+  expect(calls.some((call) => call.args.includes('up'))).toBe(false)
 })
 
 test('a stub the daemon gives no contained address is not booted half contained: the stack is taken down and boots uncontained, with the reason (#408)', async () => {
