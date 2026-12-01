@@ -150,6 +150,15 @@ Because of that:
   binary is the base revision's, which says nothing about the change.
 - Evidence only a model-driven session can produce is out of reach: the
   executing job runs no model.
+- A flow in an app qare boots is out of reach: this run's browser reaches
+  only the Wikipedia target. The example apps under `examples/` (a sign-in
+  through an identity provider in the stack, a mail flow, a pinned or
+  contained stack) are booted and driven only by CI's compose-boot and
+  electron-driver jobs. Never run an example's flow, or a flow copied from
+  an example's plan.json, against Wikipedia: its links and pages are not
+  there, and the check times out as an environment fault. Mark such a
+  criterion unplannable, naming the CI job and the script under `scripts/`
+  that boots the example and holds its verdict.
 - A behaviour that needs Docker the check drives itself, several concurrent
   runners, or a clock the check controls is out of reach: the image has no
   Docker CLI, the job runs one runner, with its own clock.
