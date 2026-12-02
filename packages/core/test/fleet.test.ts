@@ -81,7 +81,10 @@ test('a ledger is counted from its standing picture, and its coverage is the sha
 
 test('a run is read from its metrics record, and what is not a record is not a run', () => {
   const whole = { schemaVersion: METRICS_SCHEMA_VERSION, runId: 'pr-12', recordedAt: '2026-10-08T09:00:00Z', startedAt: '2026-10-08T08:50:00Z', finishedAt: '2026-10-08T09:00:00Z', wallMs: 600000, verdict: 'blocked', criteria: { selected: [], counts: { proven: 2, unverified: 1, odd: -1, text: 'x' } }, context: { pr: 12 } }
-  expect(fleetRunOf(whole)).toEqual({ runId: 'pr-12', recordedAt: '2026-10-08T09:00:00.000Z', verdict: 'blocked', pr: 12, counts: { proven: 2, unverified: 1 } })
+  // A count that is not a whole number is left out, and the run says its counts are incomplete (#465).
+  expect(fleetRunOf(whole)).toEqual({ runId: 'pr-12', recordedAt: '2026-10-08T09:00:00.000Z', verdict: 'blocked', pr: 12, counts: { proven: 2, unverified: 1 }, countsIncomplete: true })
+  expect(fleetRunOf({ ...whole, criteria: { selected: [], counts: { proven: 2, unverified: 1 } } })).not.toHaveProperty('countsIncomplete')
+  expect(fleetRunOf({ ...whole, criteria: { selected: [] } })?.countsIncomplete).toBe(true)
   expect(fleetRunOf({ ...whole, recordedAt: 'yesterday' })).toBeUndefined()
   // A file that merely carries a verdict is not a run: it is held to the metrics record's whole shape, schema version included.
   expect(fleetRunOf({ runId: 'pr-12', recordedAt: '2026-10-08T09:00:00Z', verdict: 'passed' })).toBeUndefined()
@@ -232,11 +235,11 @@ test("the rate counts each pull request's latest run in the window once, and lea
     ],
     { since: '2026-12-01', until: '2026-12-15' },
   )
-  expect(rate).toEqual({ window: { since: '2026-12-01', until: '2026-12-15' }, pullRequests: 2, criteria: 8, decided: 7, withoutPullRequest: 1 })
+  expect(rate).toEqual({ window: { since: '2026-12-01', until: '2026-12-15' }, pullRequests: 2, criteria: 8, decided: 7, withoutPullRequest: 1, withoutCriteria: 0 })
 })
 
 test('with no criterion counted there is no rate, and it is not zero', () => {
-  expect(fleetRateOf([], { since: '2026-12-01' })).toEqual({ window: { since: '2026-12-01' }, pullRequests: 0, criteria: 0, decided: 0, withoutPullRequest: 0 })
+  expect(fleetRateOf([], { since: '2026-12-01' })).toEqual({ window: { since: '2026-12-01' }, pullRequests: 0, criteria: 0, decided: 0, withoutPullRequest: 0, withoutCriteria: 0 })
 })
 
 test('a target is met only with the sample and the rate; short of the sample is never met, whatever the rate', () => {
@@ -249,8 +252,35 @@ test('a target is met only with the sample and the rate; short of the sample is 
   const short = fleetRateOf([run('pr-1', '2026-12-02T00:00:00.000Z', { proven: 9 }, 1)], window, target)
   expect(short.target?.status).toBe('short')
   // Exact: 79.99% is below 80%, even where it would round to 80.
-  const near = fleetRateOf([run('pr-1', '2026-12-02T00:00:00.000Z', { proven: 7999, unverified: 2001 }, 1), run('pr-2', '2026-12-02T00:00:00.000Z', {}, 2)], window, target)
+  const near = fleetRateOf([run('pr-1', '2026-12-02T00:00:00.000Z', { proven: 7999, unverified: 2001 }, 1), run('pr-2', '2026-12-02T00:00:00.000Z', { unverified: 1 }, 2)], window, target)
   expect(near.target?.status).toBe('below')
+  // And the page never shows it as 80%: the share is rounded down.
+  const page = renderFleetReport([healthy('acme/web', { rate: near })], AT)
+  expect(page).toContain('| 79% (below the target) |')
+  expect(page).toContain('below the rate (79.9%).')
+})
+
+test("a pull request whose latest run counted no criterion is not in the sample, and its earlier runs do not stand in for it", () => {
+  const target = { rate: 80, pullRequests: 2, criteria: 5 }
+  const rate = fleetRateOf(
+    [
+      run('pr-1', '2026-12-02T00:00:00.000Z', { proven: 9 }, 1),
+      run('pr-2-a', '2026-12-02T00:00:00.000Z', { proven: 5 }, 2),
+      run('pr-2-b', '2026-12-03T00:00:00.000Z', {}, 2, 'refused'),
+    ],
+    { since: '2026-12-01' },
+    target,
+  )
+  expect(rate).toMatchObject({ pullRequests: 1, criteria: 9, decided: 9, withoutCriteria: 1, target: { status: 'short' } })
+  expect(renderFleetReport([healthy('acme/web', { rate })], AT)).toContain('over 1 pull request, counting the latest run of each; 1 pull request whose latest run counted no criterion left out.')
+})
+
+test('two runs of one pull request recorded at the same moment give the same rate in any order', () => {
+  const a = run('pr-4-1', '2026-12-02T00:00:00.000Z', { unverified: 2 }, 4)
+  const b = run('pr-4-2', '2026-12-02T00:00:00.000Z', { proven: 2 }, 4)
+  const window = { since: '2026-12-01' }
+  expect(fleetRateOf([a, b], window)).toEqual(fleetRateOf([b, a], window))
+  expect(fleetRateOf([a, b], window).decided).toBe(2)
 })
 
 test('with a window the page gives each repository its rate, the sample it rests on and the target; without one the page is as it was', () => {
@@ -262,6 +292,9 @@ test('with a window the page gives each repository its rate, the sample it rests
   const page = renderFleetReport([healthy('acme/web', { rate }), healthy('acme/api', { rate: { unread: 'pr-3.json is not a run record' } })], AT)
   expect(page).toContain('| repository | latest run | open regressions | ledger | coverage | stale | proven or failed | needs attention |')
   expect(page).toMatch(/\| `acme\/web` \|.*\| 83% \(short of the sample\) \|/)
+  expect(renderFleetReport([healthy('acme/web', { rate: { ...rate, unreadAfter: 2 } })], AT)).toContain(
+    '- 2 run records published after the window could not be read; a run recorded in the window and published late would be among them.',
+  )
   expect(page).toMatch(/\| `acme\/api` \|.*\| unread \|/)
   expect(page).toContain(
     '- Proven or failed from 2026-12-01 to 2026-12-15: 5 of 6 criteria (83.3%), over 1 pull request, counting the latest run of each; 1 run with no pull request left out.',

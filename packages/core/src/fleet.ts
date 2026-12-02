@@ -171,6 +171,12 @@ export interface FleetRun {
   pr?: number
   /** How its criteria came out: outcome to count. */
   counts: Record<string, number>
+  /**
+   * The record's counts were missing, or held a count that is not a whole
+   * number, which was left out. The latest runs still show what could be
+   * read; the rate (#465) takes such a record as one it could not read.
+   */
+  countsIncomplete?: true
 }
 
 export interface FleetIssue {
@@ -222,6 +228,15 @@ export interface FleetRate {
   decided: number
   /** Runs in the window that checked no pull request: left out, and said to be. */
   withoutPullRequest: number
+  /** Pull requests whose latest run in the window counted no criterion: not in the sample, and said to be. */
+  withoutCriteria: number
+  /**
+   * Records published after the window that could not be read. A run recorded
+   * in the window and published late (a publish job run again days later)
+   * would be among them, so the page says so; they do not void a closed
+   * window's rate, which they almost never belong to.
+   */
+  unreadAfter?: number
   target?: FleetTarget & { status: 'met' | 'below' | 'short' }
 }
 
@@ -279,18 +294,30 @@ export function fleetRateOf(runs: FleetRun[], window: FleetWindow, target?: Flee
       continue
     }
     const held = latest.get(run.pr)
-    if (held === undefined || Date.parse(run.recordedAt) > Date.parse(held.recordedAt)) latest.set(run.pr, run)
+    // Two runs recorded at the same moment are told apart by run id, so the
+    // same records always give the same rate, whatever order they are read in.
+    const later = held === undefined || Date.parse(run.recordedAt) > Date.parse(held.recordedAt) || (run.recordedAt === held.recordedAt && run.runId > held.runId)
+    if (later) latest.set(run.pr, run)
   }
+  let pullRequests = 0
+  let withoutCriteria = 0
   let criteria = 0
   let decided = 0
-  for (const run of latest.values())
-    for (const [outcome, count] of Object.entries(run.counts)) {
-      criteria += count
-      if (outcome === 'proven' || outcome === 'failed') decided += count
+  for (const run of latest.values()) {
+    const counted = Object.values(run.counts).reduce((sum, count) => sum + count, 0)
+    // A pull request whose latest run counted nothing adds nothing to the
+    // rate, and must not add to the sample the target is held to either.
+    if (counted === 0) {
+      withoutCriteria += 1
+      continue
     }
-  const rate: FleetRate = { window, pullRequests: latest.size, criteria, decided, withoutPullRequest }
+    pullRequests += 1
+    criteria += counted
+    decided += (run.counts.proven ?? 0) + (run.counts.failed ?? 0)
+  }
+  const rate: FleetRate = { window, pullRequests, criteria, decided, withoutPullRequest, withoutCriteria }
   if (target === undefined) return rate
-  const status = latest.size < target.pullRequests || criteria < target.criteria ? 'short' : decided * 100 >= target.rate * criteria ? 'met' : 'below'
+  const status = pullRequests < target.pullRequests || criteria < target.criteria ? 'short' : decided * 100 >= target.rate * criteria ? 'met' : 'below'
   return { ...rate, target: { ...target, status } }
 }
 
@@ -307,11 +334,22 @@ export function fleetRunOf(input: unknown): FleetRun | undefined {
   if (!Number.isFinite(recorded)) return undefined
   const criteria = record.criteria as { counts?: unknown } | undefined
   const counts: Record<string, number> = {}
-  if (typeof criteria?.counts === 'object' && criteria.counts !== null)
-    for (const [outcome, count] of Object.entries(criteria.counts as Record<string, unknown>)) if (typeof count === 'number' && Number.isInteger(count) && count >= 0) counts[outcome] = count
+  let incomplete = typeof criteria?.counts !== 'object' || criteria.counts === null || Array.isArray(criteria.counts)
+  if (!incomplete)
+    for (const [outcome, count] of Object.entries(criteria?.counts as Record<string, unknown>)) {
+      if (typeof count === 'number' && Number.isInteger(count) && count >= 0) counts[outcome] = count
+      else incomplete = true
+    }
   const pr = (record.context as { pr?: unknown } | undefined)?.pr
   // The moment is written back as the harness writes one, so nothing of the record's own text rides in on it.
-  return { runId: input.runId, recordedAt: new Date(recorded).toISOString(), verdict: input.verdict, ...(typeof pr === 'number' && Number.isInteger(pr) && pr > 0 ? { pr } : {}), counts }
+  return {
+    runId: input.runId,
+    recordedAt: new Date(recorded).toISOString(),
+    verdict: input.verdict,
+    ...(typeof pr === 'number' && Number.isInteger(pr) && pr > 0 ? { pr } : {}),
+    counts,
+    ...(incomplete ? { countsIncomplete: true as const } : {}),
+  }
 }
 
 /** One thing in the fleet a person should look at. */
@@ -387,11 +425,11 @@ function countsLine(counts: Record<string, number>): string {
   return parts.length === 0 ? 'no criteria' : parts.join(', ')
 }
 
-/**
- * The page: one table of every repository, then each repository's detail. It
- * links nowhere and mentions nobody, so it reads the same wherever it is
- * published; issue and pull request numbers are named with their repository.
- */
+/** The share to one decimal, rounded down, so a rate just short of a target never reads as reaching it. */
+function percent(rate: FleetRate): string {
+  return `${(Math.floor((rate.decided * 1000) / rate.criteria) / 10).toFixed(1)}%`
+}
+
 function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`
 }
@@ -402,7 +440,7 @@ const TARGET_STATUS = { met: 'meets the target', below: 'below the target', shor
 function rateCell(rate: FleetRate | Unread | undefined): string {
   if (rate === undefined) return ''
   if (isUnread(rate)) return 'unread'
-  const share = rate.criteria === 0 ? 'none counted' : `${Math.round((rate.decided / rate.criteria) * 100)}%`
+  const share = rate.criteria === 0 ? 'none counted' : `${Math.floor((rate.decided * 100) / rate.criteria)}%`
   return rate.target === undefined ? share : `${share} (${TARGET_STATUS[rate.target.status]})`
 }
 
@@ -410,9 +448,18 @@ function rateCell(rate: FleetRate | Unread | undefined): string {
 function rateLines(rate: FleetRate | Unread): string[] {
   if (isUnread(rate)) return [`- Proven or failed: could not be read: ${code(rate.unread)}`]
   const window = rate.window.until === undefined ? `since ${rate.window.since}` : `from ${rate.window.since} to ${rate.window.until}`
-  const share = rate.criteria === 0 ? 'no criterion counted' : `${rate.decided} of ${plural(rate.criteria, 'criterion', 'criteria')} (${((rate.decided / rate.criteria) * 100).toFixed(1)}%)`
-  const left = rate.withoutPullRequest === 0 ? '' : `; ${plural(rate.withoutPullRequest, 'run', 'runs')} with no pull request left out`
-  const lines = [`- Proven or failed ${window}: ${share}, over ${plural(rate.pullRequests, 'pull request', 'pull requests')}, counting the latest run of each${left}.`]
+  const share = rate.criteria === 0 ? 'no criterion counted' : `${rate.decided} of ${plural(rate.criteria, 'criterion', 'criteria')} (${percent(rate)})`
+  const left = [
+    ...(rate.withoutCriteria === 0 ? [] : [`${plural(rate.withoutCriteria, 'pull request', 'pull requests')} whose latest run counted no criterion`]),
+    ...(rate.withoutPullRequest === 0 ? [] : [`${plural(rate.withoutPullRequest, 'run', 'runs')} with no pull request`]),
+  ]
+  const lines = [
+    `- Proven or failed ${window}: ${share}, over ${plural(rate.pullRequests, 'pull request', 'pull requests')}, counting the latest run of each${left.length === 0 ? '' : `; ${left.join(' and ')} left out`}.`,
+  ]
+  if (rate.unreadAfter !== undefined && rate.unreadAfter > 0)
+    lines.push(
+      `- ${plural(rate.unreadAfter, 'run record', 'run records')} published after the window could not be read; a run recorded in the window and published late would be among them.`,
+    )
   const target = rate.target
   if (target !== undefined) {
     const held = `at least ${target.rate}% over at least ${plural(target.pullRequests, 'pull request', 'pull requests')} and ${plural(target.criteria, 'criterion', 'criteria')}`
@@ -420,13 +467,18 @@ function rateLines(rate: FleetRate | Unread): string[] {
       target.status === 'short'
         ? `short of the sample (${plural(rate.pullRequests, 'pull request', 'pull requests')}, ${plural(rate.criteria, 'criterion', 'criteria')})`
         : target.status === 'below'
-          ? `below the rate (${((rate.decided / rate.criteria) * 100).toFixed(1)}%)`
+          ? `below the rate (${percent(rate)})`
           : 'met'
     lines.push(`- Target: ${held}: ${where}.`)
   }
   return lines
 }
 
+/**
+ * The page: one table of every repository, then each repository's detail. It
+ * links nowhere and mentions nobody, so it reads the same wherever it is
+ * published; issue and pull request numbers are named with their repository.
+ */
 export function renderFleetReport(states: FleetRepositoryState[], at: string): string {
   const sorted = [...states].sort((a, b) => (a.repository < b.repository ? -1 : a.repository > b.repository ? 1 : 0))
   const attention = fleetAttention(sorted)

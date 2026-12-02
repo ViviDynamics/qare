@@ -1801,27 +1801,36 @@ The window is whole UTC days, from the start of `since` to the end of
 a whole percentage, and `pullRequests` and `criteria` are the sample the rate
 must rest on before it can meet the target.
 
-**How the rate is counted.** Every run record recorded inside the window is
-read, and only the latest run of each pull request counts, whatever its
-verdict: a pull request pushed and checked again is one pull request. The rate
-is the share of those runs' criteria that ended proven or failed rather than
-unverified. A run that checked no pull request (a main lane run) is left out,
-and the page says how many were. With no criterion counted there is no rate,
-and it is not zero.
+**How the rate is counted.** A record sits under the day it was published,
+which is its run's day, or later when its publish job was run again. So the
+report reads the records published from the window's first day to 30 days
+after its last (GitHub lets a failed job be run again for 30 days), and holds
+each to the window by when it was recorded. Only the latest run of each pull
+request counts, whatever its verdict: a pull request pushed and checked again
+is one pull request. The rate is the share of those runs' criteria that ended
+proven or failed rather than unverified. Left out, and said on the page: a run
+that checked no pull request (a main lane run), and a pull request whose
+latest run counted no criterion, which would otherwise add to the sample with
+nothing in it. With no criterion counted there is no rate, and it is not zero.
 
 With a target, each repository is shown as meeting it, below the rate, or
 short of the sample. A repository short of the sample never meets the target,
-whatever its rate, and the comparison is exact, not the rounded figure.
+whatever its rate. The comparison is exact, and the figures on the page are
+rounded down, so a rate just short of the target never reads as reaching it.
 
 This is not the standing report's rate (#373). That one is a single
 repository's, over every run it ever recorded, reruns and superseded heads
 included. The fleet report's is over a window, one run per pull request, the
 way a target such as #383's is set.
 
-A rate that could not be read (one record in the window that is not a record,
-or more records in the window than the report reads, 400) is unread, with the
-reason, and needs attention. It is never a rate from the records that could be
-read, since that could say a target is met. A rate below the target, or short
+A rate that could not be read is unread, with the reason, and needs
+attention: one record published in the window's days that is not a record, a
+record in the window whose counts are missing or not whole numbers, or more
+records than the report reads (400). It is never a rate from the records that
+could be read, since that could say a target is met. A record published after
+the window that cannot be read is counted and said instead: it almost never
+belongs to the window, and a closed window's rate would otherwise be lost for
+good to one bad file. A rate below the target, or short
 of the sample, is on the page and not in the summary issue, which would
 otherwise be rewritten each time a repository's sample grew.
 
