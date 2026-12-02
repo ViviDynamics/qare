@@ -1769,7 +1769,7 @@ What it reads from each listed repository, and writes nothing there:
 | Read | From | Becomes |
 | --- | --- | --- |
 | The ledger | `<ledger>/ledger.json` on the branch the config names, with `<ledger>/sweep.json` for the repository's own stale thresholds | ledger size, how many criteria the ledger records as verified and current (coverage), which are stale, how many were never verified |
-| Run records | `metrics/**.json` on the `qa-assets` branch (#51) | the latest runs, newest first: verdict, pull request, how the criteria came out |
+| Run records | `metrics/**.json` on the `qa-assets` branch (#51) | the latest runs, newest first: verdict, pull request, how the criteria came out; with a window, the proven-or-failed rate over it (#465) |
 | Issues qare filed | open issues labelled `qa-regression`, `qa-environment`, `qa-failure` (#154), read from the issue listing so one filed a moment ago is there | open regressions and the rest, by number and title |
 
 The repositories are listed in a JSON file:
@@ -1784,6 +1784,55 @@ The repositories are listed in a JSON file:
 `branch` defaults to `main`, `ledger` to `.qa`, and `runs` (how many of each
 repository's latest runs the page shows) to 5. Unknown keys are refused: a
 misspelt key would leave a repository out without a word.
+
+A `window`, and a `target` held over it, add each repository's
+proven-or-failed rate to the page (#465):
+
+```json
+{
+  "repositories": ["acme/web", "acme/api"],
+  "window": { "since": "2026-12-01", "until": "2026-12-15" },
+  "target": { "rate": 80, "pullRequests": 5, "criteria": 15 }
+}
+```
+
+The window is whole UTC days, from the start of `since` to the end of
+`until`; without `until` it has no end. A target needs a window. Its `rate` is
+a whole percentage, and `pullRequests` and `criteria` are the sample the rate
+must rest on before it can meet the target.
+
+**How the rate is counted.** A record sits under the day it was published,
+which is its run's day, or later when its publish job was run again. So the
+report reads the records published from the window's first day to 30 days
+after its last (GitHub lets a failed job be run again for 30 days), and holds
+each to the window by when it was recorded. Only the latest run of each pull
+request counts, whatever its verdict: a pull request pushed and checked again
+is one pull request. The rate is the share of those runs' criteria that ended
+proven or failed rather than unverified. Left out, and said on the page: a run
+that checked no pull request (a main lane run), and a pull request whose
+latest run counted no criterion, which would otherwise add to the sample with
+nothing in it. With no criterion counted there is no rate, and it is not zero.
+
+With a target, each repository is shown as meeting it, below the rate, or
+short of the sample. A repository short of the sample never meets the target,
+whatever its rate. The comparison is exact, and the figures on the page are
+rounded down, so a rate just short of the target never reads as reaching it.
+
+This is not the standing report's rate (#373). That one is a single
+repository's, over every run it ever recorded, reruns and superseded heads
+included. The fleet report's is over a window, one run per pull request, the
+way a target such as #383's is set.
+
+A rate that could not be read is unread, with the reason, and needs
+attention: one record read for the window that is not a record, a record in
+the window whose counts are missing or not whole numbers, or more records than
+the report reads (400). It is never a rate from the records that could be read,
+since that could say a target is met. That holds for a record published after
+the window's last day too, since it may be a late run of the window's; the
+reason says so, and removing or mending the file on `qa-assets` brings the
+rate back. A rate below the target, or short
+of the sample, is on the page and not in the summary issue, which would
+otherwise be rewritten each time a repository's sample grew.
 
 Nothing in the pipeline calls it. It is a workflow you add, on a schedule, in
 the one repository where the team should look:

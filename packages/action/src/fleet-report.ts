@@ -7,13 +7,29 @@ import {
   fleetAttention,
   fleetAttentionKeyOf,
   fleetLedger,
+  fleetRateOf,
   fleetRunOf,
   fleetSummaryDraft,
+  inFleetWindow,
+  isUnread,
   parseLedgerDocument,
   parseSweepConfig,
   renderFleetReport,
 } from '@qare/core'
-import type { FleetConfig, FleetIssue, FleetIssues, FleetLedger, FleetRepositoryConfig, FleetRepositoryState, FleetRun, SweepConfig, Unread } from '@qare/core'
+import type {
+  FleetConfig,
+  FleetIssue,
+  FleetIssues,
+  FleetLedger,
+  FleetRate,
+  FleetRepositoryConfig,
+  FleetRepositoryState,
+  FleetRun,
+  FleetTarget,
+  FleetWindow,
+  SweepConfig,
+  Unread,
+} from '@qare/core'
 import type { GitHubClient, GitHubIssue } from './github.js'
 
 /**
@@ -33,8 +49,18 @@ import type { GitHubClient, GitHubIssue } from './github.js'
 /** The branch run records ride on (ADR-0002, #51). */
 const ASSETS_BRANCH = 'qa-assets'
 const METRICS_PREFIX = 'metrics/'
-/** The most run records one report reads from a repository: each is one request. */
+/**
+ * The most run records one part of a report reads from a repository, each one
+ * request: the latest runs, and the rate's window, each read at most this many
+ * (a record both read is read once).
+ */
 const MAX_RECORDS_READ = 400
+/**
+ * How long after the window's last day a record is still looked for. A
+ * record's path is the day it was published, and GitHub lets a failed publish
+ * job be run again for 30 days, so a run recorded in the window can land that late.
+ */
+const LATE_DAYS = 30
 
 function reason(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).replace(/[\r\n]+/g, ' ').slice(0, 300)
@@ -57,20 +83,48 @@ async function readLedger(client: GitHubClient, config: FleetRepositoryConfig, n
   }
 }
 
-async function readRuns(client: GitHubClient, limit: number): Promise<FleetRun[] | Unread> {
+/** Every run record's path on `qa-assets`; none when the branch is not there, since no run has recorded one. */
+async function listRecords(client: GitHubClient): Promise<string[]> {
+  const head = await client.getBranchHead(ASSETS_BRANCH)
+  if (head === undefined) return []
+  return (await client.listTreePaths(await client.getCommitTree(head))).filter((path) => path.startsWith(METRICS_PREFIX) && path.endsWith('.json'))
+}
+
+/** The day a record's path names: the day it was published on, which is its run's day or the one after. */
+function dayOf(path: string): string {
+  return path.slice(METRICS_PREFIX.length).split('/')[0] ?? ''
+}
+
+/**
+ * One repository's records, each read once however many parts of the report
+ * use it. A record that is not one, or not there, is undefined.
+ */
+function recordReader(client: GitHubClient): (path: string) => Promise<FleetRun | undefined> {
+  const read = new Map<string, Promise<FleetRun | undefined>>()
+  return (path) => {
+    let pending = read.get(path)
+    if (pending === undefined) {
+      pending = client.getContents(path, ASSETS_BRANCH).then((content) => {
+        try {
+          return content === undefined ? undefined : fleetRunOf(JSON.parse(content.toString('utf8')))
+        } catch {
+          return undefined
+        }
+      })
+      read.set(path, pending)
+    }
+    return pending
+  }
+}
+
+async function readRuns(records: string[], readRecord: (path: string) => Promise<FleetRun | undefined>, limit: number): Promise<FleetRun[] | Unread> {
   try {
-    const head = await client.getBranchHead(ASSETS_BRANCH)
-    if (head === undefined) return []
-    const records = (await client.listTreePaths(await client.getCommitTree(head))).filter((path) => path.startsWith(METRICS_PREFIX) && path.endsWith('.json'))
     // A record's path is its date, then the commit it ran on: the records
     // of one day sort by commit, not by time. So whole days are read, newest
     // first, until there are at least as many records as are shown, and the
     // order within them is each record's own moment.
     const byDay = new Map<string, string[]>()
-    for (const path of records) {
-      const day = path.slice(METRICS_PREFIX.length).split('/')[0] ?? ''
-      byDay.set(day, [...(byDay.get(day) ?? []), path])
-    }
+    for (const path of records) byDay.set(dayOf(path), [...(byDay.get(dayOf(path)) ?? []), path])
     const paths: string[] = []
     for (const day of [...byDay.keys()].sort().reverse()) {
       const held = byDay.get(day) ?? []
@@ -84,13 +138,7 @@ async function readRuns(client: GitHubClient, limit: number): Promise<FleetRun[]
     const runs: FleetRun[] = []
     let unreadable = 0
     for (const path of paths) {
-      const content = await client.getContents(path, ASSETS_BRANCH)
-      let run: FleetRun | undefined
-      try {
-        run = content === undefined ? undefined : fleetRunOf(JSON.parse(content.toString('utf8')))
-      } catch {
-        run = undefined
-      }
+      const run = await readRecord(path)
       if (run === undefined) unreadable += 1
       else runs.push(run)
     }
@@ -98,6 +146,57 @@ async function readRuns(client: GitHubClient, limit: number): Promise<FleetRun[]
     // skipped, since an older run that passed would otherwise stand in for it.
     if (unreadable > 0) return { unread: `${unreadable} of the ${paths.length} newest run records on ${ASSETS_BRANCH} could not be read as one, so the latest run is not known` }
     return runs.sort((a, b) => Date.parse(b.recordedAt) - Date.parse(a.recordedAt)).slice(0, limit)
+  } catch (error) {
+    return { unread: reason(error) }
+  }
+}
+
+/** The day `days` after a `YYYY-MM-DD` day. */
+function dayAfter(day: string, days: number): string {
+  return new Date(Date.parse(`${day}T00:00:00.000Z`) + days * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+}
+
+/**
+ * The proven-or-failed rate over the window (#465), from every record in it.
+ * A record is found by its path's day, which is the day it was published:
+ * the run's own day, or later when its publish job ran again. So the days up
+ * to `LATE_DAYS` after the window's last are read too, and each record is then
+ * held to the window by when it was recorded.
+ *
+ * A record read that cannot be read, a record in the window whose counts are
+ * not whole, or more records than the report reads, leave the rate unread: a
+ * rate from part of the window could say a target is met. That holds for a
+ * record published after the window too, since it may be a late run of the
+ * window's; the reason says so, and removing or mending the file brings the
+ * rate back.
+ */
+async function readRate(
+  records: string[],
+  readRecord: (path: string) => Promise<FleetRun | undefined>,
+  window: FleetWindow,
+  target: FleetTarget | undefined,
+): Promise<FleetRate | Unread> {
+  try {
+    const until = window.until
+    const last = until === undefined ? undefined : dayAfter(until, LATE_DAYS)
+    const paths = records.filter((path) => dayOf(path) >= window.since && (last === undefined || dayOf(path) <= last))
+    if (paths.length > MAX_RECORDS_READ) return { unread: `the window holds ${paths.length} run records on ${ASSETS_BRANCH}, more than the ${MAX_RECORDS_READ} the report reads` }
+    const runs: FleetRun[] = []
+    const unreadable: string[] = []
+    let incomplete = 0
+    for (const path of paths) {
+      const run = await readRecord(path)
+      if (run === undefined) unreadable.push(path)
+      else if (run.countsIncomplete === true && inFleetWindow(run.recordedAt, window)) incomplete += 1
+      else runs.push(run)
+    }
+    if (unreadable.length > 0) {
+      const late = unreadable.filter((path) => until !== undefined && dayOf(path) > until).length
+      const where = late === 0 ? '' : `, ${late} of them published after the window's last day, where a late run of the window's would be`
+      return { unread: `${unreadable.length} of the ${paths.length} run records read for the window on ${ASSETS_BRANCH} could not be read as one${where}, so the rate is not known` }
+    }
+    if (incomplete > 0) return { unread: `${incomplete} run ${incomplete === 1 ? 'record' : 'records'} in the window on ${ASSETS_BRANCH} ${incomplete === 1 ? 'has' : 'have'} counts that are missing or not whole numbers, so the rate is not known` }
+    return fleetRateOf(runs, window, target)
   } catch (error) {
     return { unread: reason(error) }
   }
@@ -117,7 +216,11 @@ async function readIssues(client: GitHubClient): Promise<FleetIssues | Unread> {
   }
 }
 
-export async function readFleetRepository(client: GitHubClient, config: FleetRepositoryConfig, opts: { now: Date; runs: number }): Promise<FleetRepositoryState> {
+export async function readFleetRepository(
+  client: GitHubClient,
+  config: FleetRepositoryConfig,
+  opts: { now: Date; runs: number; window?: FleetWindow; target?: FleetTarget },
+): Promise<FleetRepositoryState> {
   // GitHub answers 404 for a repository the identity cannot see, exactly as
   // for a file or a branch that is not there. Asked first, so a repository
   // that cannot be seen is unread in every part, and never one with no
@@ -130,13 +233,20 @@ export async function readFleetRepository(client: GitHubClient, config: FleetRep
     visible = false
     why = reason(error)
   }
-  if (!visible) return { repository: config.repository, ledger: { unread: why }, runs: { unread: why }, issues: { unread: why } }
-  return {
-    repository: config.repository,
-    ledger: await readLedger(client, config, opts.now),
-    runs: await readRuns(client, opts.runs),
-    issues: await readIssues(client),
+  const rated = opts.window !== undefined
+  if (!visible) return { repository: config.repository, ledger: { unread: why }, runs: { unread: why }, issues: { unread: why }, ...(rated ? { rate: { unread: why } } : {}) }
+  const ledger = await readLedger(client, config, opts.now)
+  // The records are listed once: the latest runs and the rate both read from them.
+  let records: string[] | Unread
+  try {
+    records = await listRecords(client)
+  } catch (error) {
+    records = { unread: reason(error) }
   }
+  const readRecord = recordReader(client)
+  const runs = isUnread(records) ? records : await readRuns(records, readRecord, opts.runs)
+  const rate = opts.window === undefined ? undefined : isUnread(records) ? records : await readRate(records, readRecord, opts.window, opts.target)
+  return { repository: config.repository, ledger, runs, issues: await readIssues(client), ...(rate === undefined ? {} : { rate }) }
 }
 
 export interface FleetReport {
@@ -160,10 +270,17 @@ export async function buildFleetReport(config: FleetConfig, clientFor: (reposito
       client = clientFor(repository.repository)
     } catch (error) {
       const unread = { unread: reason(error) }
-      states.push({ repository: repository.repository, ledger: unread, runs: unread, issues: unread })
+      states.push({ repository: repository.repository, ledger: unread, runs: unread, issues: unread, ...(config.window === undefined ? {} : { rate: unread }) })
       continue
     }
-    states.push(await readFleetRepository(client, repository, { now: opts.now, runs: config.runs }))
+    states.push(
+      await readFleetRepository(client, repository, {
+        now: opts.now,
+        runs: config.runs,
+        ...(config.window === undefined ? {} : { window: config.window }),
+        ...(config.target === undefined ? {} : { target: config.target }),
+      }),
+    )
   }
   const at = opts.now.toISOString()
   return { states, page: renderFleetReport(states, at), summary: fleetSummaryDraft(states, at, opts.where), attention: fleetAttention(states).length }

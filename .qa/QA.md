@@ -80,6 +80,16 @@ network, model or credentials. Choose them for those criteria, never a grep of
 the source: a grep shows that a string exists, not that the boot works. The
 real docker boot of examples/command-app is CI's compose-boot job.
 
+Executable fleet report rate checks (#465): the fleet config's window and
+target, the proven-or-failed rate counted from each pull request's latest run
+in the window, the target's status, and what makes the rate unread are proven
+by `node -- .qa/checks/fleet-rate.mjs <check>`, the declared fleet-rate-check
+command, with check `config`, `rate`, `target` or `read`. They run the
+checkout's core and action source without a build, with the repositories read
+standing in for GitHub's API, so they need no network, token or model. Choose
+them for those criteria, never a grep of the source: a grep shows that a
+string exists, not that a rate is counted or refused.
+
 Executable faster booted run checks (#381): each job's wall clock in the
 metrics record and the standing report, collect running the published image,
 a prebuilt base image, `base.criteria` defaulting to `ledger`, and the opt-in

@@ -40,12 +40,33 @@ export interface FleetConfig {
   repositories: FleetRepositoryConfig[]
   /** How many of each repository's latest runs the page shows. */
   runs: number
+  /** The days the proven-or-failed rate is measured over (#465); no rate without one. */
+  window?: FleetWindow
+  /** What each repository's rate is held to over the window (#465). */
+  target?: FleetTarget
+}
+
+/** Whole UTC days, `YYYY-MM-DD`: from the start of `since` to the end of `until`, or with no end. */
+export interface FleetWindow {
+  since: string
+  until?: string
+}
+
+export interface FleetTarget {
+  /** The least proven-or-failed share, a whole percentage. */
+  rate: number
+  /** The fewest pull requests the rate must rest on before it can meet the target. */
+  pullRequests: number
+  /** The fewest criteria the rate must rest on before it can meet the target. */
+  criteria: number
 }
 
 export const DEFAULT_FLEET_BRANCH = 'main'
 export const DEFAULT_FLEET_LEDGER = '.qa'
 export const DEFAULT_FLEET_RUNS = 5
 const MAX_FLEET_RUNS = 50
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/
 
 const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
 // A branch or a directory as a URL path may carry it: no "..", nothing a path could climb or break out with.
@@ -68,8 +89,8 @@ function fail(field: string, message: string): never {
 export function parseFleetConfig(input: unknown): FleetConfig {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) fail('fleet', 'the fleet config must be a JSON object with repositories')
   const record = input as Record<string, unknown>
-  const unknown = Object.keys(record).filter((key) => key !== 'repositories' && key !== 'runs')
-  if (unknown.length > 0) fail(unknown[0] ?? 'fleet', `the fleet config takes repositories and runs, not ${unknown.join(', ')}`)
+  const unknown = Object.keys(record).filter((key) => !['repositories', 'runs', 'window', 'target'].includes(key))
+  if (unknown.length > 0) fail(unknown[0] ?? 'fleet', `the fleet config takes repositories and runs, and window and target, not ${unknown.join(', ')}`)
   if (!Array.isArray(record.repositories) || record.repositories.length === 0)
     fail('repositories', 'repositories must be a non-empty list: the fleet is the repositories named here')
   const seen = new Set<string>()
@@ -102,7 +123,43 @@ export function parseFleetConfig(input: unknown): FleetConfig {
       fail('runs', `runs must be a whole number from 1 to ${MAX_FLEET_RUNS}`)
     runs = record.runs
   }
-  return { repositories, runs }
+  const window = record.window === undefined ? undefined : parseWindow(record.window)
+  if (record.target !== undefined && window === undefined) fail('target', 'a target needs a window: it is measured over one, so name the window it holds over')
+  const target = record.target === undefined ? undefined : parseTarget(record.target)
+  return { repositories, runs, ...(window === undefined ? {} : { window }), ...(target === undefined ? {} : { target }) }
+}
+
+/** A real calendar day, `YYYY-MM-DD`: a day that does not exist would move the window without a word. */
+function isDay(value: unknown): value is string {
+  if (typeof value !== 'string' || !DAY.test(value)) return false
+  const parsed = new Date(`${value}T00:00:00.000Z`)
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value
+}
+
+function parseWindow(value: unknown): FleetWindow {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) fail('window', 'window must be an object with since, and optionally until')
+  const fields = value as Record<string, unknown>
+  const extra = Object.keys(fields).filter((key) => key !== 'since' && key !== 'until')
+  if (extra.length > 0) fail(`window.${extra[0] ?? ''}`, `a window takes since and until, not ${extra.join(', ')}`)
+  if (!isDay(fields.since)) fail('window.since', 'since must be a day, YYYY-MM-DD')
+  if (fields.until === undefined) return { since: fields.since }
+  if (!isDay(fields.until)) fail('window.until', 'until must be a day, YYYY-MM-DD')
+  if (fields.until < fields.since) fail('window.until', `until must be on or after since (${fields.since}), not before it`)
+  return { since: fields.since, until: fields.until }
+}
+
+function parseTarget(value: unknown): FleetTarget {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) fail('target', 'target must be an object with rate, pullRequests and criteria')
+  const fields = value as Record<string, unknown>
+  const extra = Object.keys(fields).filter((key) => key !== 'rate' && key !== 'pullRequests' && key !== 'criteria')
+  if (extra.length > 0) fail(`target.${extra[0] ?? ''}`, `a target takes rate, pullRequests and criteria, not ${extra.join(', ')}`)
+  const whole = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value)
+  if (!whole(fields.rate) || fields.rate < 1 || fields.rate > 100) fail('target.rate', 'rate must be a whole percentage from 1 to 100')
+  for (const name of ['pullRequests', 'criteria'] as const) {
+    const count = fields[name]
+    if (!whole(count) || count < 1) fail(`target.${name}`, `${name} must be a whole number of at least 1`)
+  }
+  return { rate: fields.rate, pullRequests: fields.pullRequests as number, criteria: fields.criteria as number }
 }
 
 /** One run of a repository, as its metrics record on `qa-assets` describes it (#51). */
@@ -114,6 +171,12 @@ export interface FleetRun {
   pr?: number
   /** How its criteria came out: outcome to count. */
   counts: Record<string, number>
+  /**
+   * The record's counts were missing, or held a count that is not a whole
+   * number, which was left out. The latest runs still show what could be
+   * read; the rate (#465) takes such a record as one it could not read.
+   */
+  countsIncomplete?: true
 }
 
 export interface FleetIssue {
@@ -153,9 +216,28 @@ export interface FleetIssues {
   failure: FleetIssue[]
 }
 
+/**
+ * The proven-or-failed rate over a window (#465), measured as #383's target is:
+ * each pull request's latest run in the window, once. `decided` of `criteria`
+ * ended proven or failed; with no criterion counted there is no rate.
+ */
+export interface FleetRate {
+  window: FleetWindow
+  pullRequests: number
+  criteria: number
+  decided: number
+  /** Runs in the window that checked no pull request: left out, and said to be. */
+  withoutPullRequest: number
+  /** Pull requests whose latest run in the window counted no criterion: not in the sample, and said to be. */
+  withoutCriteria: number
+  target?: FleetTarget & { status: 'met' | 'below' | 'short' }
+}
+
 /** Everything the report says about one repository. Each part is what was read, or why it was not. */
 export interface FleetRepositoryState {
   repository: string
+  /** The rate over the config's window; absent when the config names none. */
+  rate?: FleetRate | Unread
   /** The ledger's standing picture; `absent` when the repository has no ledger at the path. */
   ledger: FleetLedger | 'absent' | Unread
   /** The latest runs, newest first; empty when the repository has recorded none. */
@@ -178,6 +260,60 @@ export function coverageOf(ledger: FleetLedger): number | undefined {
   return ledger.size === 0 ? undefined : Math.round((ledger.proven / ledger.size) * 100)
 }
 
+/** Whether a moment falls inside the window's whole UTC days. */
+export function inFleetWindow(recordedAt: string, window: FleetWindow): boolean {
+  const at = Date.parse(recordedAt)
+  if (!Number.isFinite(at)) return false
+  if (at < Date.parse(`${window.since}T00:00:00.000Z`)) return false
+  return window.until === undefined || at < Date.parse(`${window.until}T00:00:00.000Z`) + 24 * 60 * 60 * 1000
+}
+
+/**
+ * The rate over a window, from the runs recorded in it (#465). Only the latest
+ * run of each pull request counts, by when it was recorded, whatever its
+ * verdict: a pull request pushed and checked again is one pull request, not
+ * several. A run that checked no pull request is left out and counted.
+ *
+ * The target is met only with at least its pull requests and criteria, and a
+ * share at or above its rate, compared exactly rather than as a rounded figure.
+ */
+export function fleetRateOf(runs: FleetRun[], window: FleetWindow, target?: FleetTarget): FleetRate {
+  const latest = new Map<number, FleetRun>()
+  let withoutPullRequest = 0
+  for (const run of runs) {
+    if (!inFleetWindow(run.recordedAt, window)) continue
+    if (run.pr === undefined) {
+      withoutPullRequest += 1
+      continue
+    }
+    const held = latest.get(run.pr)
+    // Two runs recorded at the same moment are told apart by run id, so the
+    // same records always give the same rate, whatever order they are read in.
+    const later = held === undefined || Date.parse(run.recordedAt) > Date.parse(held.recordedAt) || (run.recordedAt === held.recordedAt && run.runId > held.runId)
+    if (later) latest.set(run.pr, run)
+  }
+  let pullRequests = 0
+  let withoutCriteria = 0
+  let criteria = 0
+  let decided = 0
+  for (const run of latest.values()) {
+    const counted = Object.values(run.counts).reduce((sum, count) => sum + count, 0)
+    // A pull request whose latest run counted nothing adds nothing to the
+    // rate, and must not add to the sample the target is held to either.
+    if (counted === 0) {
+      withoutCriteria += 1
+      continue
+    }
+    pullRequests += 1
+    criteria += counted
+    decided += (run.counts.proven ?? 0) + (run.counts.failed ?? 0)
+  }
+  const rate: FleetRate = { window, pullRequests, criteria, decided, withoutPullRequest, withoutCriteria }
+  if (target === undefined) return rate
+  const status = pullRequests < target.pullRequests || criteria < target.criteria ? 'short' : decided * 100 >= target.rate * criteria ? 'met' : 'below'
+  return { ...rate, target: { ...target, status } }
+}
+
 /**
  * Read one metrics record as a fleet run. Undefined for anything that is not
  * a record: the caller counts it as one it could not read, never as a pass.
@@ -191,11 +327,22 @@ export function fleetRunOf(input: unknown): FleetRun | undefined {
   if (!Number.isFinite(recorded)) return undefined
   const criteria = record.criteria as { counts?: unknown } | undefined
   const counts: Record<string, number> = {}
-  if (typeof criteria?.counts === 'object' && criteria.counts !== null)
-    for (const [outcome, count] of Object.entries(criteria.counts as Record<string, unknown>)) if (typeof count === 'number' && Number.isInteger(count) && count >= 0) counts[outcome] = count
+  let incomplete = typeof criteria?.counts !== 'object' || criteria.counts === null || Array.isArray(criteria.counts)
+  if (!incomplete)
+    for (const [outcome, count] of Object.entries(criteria?.counts as Record<string, unknown>)) {
+      if (typeof count === 'number' && Number.isInteger(count) && count >= 0) counts[outcome] = count
+      else incomplete = true
+    }
   const pr = (record.context as { pr?: unknown } | undefined)?.pr
   // The moment is written back as the harness writes one, so nothing of the record's own text rides in on it.
-  return { runId: input.runId, recordedAt: new Date(recorded).toISOString(), verdict: input.verdict, ...(typeof pr === 'number' && Number.isInteger(pr) && pr > 0 ? { pr } : {}), counts }
+  return {
+    runId: input.runId,
+    recordedAt: new Date(recorded).toISOString(),
+    verdict: input.verdict,
+    ...(typeof pr === 'number' && Number.isInteger(pr) && pr > 0 ? { pr } : {}),
+    counts,
+    ...(incomplete ? { countsIncomplete: true as const } : {}),
+  }
 }
 
 /** One thing in the fleet a person should look at. */
@@ -226,7 +373,7 @@ export function fleetAttention(states: FleetRepositoryState[]): FleetAttention[]
   const items: FleetAttention[] = []
   for (const state of [...states].sort((a, b) => (a.repository < b.repository ? -1 : a.repository > b.repository ? 1 : 0))) {
     const repository = state.repository
-    for (const [part, value] of [['ledger', state.ledger], ['runs', state.runs], ['issues', state.issues]] as const)
+    for (const [part, value] of [['ledger', state.ledger], ['runs', state.runs], ['issues', state.issues], ['rate', state.rate]] as const)
       if (isUnread(value)) items.push({ repository, kind: 'unread', subject: part, text: `its ${part} could not be read: ${code(value.unread)}` })
     if (!isUnread(state.issues)) {
       for (const kind of ['regression', 'environment', 'failure'] as const)
@@ -271,6 +418,51 @@ function countsLine(counts: Record<string, number>): string {
   return parts.length === 0 ? 'no criteria' : parts.join(', ')
 }
 
+/** The share to one decimal, rounded down, so a rate just short of a target never reads as reaching it. */
+function percent(rate: FleetRate): string {
+  return `${(Math.floor((rate.decided * 1000) / rate.criteria) / 10).toFixed(1)}%`
+}
+
+function plural(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`
+}
+
+const TARGET_STATUS = { met: 'meets the target', below: 'below the target', short: 'short of the sample' } as const
+
+/** The rate's table cell: the whole percentage, and where it stands against the target. */
+function rateCell(rate: FleetRate | Unread | undefined): string {
+  if (rate === undefined) return ''
+  if (isUnread(rate)) return 'unread'
+  const share = rate.criteria === 0 ? 'none counted' : `${Math.floor((rate.decided * 100) / rate.criteria)}%`
+  return rate.target === undefined ? share : `${share} (${TARGET_STATUS[rate.target.status]})`
+}
+
+/** The rate's lines in a repository's detail: what it is, what it rests on, and the target. */
+function rateLines(rate: FleetRate | Unread): string[] {
+  if (isUnread(rate)) return [`- Proven or failed: could not be read: ${code(rate.unread)}`]
+  const window = rate.window.until === undefined ? `since ${rate.window.since}` : `from ${rate.window.since} to ${rate.window.until}`
+  const share = rate.criteria === 0 ? 'no criterion counted' : `${rate.decided} of ${plural(rate.criteria, 'criterion', 'criteria')} (${percent(rate)})`
+  const left = [
+    ...(rate.withoutCriteria === 0 ? [] : [`${plural(rate.withoutCriteria, 'pull request', 'pull requests')} whose latest run counted no criterion`]),
+    ...(rate.withoutPullRequest === 0 ? [] : [`${plural(rate.withoutPullRequest, 'run', 'runs')} with no pull request`]),
+  ]
+  const lines = [
+    `- Proven or failed ${window}: ${share}, over ${plural(rate.pullRequests, 'pull request', 'pull requests')}, counting the latest run of each${left.length === 0 ? '' : `; ${left.join(' and ')} left out`}.`,
+  ]
+  const target = rate.target
+  if (target !== undefined) {
+    const held = `at least ${target.rate}% over at least ${plural(target.pullRequests, 'pull request', 'pull requests')} and ${plural(target.criteria, 'criterion', 'criteria')}`
+    const where =
+      target.status === 'short'
+        ? `short of the sample (${plural(rate.pullRequests, 'pull request', 'pull requests')}, ${plural(rate.criteria, 'criterion', 'criteria')})`
+        : target.status === 'below'
+          ? `below the rate (${percent(rate)})`
+          : 'met'
+    lines.push(`- Target: ${held}: ${where}.`)
+  }
+  return lines
+}
+
 /**
  * The page: one table of every repository, then each repository's detail. It
  * links nowhere and mentions nobody, so it reads the same wherever it is
@@ -279,6 +471,8 @@ function countsLine(counts: Record<string, number>): string {
 export function renderFleetReport(states: FleetRepositoryState[], at: string): string {
   const sorted = [...states].sort((a, b) => (a.repository < b.repository ? -1 : a.repository > b.repository ? 1 : 0))
   const attention = fleetAttention(sorted)
+  // The rate's column is there only when the config names a window (#465).
+  const rated = sorted.some((state) => state.rate !== undefined)
   const lines: string[] = [
     '# QARE fleet report',
     '',
@@ -286,8 +480,14 @@ export function renderFleetReport(states: FleetRepositoryState[], at: string): s
     '',
     'Built from what each repository publishes: its ledger, the run records on its `qa-assets` branch, and the open issues qare filed. A part that could not be read is said to be unread, and is never counted as healthy. Coverage is what the ledger records as verified and current; a criterion a repository is holding in quarantine, or refused in its last run, is shown in that repository\'s own standing report, not here.',
     '',
-    '| repository | latest run | open regressions | ledger | coverage | stale | needs attention |',
-    '| --- | --- | --- | --- | --- | --- | --- |',
+    ...(rated
+      ? [
+          "Proven or failed is the share of criteria that ended proven or failed rather than unverified, over the window, counting each pull request's latest run once. It is not the standing report's rate, which counts every run ever recorded.",
+          '',
+          '| repository | latest run | open regressions | ledger | coverage | stale | proven or failed | needs attention |',
+          '| --- | --- | --- | --- | --- | --- | --- | --- |',
+        ]
+      : ['| repository | latest run | open regressions | ledger | coverage | stale | needs attention |', '| --- | --- | --- | --- | --- | --- | --- |']),
   ]
   for (const state of sorted) {
     const mine = attention.filter((item) => item.repository === state.repository).length
@@ -296,7 +496,8 @@ export function renderFleetReport(states: FleetRepositoryState[], at: string): s
     const ledger = isUnread(state.ledger) ? 'unread' : state.ledger === 'absent' ? 'none' : `${state.ledger.size} criteria`
     const coverage = isUnread(state.ledger) || state.ledger === 'absent' ? '' : coverageOf(state.ledger) === undefined ? '' : `${coverageOf(state.ledger)}%`
     const stale = isUnread(state.ledger) || state.ledger === 'absent' ? '' : String(state.ledger.stale.length)
-    lines.push(`| ${code(state.repository)} | ${run} | ${regressions} | ${ledger} | ${coverage} | ${stale} | ${mine === 0 ? 'no' : `yes (${mine})`} |`)
+    const needs = mine === 0 ? 'no' : `yes (${mine})`
+    lines.push(`| ${code(state.repository)} | ${run} | ${regressions} | ${ledger} | ${coverage} | ${stale} |${rated ? ` ${rateCell(state.rate)} |` : ''} ${needs} |`)
   }
   for (const state of sorted) {
     lines.push('', `## ${code(state.repository)}`, '')
@@ -310,6 +511,7 @@ export function renderFleetReport(states: FleetRepositoryState[], at: string): s
       )
       if (ledger.stale.length > 0) lines.push(`- Stale criteria: ${ledger.stale.map(code).join(', ')}`)
     }
+    if (state.rate !== undefined) lines.push(...rateLines(state.rate))
     if (isUnread(state.runs)) lines.push(`- Runs: could not be read: ${code(state.runs.unread)}`)
     else if (state.runs.length === 0) lines.push('- Runs: none recorded on `qa-assets`.')
     else {

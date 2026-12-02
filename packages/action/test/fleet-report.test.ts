@@ -395,3 +395,107 @@ test('the command reads the config, publishes, and with --dry-run publishes noth
     else process.env.QARE_TEST_FLEET_TOKEN = before
   }
 })
+
+// #465: the proven-or-failed rate over the config's window, from every run
+// record in it, counting each pull request's latest run once.
+
+const WINDOW = { since: '2026-12-01', until: '2026-12-15' }
+const TARGET = { rate: 80, pullRequests: 2, criteria: 5 }
+
+test("with a window, every run record in it is read and each pull request's latest run counted once", async () => {
+  const pilot = await fakeRepo()
+  commitFiles(pilot, 'qa-assets', {
+    // Before the window: not read at all.
+    'metrics/2026-11-30/aaa/1-1.json': record('pr-1', '2026-11-30T09:00:00.000Z', 'blocked', 1, { unverified: 4 }),
+    // Pull request 2 checked twice: its later run stands.
+    'metrics/2026-12-01/bbb/2-1.json': record('pr-2', '2026-12-01T09:00:00.000Z', 'blocked', 2, { proven: 1, unverified: 2 }),
+    'metrics/2026-12-02/ccc/3-1.json': record('pr-2', '2026-12-02T09:00:00.000Z', 'passed', 2, { proven: 3 }),
+    'metrics/2026-12-03/ddd/4-1.json': record('pr-3', '2026-12-03T09:00:00.000Z', 'failed', 3, { proven: 1, failed: 1, unverified: 1 }),
+    // Recorded on the window's last day and published just after midnight: it counts.
+    'metrics/2026-12-16/eee/5-1.json': record('pr-4', '2026-12-15T23:59:00.000Z', 'passed', 4, { proven: 2 }),
+    // Recorded after the window: read for its day, then left out.
+    'metrics/2026-12-16/fff/6-1.json': record('pr-5', '2026-12-16T00:01:00.000Z', 'passed', 5, { unverified: 9 }),
+    'metrics/2026-12-17/ggg/7-1.json': record('pr-6', '2026-12-17T09:00:00.000Z', 'passed', 6, { unverified: 9 }),
+  })
+  const config = parseFleetConfig({ repositories: ['acme/pilot'], runs: 2, window: WINDOW, target: TARGET })
+  const report = await buildFleetReport(config, clients({ 'acme/pilot': pilot }), { now: NOW })
+
+  expect(report.states[0]?.rate).toEqual({ window: WINDOW, pullRequests: 3, criteria: 8, decided: 7, withoutPullRequest: 0, withoutCriteria: 0, target: { ...TARGET, status: 'met' } })
+  // The runs shown are still the latest few, whatever the window.
+  const runs = report.states[0]?.runs
+  expect(Array.isArray(runs) ? runs.map((run) => run.runId) : runs).toEqual(['pr-6', 'pr-5'])
+  expect(report.page).toContain('- Proven or failed from 2026-12-01 to 2026-12-15: 7 of 8 criteria (87.5%), over 3 pull requests, counting the latest run of each.')
+  expect(report.page).toContain('| 87% (meets the target) |')
+  // Each record is read once, though the runs and the rate both use it.
+  const reads = pilot.calls.filter((call) => call.path.includes('/contents/metrics/'))
+  expect(reads.length).toBe(new Set(reads.map((call) => call.path)).size)
+  expect(reads.some((call) => call.path.includes('2026-11-30'))).toBe(false)
+})
+
+test('one run record in the window that cannot be read makes the rate unread, never a rate from the rest, and it needs attention', async () => {
+  const pilot = await fakeRepo()
+  commitFiles(pilot, 'qa-assets', {
+    'metrics/2026-12-02/aaa/1-1.json': record('pr-2', '2026-12-02T09:00:00.000Z', 'passed', 2, { proven: 3 }),
+    'metrics/2026-12-02/bbb/2-1.json': '{"verdict":"passed"}',
+    'metrics/2026-12-20/ccc/3-1.json': record('pr-3', '2026-12-20T09:00:00.000Z', 'passed', 3, { proven: 3 }),
+  })
+  const config = parseFleetConfig({ repositories: ['acme/pilot'], runs: 1, window: WINDOW })
+  const report = await buildFleetReport(config, clients({ 'acme/pilot': pilot }), { now: NOW })
+  expect(report.states[0]?.rate).toEqual({ unread: '1 of the 3 run records read for the window on qa-assets could not be read as one, so the rate is not known' })
+  // The latest run lies outside the window and is read as before.
+  expect(report.states[0]?.runs).toEqual([{ runId: 'pr-3', recordedAt: '2026-12-20T09:00:00.000Z', verdict: 'passed', pr: 3, counts: { proven: 3 } }])
+  expect(report.summary.body).toContain('its rate could not be read')
+})
+
+test('a window holding more run records than the report reads is unread, not a rate from part of it', async () => {
+  const flood = await fakeRepo()
+  const files: Record<string, string> = {}
+  for (let index = 0; index < 401; index += 1)
+    files[`metrics/2026-12-0${(index % 9) + 1}/${String(index).padStart(4, '0')}/run.json`] = record(`pr-${index}`, `2026-12-0${(index % 9) + 1}T00:00:00.000Z`, 'passed', index + 1, { proven: 1 })
+  commitFiles(flood, 'qa-assets', files)
+  const report = await buildFleetReport(parseFleetConfig({ repositories: ['acme/flood'], runs: 1, window: WINDOW }), clients({ 'acme/flood': flood }), { now: NOW })
+  expect(report.states[0]?.rate).toEqual({ unread: 'the window holds 401 run records on qa-assets, more than the 400 the report reads' })
+})
+
+test('a repository the identity cannot see has an unread rate too, and no window means no rate at all', async () => {
+  const { repos } = await fleet()
+  const windowed = await buildFleetReport(parseFleetConfig({ repositories: ['acme/private'], window: WINDOW }), clients(repos), { now: NOW })
+  expect(windowed.states[0]?.rate).toEqual({ unread: 'the identity cannot see acme/private' })
+  const plain = await buildFleetReport(CONFIG, clients(repos), { now: NOW })
+  for (const state of plain.states) expect(state).not.toHaveProperty('rate')
+})
+
+test('a run recorded in the window and published days later still counts, and one published after the window that cannot be read leaves the rate unread', async () => {
+  const pilot = await fakeRepo()
+  const files: Record<string, string> = {
+    'metrics/2026-12-02/aaa/1-1.json': record('pr-2', '2026-12-02T09:00:00.000Z', 'passed', 2, { proven: 3 }),
+    // Its publish job was run again five days after the window closed.
+    'metrics/2026-12-20/bbb/2-2.json': record('pr-3', '2026-12-14T09:00:00.000Z', 'passed', 3, { proven: 2, unverified: 1 }),
+    // Past the late days: not read for the rate.
+    'metrics/2027-01-20/ddd/4-1.json': record('pr-4', '2026-12-10T09:00:00.000Z', 'passed', 4, { unverified: 9 }),
+  }
+  commitFiles(pilot, 'qa-assets', files)
+  const config = parseFleetConfig({ repositories: ['acme/pilot'], runs: 1, window: WINDOW })
+  const report = await buildFleetReport(config, clients({ 'acme/pilot': pilot }), { now: NOW })
+  expect(report.states[0]?.rate).toEqual({ window: WINDOW, pullRequests: 2, criteria: 6, decided: 5, withoutPullRequest: 0, withoutCriteria: 0 })
+
+  // A file published after the window that is not a record may be a late run of the window's: never skipped.
+  const late = await fakeRepo()
+  commitFiles(late, 'qa-assets', { ...files, 'metrics/2026-12-21/ccc/3-1.json': 'not json' })
+  const unread = await buildFleetReport(config, clients({ 'acme/pilot': late }), { now: NOW })
+  expect(unread.states[0]?.rate).toEqual({
+    unread: "1 of the 3 run records read for the window on qa-assets could not be read as one, 1 of them published after the window's last day, where a late run of the window's would be, so the rate is not known",
+  })
+})
+
+test('a record in the window whose counts are missing or not whole makes the rate unread', async () => {
+  const pilot = await fakeRepo()
+  const broken = JSON.parse(record('pr-3', '2026-12-03T09:00:00.000Z', 'passed', 3, {})) as Record<string, unknown>
+  broken.criteria = { selected: [], counts: { proven: 3, unverified: '2' } }
+  commitFiles(pilot, 'qa-assets', {
+    'metrics/2026-12-02/aaa/1-1.json': record('pr-2', '2026-12-02T09:00:00.000Z', 'passed', 2, { proven: 3 }),
+    'metrics/2026-12-03/bbb/2-1.json': JSON.stringify(broken),
+  })
+  const report = await buildFleetReport(parseFleetConfig({ repositories: ['acme/pilot'], window: WINDOW }), clients({ 'acme/pilot': pilot }), { now: NOW })
+  expect(report.states[0]?.rate).toEqual({ unread: '1 run record in the window on qa-assets has counts that are missing or not whole numbers, so the rate is not known' })
+})

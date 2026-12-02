@@ -8,6 +8,7 @@ import {
   fleetAttentionKey,
   fleetAttentionKeyOf,
   fleetLedger,
+  fleetRateOf,
   fleetRunOf,
   fleetSummaryDraft,
   parseFleetConfig,
@@ -80,7 +81,10 @@ test('a ledger is counted from its standing picture, and its coverage is the sha
 
 test('a run is read from its metrics record, and what is not a record is not a run', () => {
   const whole = { schemaVersion: METRICS_SCHEMA_VERSION, runId: 'pr-12', recordedAt: '2026-10-08T09:00:00Z', startedAt: '2026-10-08T08:50:00Z', finishedAt: '2026-10-08T09:00:00Z', wallMs: 600000, verdict: 'blocked', criteria: { selected: [], counts: { proven: 2, unverified: 1, odd: -1, text: 'x' } }, context: { pr: 12 } }
-  expect(fleetRunOf(whole)).toEqual({ runId: 'pr-12', recordedAt: '2026-10-08T09:00:00.000Z', verdict: 'blocked', pr: 12, counts: { proven: 2, unverified: 1 } })
+  // A count that is not a whole number is left out, and the run says its counts are incomplete (#465).
+  expect(fleetRunOf(whole)).toEqual({ runId: 'pr-12', recordedAt: '2026-10-08T09:00:00.000Z', verdict: 'blocked', pr: 12, counts: { proven: 2, unverified: 1 }, countsIncomplete: true })
+  expect(fleetRunOf({ ...whole, criteria: { selected: [], counts: { proven: 2, unverified: 1 } } })).not.toHaveProperty('countsIncomplete')
+  expect(fleetRunOf({ ...whole, criteria: { selected: [] } })?.countsIncomplete).toBe(true)
   expect(fleetRunOf({ ...whole, recordedAt: 'yesterday' })).toBeUndefined()
   // A file that merely carries a verdict is not a run: it is held to the metrics record's whole shape, schema version included.
   expect(fleetRunOf({ runId: 'pr-12', recordedAt: '2026-10-08T09:00:00Z', verdict: 'passed' })).toBeUndefined()
@@ -179,4 +183,131 @@ test('the summary changes only when what needs attention changes: its key ignore
   expect(second.key).not.toBe(first.key)
   expect(fleetAttentionKey([])).not.toBe(first.key)
   expect(fleetAttentionKeyOf('no marker here')).toBeUndefined()
+})
+
+// #465: the proven-or-failed rate, measured as #383's target is: over a
+// window, each pull request's latest run once, against a rate and a sample.
+
+test('the fleet config can name a window and a target, and leaves both out when it does not', () => {
+  expect(parseFleetConfig({ repositories: ['acme/web'], window: { since: '2026-12-01', until: '2026-12-15' }, target: { rate: 80, pullRequests: 5, criteria: 15 } })).toEqual({
+    repositories: [{ repository: 'acme/web', branch: 'main', ledger: '.qa' }],
+    runs: 5,
+    window: { since: '2026-12-01', until: '2026-12-15' },
+    target: { rate: 80, pullRequests: 5, criteria: 15 },
+  })
+  expect(parseFleetConfig({ repositories: ['acme/web'], window: { since: '2026-12-01' } }).window).toEqual({ since: '2026-12-01' })
+  expect(parseFleetConfig({ repositories: ['acme/web'] })).not.toHaveProperty('window')
+  expect(parseFleetConfig({ repositories: ['acme/web'] })).not.toHaveProperty('target')
+})
+
+test.each([
+  [{ window: '2026-12-01' }, /window.*object with since/],
+  [{ window: {} }, /window\.since.*YYYY-MM-DD/],
+  [{ window: { since: '2026-12-1' } }, /window\.since.*YYYY-MM-DD/],
+  [{ window: { since: '2026-02-30' } }, /window\.since.*YYYY-MM-DD/],
+  [{ window: { since: '2026-12-15', until: '2026-12-01' } }, /window\.until.*on or after since/],
+  [{ window: { since: '2026-12-01', end: '2026-12-15' } }, /window\.end.*takes since and until/],
+  [{ target: { rate: 80, pullRequests: 5, criteria: 15 } }, /target.*needs a window/],
+  [{ window: { since: '2026-12-01' }, target: { rate: 0, pullRequests: 5, criteria: 15 } }, /target\.rate.*from 1 to 100/],
+  [{ window: { since: '2026-12-01' }, target: { rate: 101, pullRequests: 5, criteria: 15 } }, /target\.rate.*from 1 to 100/],
+  [{ window: { since: '2026-12-01' }, target: { rate: 80, criteria: 15 } }, /target\.pullRequests.*whole number of at least 1/],
+  [{ window: { since: '2026-12-01' }, target: { rate: 80, pullRequests: 5, criteria: 1.5 } }, /target\.criteria.*whole number of at least 1/],
+  [{ window: { since: '2026-12-01' }, target: { rate: 80, pullRequests: 5, criteria: 15, prs: 5 } }, /target\.prs.*takes rate, pullRequests and criteria/],
+])('a malformed window or target is refused: %j', (extra, message) => {
+  expect(() => parseFleetConfig({ repositories: ['acme/web'], ...extra })).toThrow(message)
+})
+
+function run(runId: string, recordedAt: string, counts: Record<string, number>, pr?: number, verdict = 'passed') {
+  return { runId, recordedAt, verdict, ...(pr === undefined ? {} : { pr }), counts }
+}
+
+test("the rate counts each pull request's latest run in the window once, and leaves out the rest", () => {
+  const rate = fleetRateOf(
+    [
+      // Pull request 7 ran twice in the window: only its latest run counts.
+      run('pr-7-a', '2026-12-02T09:00:00.000Z', { proven: 1, unverified: 3 }, 7, 'blocked'),
+      run('pr-7-b', '2026-12-03T09:00:00.000Z', { proven: 4 }, 7),
+      run('pr-8', '2026-12-04T23:59:59.000Z', { proven: 2, failed: 1, unverified: 1 }, 8, 'failed'),
+      // Before the window, after it, and with no pull request: none count.
+      run('pr-6', '2026-11-30T23:59:59.000Z', { unverified: 5 }, 6),
+      run('pr-9', '2026-12-16T00:00:00.000Z', { unverified: 5 }, 9),
+      run('main-1', '2026-12-03T04:00:00.000Z', { unverified: 5 }),
+    ],
+    { since: '2026-12-01', until: '2026-12-15' },
+  )
+  expect(rate).toEqual({ window: { since: '2026-12-01', until: '2026-12-15' }, pullRequests: 2, criteria: 8, decided: 7, withoutPullRequest: 1, withoutCriteria: 0 })
+})
+
+test('with no criterion counted there is no rate, and it is not zero', () => {
+  expect(fleetRateOf([], { since: '2026-12-01' })).toEqual({ window: { since: '2026-12-01' }, pullRequests: 0, criteria: 0, decided: 0, withoutPullRequest: 0, withoutCriteria: 0 })
+})
+
+test('a target is met only with the sample and the rate; short of the sample is never met, whatever the rate', () => {
+  const target = { rate: 80, pullRequests: 2, criteria: 5 }
+  const window = { since: '2026-12-01' }
+  const met = fleetRateOf([run('pr-1', '2026-12-02T00:00:00.000Z', { proven: 4, unverified: 1 }, 1), run('pr-2', '2026-12-02T00:00:00.000Z', { proven: 4, unverified: 1 }, 2)], window, target)
+  expect(met.target).toEqual({ ...target, status: 'met' })
+  const below = fleetRateOf([run('pr-1', '2026-12-02T00:00:00.000Z', { proven: 3, unverified: 2 }, 1), run('pr-2', '2026-12-02T00:00:00.000Z', { proven: 4, unverified: 1 }, 2)], window, target)
+  expect(below.target?.status).toBe('below')
+  const short = fleetRateOf([run('pr-1', '2026-12-02T00:00:00.000Z', { proven: 9 }, 1)], window, target)
+  expect(short.target?.status).toBe('short')
+  // Exact: 79.99% is below 80%, even where it would round to 80.
+  const near = fleetRateOf([run('pr-1', '2026-12-02T00:00:00.000Z', { proven: 7999, unverified: 2001 }, 1), run('pr-2', '2026-12-02T00:00:00.000Z', { unverified: 1 }, 2)], window, target)
+  expect(near.target?.status).toBe('below')
+  // And the page never shows it as 80%: the share is rounded down.
+  const page = renderFleetReport([healthy('acme/web', { rate: near })], AT)
+  expect(page).toContain('| 79% (below the target) |')
+  expect(page).toContain('below the rate (79.9%).')
+})
+
+test("a pull request whose latest run counted no criterion is not in the sample, and its earlier runs do not stand in for it", () => {
+  const target = { rate: 80, pullRequests: 2, criteria: 5 }
+  const rate = fleetRateOf(
+    [
+      run('pr-1', '2026-12-02T00:00:00.000Z', { proven: 9 }, 1),
+      run('pr-2-a', '2026-12-02T00:00:00.000Z', { proven: 5 }, 2),
+      run('pr-2-b', '2026-12-03T00:00:00.000Z', {}, 2, 'refused'),
+    ],
+    { since: '2026-12-01' },
+    target,
+  )
+  expect(rate).toMatchObject({ pullRequests: 1, criteria: 9, decided: 9, withoutCriteria: 1, target: { status: 'short' } })
+  expect(renderFleetReport([healthy('acme/web', { rate })], AT)).toContain('over 1 pull request, counting the latest run of each; 1 pull request whose latest run counted no criterion left out.')
+})
+
+test('two runs of one pull request recorded at the same moment give the same rate in any order', () => {
+  const a = run('pr-4-1', '2026-12-02T00:00:00.000Z', { unverified: 2 }, 4)
+  const b = run('pr-4-2', '2026-12-02T00:00:00.000Z', { proven: 2 }, 4)
+  const window = { since: '2026-12-01' }
+  expect(fleetRateOf([a, b], window)).toEqual(fleetRateOf([b, a], window))
+  expect(fleetRateOf([a, b], window).decided).toBe(2)
+})
+
+test('with a window the page gives each repository its rate, the sample it rests on and the target; without one the page is as it was', () => {
+  const rate = fleetRateOf(
+    [run('pr-1', '2026-12-02T00:00:00.000Z', { proven: 5, unverified: 1 }, 1), run('main-1', '2026-12-02T00:00:00.000Z', { proven: 1 })],
+    { since: '2026-12-01', until: '2026-12-15' },
+    { rate: 80, pullRequests: 5, criteria: 15 },
+  )
+  const page = renderFleetReport([healthy('acme/web', { rate }), healthy('acme/api', { rate: { unread: 'pr-3.json is not a run record' } })], AT)
+  expect(page).toContain('| repository | latest run | open regressions | ledger | coverage | stale | proven or failed | needs attention |')
+  expect(page).toMatch(/\| `acme\/web` \|.*\| 83% \(short of the sample\) \|/)
+  expect(page).toMatch(/\| `acme\/api` \|.*\| unread \|/)
+  expect(page).toContain(
+    '- Proven or failed from 2026-12-01 to 2026-12-15: 5 of 6 criteria (83.3%), over 1 pull request, counting the latest run of each; 1 run with no pull request left out.',
+  )
+  expect(page).toContain('- Target: at least 80% over at least 5 pull requests and 15 criteria: short of the sample (1 pull request, 6 criteria).')
+  expect(page).toContain('- Proven or failed: could not be read: `pr-3.json is not a run record`')
+  const without = renderFleetReport([healthy('acme/web')], AT)
+  expect(without).toContain('| repository | latest run | open regressions | ledger | coverage | stale | needs attention |')
+  expect(without).not.toContain('Proven or failed')
+})
+
+test('a rate that could not be read needs attention; a rate below the target or short of the sample does not', () => {
+  const window = { since: '2026-12-01' }
+  const short = fleetRateOf([], window, { rate: 80, pullRequests: 5, criteria: 15 })
+  expect(fleetAttention([healthy('acme/web', { rate: short })])).toEqual([])
+  expect(fleetAttention([healthy('acme/web', { rate: { unread: 'too many records' } })])).toEqual([
+    { repository: 'acme/web', kind: 'unread', subject: 'rate', text: 'its rate could not be read: `too many records`' },
+  ])
 })

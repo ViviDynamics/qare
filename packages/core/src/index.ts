@@ -568,13 +568,15 @@ export {
   fleetAttentionKeyOf,
   fleetAttentionMarker,
   fleetLedger,
+  fleetRateOf,
   fleetRunOf,
   fleetSummaryDraft,
+  inFleetWindow,
   isUnread,
   parseFleetConfig,
   renderFleetReport,
 } from './fleet.js'
-export type { FleetAttention, FleetConfig, FleetIssue, FleetIssues, FleetLedger, FleetRepositoryConfig, FleetRepositoryState, FleetRun, Unread } from './fleet.js'
+export type { FleetAttention, FleetConfig, FleetIssue, FleetIssues, FleetLedger, FleetRate, FleetRepositoryConfig, FleetRepositoryState, FleetRun, FleetTarget, FleetWindow, Unread } from './fleet.js'
 export {
   appendMetricsNote,
   appendRunMetrics,
