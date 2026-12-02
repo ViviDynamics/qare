@@ -441,7 +441,7 @@ test('one run record in the window that cannot be read makes the rate unread, ne
   })
   const config = parseFleetConfig({ repositories: ['acme/pilot'], runs: 1, window: WINDOW })
   const report = await buildFleetReport(config, clients({ 'acme/pilot': pilot }), { now: NOW })
-  expect(report.states[0]?.rate).toEqual({ unread: '1 of the 2 run records in the window on qa-assets could not be read as one, so the rate is not known' })
+  expect(report.states[0]?.rate).toEqual({ unread: '1 of the 3 run records read for the window on qa-assets could not be read as one, so the rate is not known' })
   // The latest run lies outside the window and is read as before.
   expect(report.states[0]?.runs).toEqual([{ runId: 'pr-3', recordedAt: '2026-12-20T09:00:00.000Z', verdict: 'passed', pr: 3, counts: { proven: 3 } }])
   expect(report.summary.body).toContain('its rate could not be read')
@@ -465,19 +465,27 @@ test('a repository the identity cannot see has an unread rate too, and no window
   for (const state of plain.states) expect(state).not.toHaveProperty('rate')
 })
 
-test('a run recorded in the window and published days later still counts; one published after the window that cannot be read is said, not fatal', async () => {
+test('a run recorded in the window and published days later still counts, and one published after the window that cannot be read leaves the rate unread', async () => {
   const pilot = await fakeRepo()
-  commitFiles(pilot, 'qa-assets', {
+  const files: Record<string, string> = {
     'metrics/2026-12-02/aaa/1-1.json': record('pr-2', '2026-12-02T09:00:00.000Z', 'passed', 2, { proven: 3 }),
     // Its publish job was run again five days after the window closed.
     'metrics/2026-12-20/bbb/2-2.json': record('pr-3', '2026-12-14T09:00:00.000Z', 'passed', 3, { proven: 2, unverified: 1 }),
-    'metrics/2026-12-21/ccc/3-1.json': 'not json',
     // Past the late days: not read for the rate.
     'metrics/2027-01-20/ddd/4-1.json': record('pr-4', '2026-12-10T09:00:00.000Z', 'passed', 4, { unverified: 9 }),
+  }
+  commitFiles(pilot, 'qa-assets', files)
+  const config = parseFleetConfig({ repositories: ['acme/pilot'], runs: 1, window: WINDOW })
+  const report = await buildFleetReport(config, clients({ 'acme/pilot': pilot }), { now: NOW })
+  expect(report.states[0]?.rate).toEqual({ window: WINDOW, pullRequests: 2, criteria: 6, decided: 5, withoutPullRequest: 0, withoutCriteria: 0 })
+
+  // A file published after the window that is not a record may be a late run of the window's: never skipped.
+  const late = await fakeRepo()
+  commitFiles(late, 'qa-assets', { ...files, 'metrics/2026-12-21/ccc/3-1.json': 'not json' })
+  const unread = await buildFleetReport(config, clients({ 'acme/pilot': late }), { now: NOW })
+  expect(unread.states[0]?.rate).toEqual({
+    unread: "1 of the 3 run records read for the window on qa-assets could not be read as one, 1 of them published after the window's last day, where a late run of the window's would be, so the rate is not known",
   })
-  const report = await buildFleetReport(parseFleetConfig({ repositories: ['acme/pilot'], runs: 1, window: WINDOW }), clients({ 'acme/pilot': pilot }), { now: NOW })
-  expect(report.states[0]?.rate).toEqual({ window: WINDOW, pullRequests: 2, criteria: 6, decided: 5, withoutPullRequest: 0, withoutCriteria: 0, unreadAfter: 1 })
-  expect(report.page).toContain('- 1 run record published after the window could not be read; a run recorded in the window and published late would be among them.')
 })
 
 test('a record in the window whose counts are missing or not whole makes the rate unread', async () => {

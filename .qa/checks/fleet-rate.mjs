@@ -154,13 +154,14 @@ if (check === 'config') {
     const rate = report.states[0].rate
     outcomes[label] = rate
     show(label, rate)
-    for (const line of report.page.split('\n').filter((line) => line.startsWith('- Proven or failed') || line.startsWith('- Target') || line.includes('published after the window'))) show(`${label}, page`, line)
+    for (const line of report.page.split('\n').filter((line) => line.startsWith('- Proven or failed') || line.startsWith('- Target'))) show(`${label}, page`, line)
     if ('unread' in rate) show(`${label}, needs attention`, report.summary.body.includes('its rate could not be read') ? 'yes' : 'no')
   }
   assert.equal(outcomes['every record readable, one published five days after the window'].pullRequests, 2)
   assert.ok('unread' in outcomes['one record in the window is not a record'])
   assert.ok('unread' in outcomes['a record in the window with a count that is not a whole number'])
-  assert.equal(outcomes['a record published after the window is not a record'].unreadAfter, 1)
+  // A file published after the window may be a late run of the window's: never skipped.
+  assert.match(outcomes['a record published after the window is not a record'].unread, /published after the window's last day/)
 } else {
   console.error('usage: fleet-rate.mjs config|rate|target|read')
   process.exit(2)

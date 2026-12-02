@@ -230,13 +230,6 @@ export interface FleetRate {
   withoutPullRequest: number
   /** Pull requests whose latest run in the window counted no criterion: not in the sample, and said to be. */
   withoutCriteria: number
-  /**
-   * Records published after the window that could not be read. A run recorded
-   * in the window and published late (a publish job run again days later)
-   * would be among them, so the page says so; they do not void a closed
-   * window's rate, which they almost never belong to.
-   */
-  unreadAfter?: number
   target?: FleetTarget & { status: 'met' | 'below' | 'short' }
 }
 
@@ -456,10 +449,6 @@ function rateLines(rate: FleetRate | Unread): string[] {
   const lines = [
     `- Proven or failed ${window}: ${share}, over ${plural(rate.pullRequests, 'pull request', 'pull requests')}, counting the latest run of each${left.length === 0 ? '' : `; ${left.join(' and ')} left out`}.`,
   ]
-  if (rate.unreadAfter !== undefined && rate.unreadAfter > 0)
-    lines.push(
-      `- ${plural(rate.unreadAfter, 'run record', 'run records')} published after the window could not be read; a run recorded in the window and published late would be among them.`,
-    )
   const target = rate.target
   if (target !== undefined) {
     const held = `at least ${target.rate}% over at least ${plural(target.pullRequests, 'pull request', 'pull requests')} and ${plural(target.criteria, 'criterion', 'criteria')}`

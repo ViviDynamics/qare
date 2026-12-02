@@ -1824,13 +1824,13 @@ included. The fleet report's is over a window, one run per pull request, the
 way a target such as #383's is set.
 
 A rate that could not be read is unread, with the reason, and needs
-attention: one record published in the window's days that is not a record, a
-record in the window whose counts are missing or not whole numbers, or more
-records than the report reads (400). It is never a rate from the records that
-could be read, since that could say a target is met. A record published after
-the window that cannot be read is counted and said instead: it almost never
-belongs to the window, and a closed window's rate would otherwise be lost for
-good to one bad file. A rate below the target, or short
+attention: one record read for the window that is not a record, a record in
+the window whose counts are missing or not whole numbers, or more records than
+the report reads (400). It is never a rate from the records that could be read,
+since that could say a target is met. That holds for a record published after
+the window's last day too, since it may be a late run of the window's; the
+reason says so, and removing or mending the file on `qa-assets` brings the
+rate back. A rate below the target, or short
 of the sample, is on the page and not in the summary issue, which would
 otherwise be rewritten each time a repository's sample grew.
 

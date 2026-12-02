@@ -163,12 +163,12 @@ function dayAfter(day: string, days: number): string {
  * to `LATE_DAYS` after the window's last are read too, and each record is then
  * held to the window by when it was recorded.
  *
- * A record in the window's own days that cannot be read, a record in the
- * window whose counts are not whole, or more records than the report reads,
- * leave the rate unread: a rate from part of the window could say a target is
- * met. A record published after the window that cannot be read is counted and
- * said, but does not void the rate: it almost never belongs to the window,
- * and a closed window's rate would otherwise be lost for good to one bad file.
+ * A record read that cannot be read, a record in the window whose counts are
+ * not whole, or more records than the report reads, leave the rate unread: a
+ * rate from part of the window could say a target is met. That holds for a
+ * record published after the window too, since it may be a late run of the
+ * window's; the reason says so, and removing or mending the file brings the
+ * rate back.
  */
 async function readRate(
   records: string[],
@@ -182,22 +182,21 @@ async function readRate(
     const paths = records.filter((path) => dayOf(path) >= window.since && (last === undefined || dayOf(path) <= last))
     if (paths.length > MAX_RECORDS_READ) return { unread: `the window holds ${paths.length} run records on ${ASSETS_BRANCH}, more than the ${MAX_RECORDS_READ} the report reads` }
     const runs: FleetRun[] = []
-    let unreadable = 0
-    let unreadAfter = 0
+    const unreadable: string[] = []
     let incomplete = 0
     for (const path of paths) {
       const run = await readRecord(path)
-      if (run === undefined) {
-        if (until !== undefined && dayOf(path) > until) unreadAfter += 1
-        else unreadable += 1
-      } else if (run.countsIncomplete === true && inFleetWindow(run.recordedAt, window)) incomplete += 1
+      if (run === undefined) unreadable.push(path)
+      else if (run.countsIncomplete === true && inFleetWindow(run.recordedAt, window)) incomplete += 1
       else runs.push(run)
     }
-    const within = paths.filter((path) => until === undefined || dayOf(path) <= until).length
-    if (unreadable > 0) return { unread: `${unreadable} of the ${within} run records in the window on ${ASSETS_BRANCH} could not be read as one, so the rate is not known` }
+    if (unreadable.length > 0) {
+      const late = unreadable.filter((path) => until !== undefined && dayOf(path) > until).length
+      const where = late === 0 ? '' : `, ${late} of them published after the window's last day, where a late run of the window's would be`
+      return { unread: `${unreadable.length} of the ${paths.length} run records read for the window on ${ASSETS_BRANCH} could not be read as one${where}, so the rate is not known` }
+    }
     if (incomplete > 0) return { unread: `${incomplete} run ${incomplete === 1 ? 'record' : 'records'} in the window on ${ASSETS_BRANCH} ${incomplete === 1 ? 'has' : 'have'} counts that are missing or not whole numbers, so the rate is not known` }
-    const rate = fleetRateOf(runs, window, target)
-    return unreadAfter === 0 ? rate : { ...rate, unreadAfter }
+    return fleetRateOf(runs, window, target)
   } catch (error) {
     return { unread: reason(error) }
   }

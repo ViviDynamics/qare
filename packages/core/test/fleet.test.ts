@@ -292,9 +292,6 @@ test('with a window the page gives each repository its rate, the sample it rests
   const page = renderFleetReport([healthy('acme/web', { rate }), healthy('acme/api', { rate: { unread: 'pr-3.json is not a run record' } })], AT)
   expect(page).toContain('| repository | latest run | open regressions | ledger | coverage | stale | proven or failed | needs attention |')
   expect(page).toMatch(/\| `acme\/web` \|.*\| 83% \(short of the sample\) \|/)
-  expect(renderFleetReport([healthy('acme/web', { rate: { ...rate, unreadAfter: 2 } })], AT)).toContain(
-    '- 2 run records published after the window could not be read; a run recorded in the window and published late would be among them.',
-  )
   expect(page).toMatch(/\| `acme\/api` \|.*\| unread \|/)
   expect(page).toContain(
     '- Proven or failed from 2026-12-01 to 2026-12-15: 5 of 6 criteria (83.3%), over 1 pull request, counting the latest run of each; 1 run with no pull request left out.',
