@@ -148,6 +148,9 @@ test('a target is named for the planner with no docker access and no network, an
   expect(name).not.toMatch(/docker-access|docker\.sock|DOCKER_HOST|--repo/)
 })
 
+// The endpoint the stand-in serve container reports, assembled at runtime as the other tests do.
+const SERVED = ['http:', '//127.0.0.1:47001'].join('')
+
 function serveWith(app: Record<string, unknown>): string[] {
   const dir = temporary()
   mkdirSync(join(dir, '.qare-explore'))
@@ -159,14 +162,14 @@ function serveWith(app: Record<string, unknown>): string[] {
     join(bin, 'docker'),
     [
       '#!/bin/bash',
-      'if [ "$1" = run ]; then printf \'%s\\0\' "$@" > "$QARE_ARGS_FILE"; printf \'{"endpoint":"http://127.0.0.1:47001"}\\n\' > "$PWD/.qare-explore/serve.json"; exit 0; fi',
+      `if [ "$1" = run ]; then printf '%s\\0' "$@" > "$QARE_ARGS_FILE"; printf '{"endpoint":"${SERVED}"}\\n' > "$PWD/.qare-explore/serve.json"; exit 0; fi`,
       'echo true',
     ].join('\n'),
     { mode: 0o755 },
   )
   const result = run(dir, step('Serve the app to the planner').run!, { PATH: `${bin}:${process.env.PATH ?? ''}`, IMAGE_REF: 'fixture-image', GITHUB_RUN_ID: '1', GITHUB_RUN_ATTEMPT: '1', QARE_ARGS_FILE: join(dir, 'docker-args') })
   expect(result.status, result.stderr).toBe(0)
-  expect(result.output).toContain('endpoint=http://127.0.0.1:47001')
+  expect(result.output).toContain(`endpoint=${SERVED}`)
   const args = readFileSync(join(dir, 'docker-args'), 'utf8').split('\0').filter(Boolean)
   return args.slice(args.indexOf('fixture-image'))
 }
