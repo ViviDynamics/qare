@@ -488,7 +488,8 @@ function explorationPrompt(allowlist: readonly string[], held: boolean): string 
           '"page", the page the snapshot answered with, and "at", the path of the node in that snapshot, beside its role and name:',
           `{"role":"button","name":"Save","at":"document/main/button \\"Save\\"","page":"/settings"}. Navigate to each page a flow visits and`,
           'snapshot it. An element whose page was never snapshotted, or whose path is not in that page\'s snapshot, is refused, and so is',
-          'a test id, which a snapshot does not show.',
+          'a test id, which a snapshot does not show. When no page you were shown has an element a criterion\'s flow needs, the app',
+          'does not show it here: mark that criterion unplannable, naming what is missing, rather than naming an element you were not shown.',
         ]
       : []),
   ].join('\n')
@@ -498,38 +499,71 @@ function explorationPrompt(allowlist: readonly string[], held: boolean): string 
  * Whether every element the plan's flows name was read from a page the
  * session explored (#377). The model plans and code decides: a selector the
  * session never saw is a guess, however plausible, and the plan says where
- * each one came from so the claim can be held to what was served.
+ * each one came from so the claim can be held to what was served. Each
+ * criterion's first such element is named, so a criterion can be held to it
+ * on its own (#464).
  */
-function exploredGap(plan: Plan, inputs: PlanInputs): string | undefined {
+function exploredGaps(plan: Plan, inputs: PlanInputs): { id: string; gap: string }[] {
   const explored = inputs.exploration?.explored
-  if (explored === undefined) return undefined
+  if (explored === undefined) return []
   const pages = new Map(explored().map((page) => [page.page, new Set(page.paths)]))
   const named = [...pages.keys()].join(', ')
+  const gaps: { id: string; gap: string }[] = []
   for (const criterion of plan.criteria) {
     if (!('checks' in criterion)) continue
-    for (const check of criterion.checks) {
-      const actions = (check as { actions?: unknown }).actions
-      if (!Array.isArray(actions)) continue
-      for (const action of actions as { action?: unknown; element?: unknown }[]) {
-        const element = action?.element as { role?: string; name?: string; testId?: string; at?: string; page?: string } | undefined
-        if (element === undefined || element === null) continue
-        const where = `criterion "${criterion.id}" check "${check.name}" ${String(action.action)}`
-        if (element.testId !== undefined)
-          return `${where} names test id ${JSON.stringify(element.testId)}, and a snapshot shows roles and names, never a test id: name the element by the role and name its snapshot showed`
-        const label = `${where} names ${JSON.stringify(element.role)} ${JSON.stringify(element.name)}, which`
-        if (pages.size === 0)
-          return `${label} cannot have been read from the app: no page was snapshotted. Navigate to the page the flow is on and snapshot it before naming its elements`
-        if (element.page === undefined || element.at === undefined)
-          return `${label} carries no page or no snapshot path: give it "page" and "at" from the snapshot it was read from (pages snapshotted: ${named})`
-        const paths = pages.get(element.page)
-        if (paths === undefined)
-          return `${label} is said to be on ${element.page}, and that page was never snapshotted (pages snapshotted: ${named})`
-        if (!paths.has(element.at))
-          return `${label} is not in the snapshot of ${element.page}: no node sits at ${element.at}. Name an element that snapshot showed, at the path it showed it`
-      }
+    const gap = criterionGap(criterion, pages, named)
+    if (gap !== undefined) gaps.push({ id: criterion.id, gap })
+  }
+  return gaps
+}
+
+function criterionGap(criterion: Plan['criteria'][number] & { checks: unknown[] }, pages: Map<string, Set<string>>, named: string): string | undefined {
+  for (const check of criterion.checks as { name?: string; actions?: unknown }[]) {
+    const actions = check.actions
+    if (!Array.isArray(actions)) continue
+    for (const action of actions as { action?: unknown; element?: unknown }[]) {
+      const element = action?.element as { role?: string; name?: string; testId?: string; at?: string; page?: string } | undefined
+      if (element === undefined || element === null) continue
+      const where = `criterion "${criterion.id}" check "${check.name}" ${String(action.action)}`
+      if (element.testId !== undefined)
+        return `${where} names test id ${JSON.stringify(element.testId)}, and a snapshot shows roles and names, never a test id: name the element by the role and name its snapshot showed`
+      const label = `${where} names ${JSON.stringify(element.role)} ${JSON.stringify(element.name)}, which`
+      if (pages.size === 0)
+        return `${label} cannot have been read from the app: no page was snapshotted. Navigate to the page the flow is on and snapshot it before naming its elements`
+      if (element.page === undefined || element.at === undefined)
+        return `${label} carries no page or no snapshot path: give it "page" and "at" from the snapshot it was read from (pages snapshotted: ${named})`
+      const paths = pages.get(element.page)
+      if (paths === undefined)
+        return `${label} is said to be on ${element.page}, and that page was never snapshotted (pages snapshotted: ${named})`
+      if (!paths.has(element.at))
+        return `${label} is not in the snapshot of ${element.page}: no node sits at ${element.at}. Name an element that snapshot showed, at the path it showed it`
     }
   }
   return undefined
+}
+
+/**
+ * The plan with each criterion whose flow still names an element the session
+ * was never shown marked unplannable, after the one correction (#464). The
+ * flow is refused, as before; what the criterion needs is not on any page the
+ * app showed, which is what unplannable means, and the criteria planned
+ * beside it in the same batch keep their plans.
+ */
+function withUnseenUnplannable(plan: Plan, gaps: { id: string; gap: string }[]): Plan {
+  const reasons = new Map(gaps.map(({ id, gap }) => [id, gap]))
+  return {
+    ...plan,
+    criteria: plan.criteria.map((criterion) => {
+      const gap = reasons.get(criterion.id)
+      if (gap === undefined) return criterion
+      return {
+        id: criterion.id,
+        text: criterion.text,
+        ...(criterion.profile === undefined ? {} : { profile: criterion.profile }),
+        unplannable: `its flow names an element the explored app never showed, after one correction: ${gap}`,
+      }
+    }),
+  }
 }
 
 /**
@@ -2064,9 +2098,14 @@ async function planTurns(
       correction = `${grep}.`
       continue
     }
-    const unseen = exploredGap(plan, inputs)
-    if (unseen !== undefined) {
-      correction = `${unseen}.`
+    const unseen = exploredGaps(plan, inputs)
+    if (unseen.length > 0) {
+      // The last answer stands, with each criterion it could not ground
+      // marked unplannable on its own (#464).
+      if (attempt === 1) return withUnseenUnplannable(plan, unseen)
+      correction =
+        `${unseen.map(({ gap }) => gap).join('; ')}. ` +
+        'When no page you were shown has what a criterion\'s flow needs, mark that criterion unplannable instead.'
       continue
     }
     // A nudge, not a refusal (#414), and last, so it never spends the one
