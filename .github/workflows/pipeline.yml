@@ -881,8 +881,11 @@ jobs:
       # handed the runner's docker, and it exits once the app is up. The
       # browser and the exploration server run in a container with no docker
       # access, so nothing qare starts can read the planner's container while
-      # it holds the key. ADR-0011 records the decision. Absent or off, every
-      # one of these steps skips, and the plan step runs as before.
+      # it holds the key. ADR-0011 records the decision. A target profile that
+      # says `explore: target` (#464) is served the same way with nothing
+      # booted: no step is handed docker, and the browser is held to the
+      # target's own hosts. Absent or off, every one of these steps skips, and
+      # the plan step runs as before.
       - name: Read whether the profile explores
         id: explore
         shell: bash
@@ -894,17 +897,20 @@ jobs:
           if [ -f "$PROFILE/config.yml" ]; then
             explore="$(awk -F'[: ]+' '$1=="explore"{print $2; exit}' "$PROFILE/config.yml")"
           fi
-          # Only base turns it on. Anything else the profile loader reads for
-          # itself in the plan step, and refuses there by name.
+          # Only base or target turns it on. Anything else the profile loader
+          # reads for itself in the plan step, and refuses there by name.
           if [ "$explore" = "base" ]; then
             echo "explore=base" >> "$GITHUB_OUTPUT"
             echo "the profile explores the base app: its flows are planned against the base revision, booted in this job" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$explore" = "target" ]; then
+            echo "explore=target" >> "$GITHUB_OUTPUT"
+            echo "the profile explores its target: its flows are planned against the pages the running target shows, and nothing is booted" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "explore=off" >> "$GITHUB_OUTPUT"
           fi
       - name: Pull the web image for exploration
         id: explore-image
-        if: steps.explore.outputs.explore == 'base'
+        if: (steps.explore.outputs.explore == 'base' || steps.explore.outputs.explore == 'target')
         shell: bash
         env:
           QARE_VERSION: ${{ needs.collect.outputs.qare-version }}
@@ -925,7 +931,7 @@ jobs:
           fi
           immutable="${ref%:*}@$digest"
           if ! docker pull "$immutable"; then
-            echo "no published qare-web image for version $QARE_VERSION ($ref): exploring the base app needs the browser the web image carries (#88)" >> "$GITHUB_STEP_SUMMARY"
+            echo "no published qare-web image for version $QARE_VERSION ($ref): exploring needs the browser the web image carries (#88)" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
@@ -986,25 +992,50 @@ jobs:
             echo "the base app did not come up for exploration, so nothing was planned; explore-boot.log in the exploration logs says why" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
+      # A running target (#464) is explored where it runs: nothing boots, so
+      # this step is handed no docker and no network. It reads the profile
+      # and writes app.json with the target's URL and the hosts its pages may
+      # be shown on, which is all the serve step needs.
+      - name: Name the target for the planner
+        if: steps.explore.outputs.explore == 'target'
+        shell: bash
+        env:
+          IMAGE_REF: ${{ steps.explore-image.outputs.digest }}
+          PROFILE: ${{ inputs.profile }}
+        run: |
+          set -euo pipefail
+          mkdir -p .qare-explore
+          if ! docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp \
+              -v "$PWD:$PWD" -w "$PWD" \
+              "$IMAGE_REF" qare explore boot --profile "$PROFILE" --out .qare-explore; then
+            echo "the target could not be named for exploration, so nothing was planned" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
       # The browser and the exploration channel (#87), in a container of
       # their own on the runner's network, with no docker access and nothing
       # mounted but the directory the ready file lands in. It runs while the
-      # planner explores and is stopped after.
-      - name: Serve the base app to the planner
+      # planner explores and is stopped after. A target's page opens where its
+      # URL points, and is snapshotted only on the hosts the target declares.
+      - name: Serve the app to the planner
         id: serve
-        if: steps.explore.outputs.explore == 'base'
+        if: (steps.explore.outputs.explore == 'base' || steps.explore.outputs.explore == 'target')
         shell: bash
         env:
           IMAGE_REF: ${{ steps.explore-image.outputs.digest }}
         run: |
           set -euo pipefail
           dir="$PWD/.qare-explore"
-          origin="$(jq -er '.origin' "$dir/app.json")"
+          app="$(jq -er '.url // .origin' "$dir/app.json")"
+          hosts="$(jq -r '(.hosts // []) | join(",")' "$dir/app.json")"
+          host_args=()
+          if [ -n "$hosts" ]; then
+            host_args=(--hosts "$hosts")
+          fi
           name="qare-explore-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           rm -f "$dir/serve.json"
           docker run -d --name "$name" --network host -u "$(id -u):$(id -g)" -e HOME=/tmp \
             -v "$dir:$dir" \
-            "$IMAGE_REF" qare explore serve --app "$origin" --port 0 --ready "$dir/serve.json" > /dev/null
+            "$IMAGE_REF" qare explore serve --app "$app" --port 0 --ready "$dir/serve.json" "${host_args[@]}" > /dev/null
           echo "container=$name" >> "$GITHUB_OUTPUT"
           for _ in $(seq 1 120); do
             [ -s "$dir/serve.json" ] && break
@@ -1013,7 +1044,7 @@ jobs:
           done
           if ! endpoint="$(jq -er '.endpoint' "$dir/serve.json" 2>/dev/null)"; then
             docker logs "$name" >&2 || true
-            echo "the exploration channel did not start beside the base app, so nothing was planned" >> "$GITHUB_STEP_SUMMARY"
+            echo "the exploration channel did not start beside the app, so nothing was planned" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
           echo "endpoint=$endpoint" >> "$GITHUB_OUTPUT"
@@ -1103,8 +1134,8 @@ jobs:
             flow_actions=(--flow-actions "$kinds")
             echo "planning with the change's flow action kinds: $kinds" >> "$GITHUB_STEP_SUMMARY"
           fi
-          # The exploration channel served beside the base app (#377): the
-          # planner reaches it on the runner's loopback, so it shares the
+          # The exploration channel served beside the base app (#377), or in
+          # front of a running target (#464): the planner reaches it on the runner's loopback, so it shares the
           # runner's network, and nothing else changes. Off, both are empty.
           explore_args=()
           network_args=()
@@ -1144,10 +1175,10 @@ jobs:
               fi
               ;;
           esac >> "$GITHUB_STEP_SUMMARY"
-          # A profile that asks to explore the base, on the pull request that
-          # adds it (#413): the base has no profile, so no base app booted.
+          # A profile that asks to explore, on the pull request that adds it
+          # (#413, #464): the base has no profile, so nothing was booted or served.
           if [ "$(jq -r '.exploreSkipped // false' plan.json 2>/dev/null || true)" = "true" ]; then
-            echo "exploration did not run: the profile says explore: base, but the base revision has no profile, so there was no base app to explore; it starts with the first pull request after the profile lands on the base" >> "$GITHUB_STEP_SUMMARY"
+            echo "exploration did not run: the profile asks to explore, but the base revision has no profile, so nothing was explored; it starts with the first pull request after the profile lands on the base" >> "$GITHUB_STEP_SUMMARY"
           fi
           # Where planning time went (#418): each batch's criteria, how long
           # its turns took and how many model turns they were, and the
@@ -1167,7 +1198,7 @@ jobs:
       # reaped, whatever the plan did. A teardown that fails is said and
       # changes nothing about the plan.
       - name: Tear down the explored app
-        if: always() && steps.explore.outputs.explore == 'base'
+        if: always() && (steps.explore.outputs.explore == 'base' || steps.explore.outputs.explore == 'target')
         shell: bash
         env:
           IMAGE_REF: ${{ steps.explore-image.outputs.digest }}
@@ -1191,7 +1222,7 @@ jobs:
             echo "::warning::qare reap failed: the base app booted for exploration may still be running on the runner ($project)"
           fi
       - name: Upload the exploration logs
-        if: always() && steps.explore.outputs.explore == 'base'
+        if: always() && (steps.explore.outputs.explore == 'base' || steps.explore.outputs.explore == 'target')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           # What the base app's boot and seed printed, swept by the profile's

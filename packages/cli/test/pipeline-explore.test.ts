@@ -8,7 +8,8 @@ import { parse } from 'yaml'
 
 // Exploration in the plan job (#377): the steps that boot and serve the base
 // app hold nothing, the plan step holds what it held, and a profile that does
-// not explore gets the plan step it had before.
+// not explore gets the plan step it had before. A target profile (#464) is
+// served the same way, with nothing booted and no docker handed out.
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 interface Step { name?: string; id?: string; if?: string; run?: string; uses?: string; env?: Record<string, string>; with?: Record<string, string> }
@@ -20,14 +21,13 @@ const step = (name: string): Step => {
   return found!
 }
 
-const EXPLORE_STEPS = [
-  'Pull the web image for exploration',
-  "Find the runner's docker for exploration",
-  'Boot the base app for the planner',
-  'Serve the base app to the planner',
-  'Tear down the explored app',
-  'Upload the exploration logs',
-]
+// The steps either kind of exploration runs, the ones only a booted base app
+// needs, and the one only a target does.
+const SHARED_STEPS = ['Pull the web image for exploration', 'Serve the app to the planner', 'Tear down the explored app', 'Upload the exploration logs']
+const BASE_STEPS = ["Find the runner's docker for exploration", 'Boot the base app for the planner']
+const TARGET_STEPS = ['Name the target for the planner']
+const EXPLORE_STEPS = [...SHARED_STEPS, ...BASE_STEPS, ...TARGET_STEPS]
+const BOTH = "(steps.explore.outputs.explore == 'base' || steps.explore.outputs.explore == 'target')"
 
 const dirs: string[] = []
 afterEach(() => {
@@ -45,11 +45,13 @@ function run(dir: string, source: string, env: Record<string, string>): { status
   return { status: result.status, output: readFileSync(output, 'utf8'), stderr: result.stderr }
 }
 
-test('only a profile that says explore: base turns the exploration steps on (#377)', () => {
+test('only a profile that says explore: base or explore: target turns the exploration steps on (#377, #464)', () => {
   const read = step('Read whether the profile explores')
   for (const [config, expected] of [
     ['explore: base\n', 'explore=base'],
     ['explore: base # the base app\n', 'explore=base'],
+    ['explore: target\n', 'explore=target'],
+    ['explore: target # the running target\n', 'explore=target'],
     ['flavour: web\n', 'explore=off'],
     ['explore: off\n', 'explore=off'],
     ['explore: head\n', 'explore=off'],
@@ -64,7 +66,9 @@ test('only a profile that says explore: base turns the exploration steps on (#37
     expect(result.status, String(config)).toBe(0)
     expect(result.output.trim(), String(config)).toBe(expected)
   }
-  for (const name of EXPLORE_STEPS) expect(step(name).if, name).toContain("steps.explore.outputs.explore == 'base'")
+  for (const name of SHARED_STEPS) expect(step(name).if, name).toContain(BOTH)
+  for (const name of BASE_STEPS) expect(step(name).if, name).toBe("steps.explore.outputs.explore == 'base'")
+  for (const name of TARGET_STEPS) expect(step(name).if, name).toBe("steps.explore.outputs.explore == 'target'")
 })
 
 test('the exploration steps hold no model key, no GitHub token and no secret, and run before the key is written (#377)', () => {
@@ -73,7 +77,7 @@ test('the exploration steps hold no model key, no GitHub token and no secret, an
     const text = JSON.stringify(step(name))
     expect(text, name).not.toMatch(/secrets\.|GITHUB_TOKEN|GH_TOKEN|MODEL_KEY|model-key|--env-file|github\.token/)
   }
-  for (const name of ["Find the runner's docker for exploration", 'Boot the base app for the planner', 'Serve the base app to the planner'])
+  for (const name of ["Find the runner's docker for exploration", 'Boot the base app for the planner', 'Name the target for the planner', 'Serve the app to the planner'])
     expect(steps.findIndex((candidate) => candidate.name === name), name).toBeLessThan(planIndex)
   // The key is written in the plan step alone, as before.
   const keyed = steps.filter((candidate) => (candidate.run ?? '').includes('key_file') || JSON.stringify(candidate.env ?? {}).includes('secrets.'))
@@ -81,13 +85,16 @@ test('the exploration steps hold no model key, no GitHub token and no secret, an
 })
 
 test('the serve step is handed no docker access, and the boot step is the only exploration step that is (#377)', () => {
-  const serve = step('Serve the base app to the planner').run!
+  const serve = step('Serve the app to the planner').run!
   expect(serve).not.toContain('docker-access')
   expect(serve).not.toContain('docker.sock')
   expect(serve).not.toContain('DOCKER_HOST')
   // Nothing of the workspace is mounted beside the browser: only the ready file's directory.
   expect(serve.match(/-v "[^"]*"/g)).toEqual(['-v "$dir:$dir"'])
   expect(step('Boot the base app for the planner').run).toContain('qare-explore-docker-access')
+  // Finding docker writes the access list, booting and reaping the base app use it; nothing else touches it.
+  for (const name of EXPLORE_STEPS.filter((candidate) => ![...BASE_STEPS, 'Tear down the explored app'].includes(candidate)))
+    expect(step(name).run ?? '', name).not.toMatch(/qare-explore-docker-access|docker\.sock|DOCKER_HOST/)
   // The prebuilt base image is never what exploration boots.
   for (const name of EXPLORE_STEPS) expect(step(name).run ?? '', name).not.toMatch(/base-image|build-cache/)
 })
@@ -132,4 +139,43 @@ test('with exploration off the plan step runs the container it ran before; on, i
   const network = before.indexOf('--network')
   expect(before.slice(network, network + 2)).toEqual(['--network', 'host'])
   expect([...before.slice(0, network), ...before.slice(network + 2)]).toEqual(keyless(offArgs.slice(0, offArgs.indexOf('fixture-image')), off))
+})
+
+test('a target is named for the planner with no docker access and no network, and boots nothing (#464)', () => {
+  const name = step('Name the target for the planner').run!
+  expect(name).toContain('qare explore boot --profile "$PROFILE" --out .qare-explore')
+  expect(name).toContain('--network none')
+  expect(name).not.toMatch(/docker-access|docker\.sock|DOCKER_HOST|--repo/)
+})
+
+function serveWith(app: Record<string, unknown>): string[] {
+  const dir = temporary()
+  mkdirSync(join(dir, '.qare-explore'))
+  writeFileSync(join(dir, '.qare-explore', 'app.json'), JSON.stringify(app))
+  const bin = join(dir, 'bin')
+  mkdirSync(bin)
+  // docker run records its arguments and writes the ready file the serve side would.
+  writeFileSync(
+    join(bin, 'docker'),
+    [
+      '#!/bin/bash',
+      'if [ "$1" = run ]; then printf \'%s\\0\' "$@" > "$QARE_ARGS_FILE"; printf \'{"endpoint":"http://127.0.0.1:47001"}\\n\' > "$PWD/.qare-explore/serve.json"; exit 0; fi',
+      'echo true',
+    ].join('\n'),
+    { mode: 0o755 },
+  )
+  const result = run(dir, step('Serve the app to the planner').run!, { PATH: `${bin}:${process.env.PATH ?? ''}`, IMAGE_REF: 'fixture-image', GITHUB_RUN_ID: '1', GITHUB_RUN_ATTEMPT: '1', QARE_ARGS_FILE: join(dir, 'docker-args') })
+  expect(result.status, result.stderr).toBe(0)
+  expect(result.output).toContain('endpoint=http://127.0.0.1:47001')
+  const args = readFileSync(join(dir, 'docker-args'), 'utf8').split('\0').filter(Boolean)
+  return args.slice(args.indexOf('fixture-image'))
+}
+
+test("the serve step opens a target where its URL points and holds its snapshots to the target's hosts; a base app is served as before (#377, #464)", () => {
+  const target = ['https:', '//en.wikipedia.org/'].join('')
+  expect(serveWith({ origin: ['https:', '//en.wikipedia.org'].join(''), url: target, hosts: ['en.wikipedia.org', '*.wikimedia.org'] })).toEqual([
+    'fixture-image', 'qare', 'explore', 'serve', '--app', target, '--port', '0', '--ready', expect.stringContaining('serve.json'), '--hosts', 'en.wikipedia.org,*.wikimedia.org',
+  ])
+  const base = ['http:', '//localhost:41377'].join('')
+  expect(serveWith({ origin: base, project: 'qare-explore' })).toEqual(['fixture-image', 'qare', 'explore', 'serve', '--app', base, '--port', '0', '--ready', expect.stringContaining('serve.json')])
 })
