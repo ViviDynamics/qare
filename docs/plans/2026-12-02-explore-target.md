@@ -32,6 +32,11 @@ before serving it (a target that does not load stops the serve step by name).
   whole batch was lost; this applies to `explore: base` too.
 - The blocked verdict made only of unplannable criteria already stays green
   (`the planner could not plan it`), so no pipeline change is needed there.
+- qare's own QARE run executes with the newest published release the base
+  contains, and that release's profile loader refuses `explore: target`. So
+  the change ships in two pull requests: this one (the code, docs and check),
+  and a follow-up that turns on `explore: target` in `.qa/config.yml` once a
+  release carrying this code is published.
 
 ## Tasks
 - [x] 1. Profile: `explore: target` on a target profile, refused elsewhere: core profile tests
@@ -39,4 +44,5 @@ before serving it (a target that does not load stops the serve step by name).
 - [x] 3. Serve side: snapshots held to the declared hosts: core explore-page tests
 - [x] 4. CLI: `qare explore boot` for a target writes the target and its hosts and boots nothing; `serve --hosts`; `qare plan --explore` accepts a target profile: cli explore tests
 - [x] 5. Pipeline: the plan job explores a target with no boot and no docker access: cli pipeline-explore tests
-- [x] 6. qare's own profile, QA.md, the explore check script, docs
+- [x] 6. The explore check script (check=target), docs
+- [ ] 7. Follow-up pull request: qare's own profile says `explore: target`, and QA.md tells the planner

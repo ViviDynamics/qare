@@ -126,14 +126,6 @@ suggestion under the search box, because the suggestions are several links
 with overlapping names and the run refuses an element it cannot resolve to
 one.
 
-The planner sees the target before it plans (#464): the profile says
-`explore: target`, so the plan step can navigate the live site and snapshot
-its pages. Every element a flow names is read from a snapshot of the page the
-flow is on, and carries that page and its path in the snapshot. An element no
-snapshot showed is refused, and its criterion ends unplannable, so a flow is
-only ever one Wikipedia really has. Snapshot only the pages a flow visits: a
-Wikipedia page's snapshot is long.
-
 Boundary: the target is the live site, so the run needs the network, and a
 page that cannot be reached is reported unverified or blocked, never failed.
 The checks drive a browser, so the run executes in the published web image

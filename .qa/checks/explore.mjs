@@ -101,8 +101,9 @@ function cliSource() {
 }
 
 /**
- * check=target (#464): qare's own profile explores its running target. The
- * checkout's profile loader reads .qa/config.yml; qare explore boot names the
+ * check=target (#464): qare's own profile, set to explore its running target.
+ * The checkout's profile loader reads a copy of .qa with explore: target
+ * added; qare explore boot names the
  * target with nothing booted; qare explore serve drives a stand-in Wikipedia
  * page held to the declared hosts, behind the plan step's own bridge; planRun
  * plans a search flow read from the snapshot beside a sign-in flow from
@@ -112,11 +113,15 @@ function cliSource() {
  */
 async function target() {
   const { loadProfile, validateProfileConfig, jobFromPlan, runJob, renderCheckRun } = await core('index.ts')
-  // 1. The profile.
-  const own = await loadProfile(join(root, '.qa'))
+  // 1. The profile: qare's own, copied to scratch with explore: target added.
+  const profileDir = join(dir, 'profile', '.qa')
+  mkdirSync(profileDir, { recursive: true })
+  writeFileSync(join(profileDir, 'QA.md'), readFileSync(join(root, '.qa', 'QA.md')))
+  writeFileSync(join(profileDir, 'config.yml'), `${readFileSync(join(root, '.qa', 'config.yml'), 'utf8').replace(/^explore:.*\n/m, '')}\nexplore: target\n`)
+  const own = await loadProfile(profileDir)
   assert.equal(own.explore, 'target')
   assert.equal(own.flavour, 'web')
-  console.log(`qare's own profile (.qa/config.yml, the checkout's loadProfile): target ${own.target.url}, hosts ${own.target.hosts.join(', ')}, flavour ${own.flavour}, explore ${own.explore}`)
+  console.log(`qare's own .qa profile with explore: target added (the checkout's loadProfile): target ${own.target.url}, hosts ${own.target.hosts.join(', ')}, flavour ${own.flavour}, explore ${own.explore}`)
   const targetSection = { url: own.target.url, health: own.target.health, hosts: own.target.hosts }
   const said = (config) => {
     try {
@@ -147,14 +152,14 @@ async function target() {
   const composeCalls = []
   const lines = []
   const writer = { write: (chunk) => lines.push(chunk) }
-  const booted = await exploreCommand(['boot', '--profile', join(root, '.qa'), '--out', out], writer, writer, {
+  const booted = await exploreCommand(['boot', '--profile', profileDir, '--out', out], writer, writer, {
     boot: { runCompose: async (args) => (composeCalls.push(args), { code: 0, stdout: '', stderr: '' }), probe: async () => ({ ok: true }), pollIntervalMs: 1 },
   })
   assert.equal(booted, 0, lines.join(''))
   const app = JSON.parse(readFileSync(join(out, 'app.json'), 'utf8'))
   assert.deepEqual(composeCalls, [])
   assert.equal(existsSync(join(out, 'isolation.json')), false)
-  console.log(`qare explore boot --profile .qa (the checkout's packages/cli/src/explore.ts) exited ${booted}: ${lines.join('').trim()}`)
+  console.log(`qare explore boot --profile <that profile> (the checkout's packages/cli/src/explore.ts) exited ${booted}: ${lines.join('').trim()}`)
   console.log(`app.json: ${JSON.stringify(app)}; compose calls: ${composeCalls.length}; isolation.json written: no`)
 
   // 3. qare explore serve on that app.json, with a stand-in Wikipedia page.
