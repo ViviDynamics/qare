@@ -2101,8 +2101,9 @@ async function planTurns(
     const unseen = exploredGaps(plan, inputs)
     if (unseen.length > 0) {
       // The last answer stands, with each criterion it could not ground
-      // marked unplannable on its own (#464).
-      if (attempt === 1) return withUnseenUnplannable(plan, unseen)
+      // marked unplannable on its own (#464), unless an answer held back for
+      // a nudge passed every check: that one is grounded throughout.
+      if (attempt === 1) return nudged ?? withUnseenUnplannable(plan, unseen)
       correction =
         `${unseen.map(({ gap }) => gap).join('; ')}. ` +
         'When no page you were shown has what a criterion\'s flow needs, mark that criterion unplannable instead.'

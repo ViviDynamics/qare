@@ -121,3 +121,16 @@ test('without exploration an element needs no page, as before (#377)', async () 
   expect(runner.requests[0]?.tools).toBeUndefined()
   expect(plan.criteria[0]?.checks?.[0]).toMatchObject({ kind: 'flow' })
 })
+
+test('a grounded answer held back for a nudge is kept over a second answer that names an unseen element (#464)', async () => {
+  const two = [...CRITERIA, { id: 'c2', text: 'the billing export matches the ledger' }]
+  const first = JSON.parse(flowPlan(SEEN)) as { criteria: unknown[] }
+  // Unplannable without naming the filtered suite: the plan step nudges once.
+  first.criteria.push({ id: 'c2', text: two[1]!.text, unplannable: 'no check reaches the export' })
+  const second = JSON.parse(flowPlan({ role: 'button', name: 'Delete', at: 'document/main/button "Delete"', page: '/settings' })) as { criteria: unknown[] }
+  second.criteria.push({ id: 'c2', text: two[1]!.text, unplannable: 'no check reaches the export' })
+  const runner = new FakeAgentRunner([completed(JSON.stringify(first)), completed(JSON.stringify(second))])
+  const plan = await planRun(runner, { ...inputs(), criteria: two, batchSize: 2, suites: [{ name: 'unit', kind: 'flow', command: 'pnpm vitest run', filter: '-t {{filter}}' }] })
+  expect(runner.requests).toHaveLength(2)
+  expect(plan.criteria[0]).toMatchObject({ id: 'c1', checks: [{ kind: 'flow', actions: [{ action: 'open' }, { action: 'click', element: SEEN }, { action: 'assertText' }] }] })
+})
