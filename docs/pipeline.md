@@ -1171,7 +1171,9 @@ Turning it on changes four things:
    browser page.
 
 The target must be reachable from the runner that plans, as it is from the
-one that executes. A target that does not load stops the plan job at the
+one that executes. Name it by the URL it answers on: `navigate` stays on the
+origin of `target.url`, so a target whose URL redirects to another host is
+explored on its first page only. A target that does not load stops the plan job at the
 serve step, by name, rather than planning blind. Nothing about the target
 needs a secret, and no step that exploring adds is handed one.
 
