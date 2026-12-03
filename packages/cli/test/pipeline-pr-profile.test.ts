@@ -143,7 +143,7 @@ test("the plan job lays the head's profile where the base has none, after the ex
   expect(download.with).toMatchObject({ name: 'qa-pr-profile', path: '${{ inputs.profile }}' })
   // Exploring boots the base, and reads whether to from the base's profile:
   // the head's arrives only after that is decided.
-  expect(indexOf('plan', DOWNLOAD)).toBeGreaterThan(indexOf('plan', 'Serve the base app to the planner'))
+  expect(indexOf('plan', DOWNLOAD)).toBeGreaterThan(indexOf('plan', 'Serve the app to the planner'))
   expect(indexOf('plan', DOWNLOAD)).toBeLessThan(indexOf('plan', 'Plan the QA run'))
   expect(stepOf('plan', 'Plan the QA run').env?.PLAN_PROFILE).toBe('${{ needs.collect.outputs.plan-profile }}')
 })

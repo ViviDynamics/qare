@@ -48,7 +48,7 @@ PROFILE="$profile" step 'Read whether the profile explores'
 [ "$(output explore)" = "base" ] || { echo "the profile switch did not turn exploration on for $profile" >&2; exit 1; }
 step "Find the runner's docker for exploration"
 IMAGE_REF="$image" PROFILE="$profile" step 'Boot the base app for the planner'
-IMAGE_REF="$image" step 'Serve the base app to the planner'
+IMAGE_REF="$image" step 'Serve the app to the planner'
 container="$(output container)"
 endpoint="$(output endpoint)"
 [ -n "$endpoint" ] || { echo "the serve step named no endpoint" >&2; exit 1; }
