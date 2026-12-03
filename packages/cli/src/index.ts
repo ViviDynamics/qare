@@ -737,12 +737,13 @@ async function planCommand(argv: string[], out: Writer, err: Writer): Promise<nu
     // model key and the profile is pull request data (rule 7).
     const prProfilePath = flag(argv, '--pr-profile')
     const checkoutProfilePath = flag(argv, '--profile')
-    // The exploration channel the pipeline serves beside the base app (#377).
+    // The exploration channel the pipeline serves beside the base app (#377),
+    // or in front of a running target (#464).
     const exploreEndpoint = flag(argv, '--explore')
     if (prProfilePath !== undefined && checkoutProfilePath !== undefined)
       throw new Error('qare plan takes --profile (the checked-out profile) or --pr-profile (the pull request\'s, read as data), not both')
     if (prProfilePath !== undefined && exploreEndpoint !== undefined)
-      throw new Error("qare plan does not explore with --pr-profile: exploring boots the base app, and the pull request's profile describes the head")
+      throw new Error("qare plan does not explore with --pr-profile: the pull request's profile is read as data, and what it would explore (a base app it boots, or a target it names) is not the pull request's to choose")
     const profilePath = prProfilePath ?? checkoutProfilePath
 
     const allowNone = argv.includes('--allow-no-criteria')
@@ -791,8 +792,10 @@ async function planCommand(argv: string[], out: Writer, err: Writer): Promise<nu
     // Exploring is the profile's choice (#377): an endpoint handed to a plan
     // whose profile did not ask for one is refused before any model call,
     // rather than explored or quietly ignored.
-    if (exploreEndpoint !== undefined && profile?.explore !== 'base')
-      throw new Error(`the plan was handed an exploration endpoint, and the profile${profilePath === undefined ? '' : ` at ${profilePath}`} does not explore (explore: base)`)
+    if (exploreEndpoint !== undefined && profile?.explore === undefined)
+      throw new Error(`the plan was handed an exploration endpoint, and the profile${profilePath === undefined ? '' : ` at ${profilePath}`} does not explore (explore: base or explore: target)`)
+    // What is explored, in words: the base revision's booted app (#377), or a running target (#464).
+    const exploredApp = profile?.explore === 'target' ? 'the target' : 'the base app'
 
     const runner = new NareAgentRunner(binary === undefined ? {} : { binary })
     // The browser driver is what a plan can assume; the change's own kinds
@@ -852,7 +855,7 @@ async function planCommand(argv: string[], out: Writer, err: Writer): Promise<nu
         try {
           await requestExplorationTool(exploreEndpoint, 'observe')
         } catch (error) {
-          throw new Error(`the exploration channel at ${exploreEndpoint} does not answer, so the base app cannot be explored: ${error instanceof Error ? error.message : String(error)}`)
+          throw new Error(`the exploration channel at ${exploreEndpoint} does not answer, so ${exploredApp} cannot be explored: ${error instanceof Error ? error.message : String(error)}`)
         }
         bridge = await startExplorationBridge(exploreEndpoint)
       }
@@ -941,7 +944,7 @@ async function planCommand(argv: string[], out: Writer, err: Writer): Promise<nu
     } finally {
       if (bridge !== undefined) {
         const pages = bridge.explored().map((page) => page.page)
-        out.write(`explored ${pages.length} page${pages.length === 1 ? '' : 's'} of the base app${pages.length === 0 ? '' : `: ${pages.join(', ')}`}\n`)
+        out.write(`explored ${pages.length} page${pages.length === 1 ? '' : 's'} of ${exploredApp}${pages.length === 0 ? '' : `: ${pages.join(', ')}`}\n`)
         await bridge.close().catch(() => {})
       }
       await mcpServer?.close().catch(() => {})
@@ -969,9 +972,13 @@ async function planCommand(argv: string[], out: Writer, err: Writer): Promise<nu
     // The pull request's own profile is read only when the base has none
     // (#431), so a base app to explore is never there (#413): the plan says
     // exploration did not run, for the comment and the job's summary.
-    if (prProfilePath !== undefined && profile?.explore === 'base') {
+    if (prProfilePath !== undefined && profile?.explore !== undefined) {
       plan = { ...plan, exploreSkipped: true }
-      out.write('explore: base did not run: the base revision has no profile, so there was no base app to explore; it starts with the first pull request after the profile lands on the base\n')
+      out.write(
+        profile.explore === 'base'
+          ? 'explore: base did not run: the base revision has no profile, so there was no base app to explore; it starts with the first pull request after the profile lands on the base\n'
+          : 'explore: target did not run: the base revision has no profile, so the plan job served no target to explore; it starts with the first pull request after the profile lands on the base\n',
+      )
     }
     await writeFile(outPath, `${JSON.stringify(plan, null, 2)}\n`, 'utf8')
     const unplannable = plan.criteria.filter((criterion) => 'unplannable' in criterion).length

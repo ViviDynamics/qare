@@ -295,9 +295,12 @@ function summaryLines(result: RunResult): string[] {
  * the pull request's own, as data; a plan made with no profile at all is
  * the reason a run checks less than its profile declares.
  */
-/** Why exploration did not run (#413): the profile asks for it, and the base revision has no profile to boot an app from. */
+/**
+ * Why exploration did not run (#413): the profile asks for it, and the base
+ * revision has no profile to boot an app from, or to name a target by (#464).
+ */
 const EXPLORE_SKIPPED =
-  'Exploration: the profile says explore: base, but the base revision has no profile, so there was no base app to explore and flows were planned from the diff. It starts with the first pull request after the profile lands on the base.'
+  'Exploration: the profile asks the planner to explore, but the base revision has no profile, so nothing was explored and flows were planned from the diff. It starts with the first pull request after the profile lands on the base.'
 
 const PLANNING_PROFILE: Record<PlanProfileSource, string> = {
   checkout: "Planning profile: the base revision's.",
