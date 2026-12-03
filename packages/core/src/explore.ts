@@ -1,4 +1,5 @@
 import { createServer, request, type IncomingMessage, type ServerResponse } from 'node:http'
+import { matchesStub } from './egress.js'
 import type { FlowPage } from './flow.js'
 import type { SnapshotNode } from './snapshot.js'
 
@@ -60,8 +61,13 @@ export class ExplorationError extends Error {
  * runner's metadata service, another port on the host, or anywhere else.
  * What the page needs and lacks is refused here, before the server starts,
  * rather than when the model first calls it.
+ *
+ * A running target (#464) names `hosts`: its own host and the ones its
+ * profile declares. A redirect can still leave the page somewhere else, so a
+ * snapshot is answered only while the page stands on one of them, and the
+ * planner is never shown a page of a host the target does not declare.
  */
-export function explorationPageOf(page: FlowPage, app: string): ExplorationPage {
+export function explorationPageOf(page: FlowPage, app: string, options: { hosts?: readonly string[] } = {}): ExplorationPage {
   let origin: string
   try {
     const parsed = new URL(app)
@@ -73,9 +79,23 @@ export function explorationPageOf(page: FlowPage, app: string): ExplorationPage 
   const { observe, snapshot, frame } = page
   if (observe === undefined) throw new ExplorationError('the browser driver reports no page location, so the channel has nothing to observe with')
   if (snapshot === undefined) throw new ExplorationError('the browser driver takes no accessibility snapshot, so the channel has nothing to show the planner')
+  const hosts = options.hosts
   return {
     observe: () => observe(),
-    snapshot: () => snapshot(),
+    snapshot: async () => {
+      if (hosts !== undefined) {
+        const { url } = await observe()
+        let host = ''
+        try {
+          host = new URL(url).hostname
+        } catch {
+          host = ''
+        }
+        if (host === '' || !matchesStub(host, [{ hosts: [...hosts] }]))
+          throw new ExplorationError(`the page stands on ${host === '' ? JSON.stringify(url) : host}, a host the target does not declare, so it is not snapshotted: navigate back to a page of the target`)
+      }
+      return snapshot()
+    },
     navigate: async (target) => {
       let parsed: URL
       try {

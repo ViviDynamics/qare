@@ -54,3 +54,22 @@ test('a flow page without the seams exploration reads is refused when it is adap
   expect(() => explorationPageOf(noSnapshot, APP)).toThrow(ExplorationError)
   expect(() => explorationPageOf(page, 'not a url')).toThrow(ExplorationError)
 })
+
+test("a target's page is snapshotted only on the hosts the target declares, and navigation stays on its origin (#464)", async () => {
+  const { page, opened } = fakePage()
+  const target = url('en.wikipedia.org', 'https')
+  const explored = explorationPageOf(page, target, { hosts: ['en.wikipedia.org', '*.wikimedia.org'] })
+  await explored.navigate(`${target}/wiki/Main_Page`)
+  expect(await explored.snapshot()).toEqual(TREE)
+  // A redirect may leave the page on another host: a declared one is shown, an undeclared one is not.
+  opened.push(url('upload.wikimedia.org/page', 'https'))
+  expect(await explored.snapshot()).toEqual(TREE)
+  opened.push(url('tracker.example/landing', 'https'))
+  await expect(explored.snapshot()).rejects.toThrow(/tracker\.example.*the target does not declare/)
+  // A tool call cannot take the page to a declared host off the target's origin either.
+  await expect(explored.navigate(url('upload.wikimedia.org/', 'https'))).rejects.toThrow(ExplorationError)
+  // With no hosts, as for a booted base app, the snapshot is answered as before.
+  const base = fakePage()
+  await base.page.open(url('elsewhere.example/'))
+  expect(await explorationPageOf(base.page, APP).snapshot()).toEqual(TREE)
+})
