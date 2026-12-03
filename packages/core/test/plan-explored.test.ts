@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 
-import { FakeAgentRunner, PlanStepError, planRun, type AgentRunResult, type ExploredPage, type PlanInputs } from '../src/index.js'
+import { FakeAgentRunner, planRun, type AgentRunResult, type ExploredPage, type PlanInputs } from '../src/index.js'
 
 // The bridge's address, assembled at runtime as the other tests do.
 const BRIDGE = ['http:', '//127.0.0.1:47001/'].join('')
@@ -55,7 +55,7 @@ test('a planned flow names elements read from an explored page, and the plan kee
   expect(prompt).not.toContain(BRIDGE)
 })
 
-test('an element the session never saw is corrected once, naming why, then refused (#377)', async () => {
+test('an element the session never saw is corrected once, naming why, then its criterion is unplannable (#377, #464)', async () => {
   for (const [element, said] of [
     [{ role: 'button', name: 'Save' }, 'carries no page'],
     [{ role: 'button', name: 'Save', at: SAVE_AT, page: '/billing' }, 'was never snapshotted'],
@@ -68,13 +68,48 @@ test('an element the session never saw is corrected once, naming why, then refus
     expect(corrected.requests[1]?.prompt).toContain(said)
 
     const refused = new FakeAgentRunner([completed(flowPlan(element)), completed(flowPlan(element))])
-    await expect(planRun(refused, inputs())).rejects.toThrow(PlanStepError)
+    const plan = await planRun(refused, inputs())
+    expect(refused.requests, JSON.stringify(element)).toHaveLength(2)
+    // The flow is refused: the criterion carries no check, and says why.
+    expect(plan.criteria[0], JSON.stringify(element)).not.toHaveProperty('checks')
+    expect((plan.criteria[0] as { unplannable?: string }).unplannable, JSON.stringify(element)).toContain(said)
   }
 })
 
 test('a session that snapshotted nothing cannot plan a flow against the app (#377)', async () => {
   const runner = new FakeAgentRunner([completed(flowPlan(SEEN)), completed(flowPlan(SEEN))])
-  await expect(planRun(runner, inputs([]))).rejects.toThrow(/no page was snapshotted/)
+  const plan = await planRun(runner, inputs([]))
+  expect((plan.criteria[0] as { unplannable?: string }).unplannable).toMatch(/no page was snapshotted/)
+})
+
+test('only the criterion whose flow names an unseen element ends unplannable: the rest of its batch keeps its plan (#464)', async () => {
+  const two = [...CRITERIA, { id: 'c2', text: 'signing in through the identity provider shows the account page' }]
+  const answer = (signIn: Record<string, unknown>): string => {
+    const plan = JSON.parse(flowPlan(SEEN)) as { criteria: unknown[] }
+    plan.criteria.push({
+      id: 'c2',
+      text: two[1]!.text,
+      checks: [{ kind: 'flow', name: 'sign in', actions: [{ action: 'open', url: '/' }, { action: 'click', element: signIn }, { action: 'assertText', text: 'Account' }] }],
+    })
+    return JSON.stringify(plan)
+  }
+  const signIn = { role: 'link', name: 'Sign in', at: 'document/main/link "Sign in"', page: '/settings' }
+  const runner = new FakeAgentRunner([completed(answer(signIn)), completed(answer(signIn))])
+  const plan = await planRun(runner, { ...inputs(), criteria: two, batchSize: 2 })
+  expect(runner.requests).toHaveLength(2)
+  expect(runner.requests[1]?.prompt).toContain('criterion "c2"')
+  expect(plan.criteria.map((criterion) => criterion.id)).toEqual(['c1', 'c2'])
+  expect(plan.criteria[0]).toMatchObject({ id: 'c1', checks: [{ kind: 'flow' }] })
+  expect(plan.criteria[1]).toMatchObject({ id: 'c2', text: two[1]!.text })
+  const reason = (plan.criteria[1] as { unplannable?: string }).unplannable ?? ''
+  expect(reason).toContain('"link" "Sign in"')
+  expect(reason).toContain('is not in the snapshot of /settings')
+})
+
+test('the planner is told to mark a criterion unplannable when no page it was shown has what the flow needs (#464)', async () => {
+  const runner = new FakeAgentRunner([completed(flowPlan(SEEN))])
+  await planRun(runner, inputs())
+  expect(runner.requests[0]?.prompt).toMatch(/no page you were shown .*mark that criterion unplannable/s)
 })
 
 test('without exploration an element needs no page, as before (#377)', async () => {
@@ -85,4 +120,17 @@ test('without exploration an element needs no page, as before (#377)', async () 
   expect(runner.requests).toHaveLength(1)
   expect(runner.requests[0]?.tools).toBeUndefined()
   expect(plan.criteria[0]?.checks?.[0]).toMatchObject({ kind: 'flow' })
+})
+
+test('a grounded answer held back for a nudge is kept over a second answer that names an unseen element (#464)', async () => {
+  const two = [...CRITERIA, { id: 'c2', text: 'the billing export matches the ledger' }]
+  const first = JSON.parse(flowPlan(SEEN)) as { criteria: unknown[] }
+  // Unplannable without naming the filtered suite: the plan step nudges once.
+  first.criteria.push({ id: 'c2', text: two[1]!.text, unplannable: 'no check reaches the export' })
+  const second = JSON.parse(flowPlan({ role: 'button', name: 'Delete', at: 'document/main/button "Delete"', page: '/settings' })) as { criteria: unknown[] }
+  second.criteria.push({ id: 'c2', text: two[1]!.text, unplannable: 'no check reaches the export' })
+  const runner = new FakeAgentRunner([completed(JSON.stringify(first)), completed(JSON.stringify(second))])
+  const plan = await planRun(runner, { ...inputs(), criteria: two, batchSize: 2, suites: [{ name: 'unit', kind: 'flow', command: 'pnpm vitest run', filter: '-t {{filter}}' }] })
+  expect(runner.requests).toHaveLength(2)
+  expect(plan.criteria[0]).toMatchObject({ id: 'c1', checks: [{ kind: 'flow', actions: [{ action: 'open' }, { action: 'click', element: SEEN }, { action: 'assertText' }] }] })
 })

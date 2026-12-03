@@ -208,3 +208,18 @@ test('the base revision\'s own profile records nothing about exploration: the pl
 
   expect('exploreSkipped' in (await planOf(dir))).toBe(false)
 })
+
+test("a pull request's profile that asks to explore its target records that exploration did not run, and why (#464)", async () => {
+  const { dir, profile, args } = await setup()
+  await writeFile(
+    join(profile, 'config.yml'),
+    ['target:', `  url: ${['https:', '//en.wikipedia.org'].join('')}`, '  health: { http: /wiki/Main_Page, timeout: 30s }', 'flavour: web', 'explore: target', ''].join('\n'),
+    'utf8',
+  )
+  const out = capture()
+  expect(await main([...args, '--pr-profile', profile], out.writer, capture().writer)).toBe(0)
+  const plan = (await planOf(dir)) as { profileSource?: string; exploreSkipped?: boolean }
+  expect(plan.profileSource).toBe('pull-request')
+  expect(plan.exploreSkipped).toBe(true)
+  expect(out.text()).toContain('explore: target did not run: the base revision has no profile')
+})

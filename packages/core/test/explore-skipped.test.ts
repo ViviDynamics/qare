@@ -20,7 +20,7 @@ test('a result carries it, and refuses anything but true (#413)', () => {
 test('the comment says exploration did not run and when it will (#413)', () => {
   const comment = renderComment({ ...RESULT, planProfile: 'pull-request', planExploreSkipped: true })
   expect(comment).toContain(
-    'Exploration: the profile says explore: base, but the base revision has no profile, so there was no base app to explore and flows were planned from the diff. It starts with the first pull request after the profile lands on the base.',
+    'Exploration: the profile asks the planner to explore, but the base revision has no profile, so nothing was explored and flows were planned from the diff. It starts with the first pull request after the profile lands on the base.',
   )
   expect(renderComment(RESULT)).not.toContain('Exploration:')
 })

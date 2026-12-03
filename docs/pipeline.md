@@ -1091,9 +1091,9 @@ Exploration starts with the first pull request after the profile lands on
 the base (#413). The plan job reads `explore` from the base revision, which
 is the app it boots, so the pull request that adds the profile has no base
 app to explore: its flows are planned from the diff. That run says so, in the
-plan job's summary and in the comment ("Exploration: the profile says
-explore: base, but the base revision has no profile..."), rather than turning
-exploration off without a word.
+plan job's summary and in the comment ("Exploration: the profile asks the
+planner to explore, but the base revision has no profile..."), rather than
+turning exploration off without a word.
 
 1. It boots the base revision's app from the base checkout, with the same
    recipe, stubs and seed the base side of a run uses. The prebuilt base
@@ -1123,6 +1123,59 @@ the planner holds the key. That is code your repository already merged. If the
 base side's compose file reaches for something a pull request can write (an
 image tag your pull request CI pushes, say), do not turn exploration on. The
 reasoning is in [ADR-0011](decisions/adr-0011-explore-the-base-in-the-plan-job.md).
+
+### Planning against a running target
+
+A target profile (one with a `target` section instead of `app`) boots
+nothing, so there is no base app to explore. It can have the planner look at
+the running target instead (#464):
+
+```yaml
+# .qa/config.yml
+target:
+  url: https://staging.example.com
+  health: { http: /health, timeout: 30s }
+  hosts: ["*.example-cdn.com"]
+flavour: web       # the browser is in the web image
+explore: target    # let the planner explore the running target before it plans
+```
+
+`explore: target` is the one exploring value a target profile takes, and
+`explore: base` the one a booted profile takes; each is refused on the other
+kind. Absent or `off`, a target profile plans as it always has: the planner
+reads the diff, the criteria and `QA.md`, and nothing holds a flow's elements
+to anything the target showed.
+
+Turning it on changes four things:
+
+1. The plan job names the target for the planner (`qare explore boot` on a
+   target profile writes the target URL and its hosts, and boots nothing).
+   That step runs with no docker access and no network, and nothing needs
+   reaping after it.
+2. A browser and the exploration server start in a container of their own,
+   as for a base app, opened where the target URL points. A page is shown to
+   the planner only while it stands on one of the target's hosts: its own
+   host and those `target.hosts` lists, the same hosts a run holds a flow to.
+   A page that redirects anywhere else is not snapshotted, and `navigate`
+   stays on the target's own origin.
+3. The planner explores before it plans, and every element a planned flow
+   names must carry the page it was read from and its path in that page's
+   snapshot, exactly as with `explore: base`. A flow that names an element
+   the target never showed is corrected once; if the next answer still names
+   one, that criterion is marked unplannable with the reason, and the other
+   criteria planned beside it keep their plans. An unplannable criterion
+   leaves a blocked verdict green, so a criterion asking for a flow the target
+   cannot show (an example app's sign-in against a public site, say) is
+   reported as unplannable instead of running and failing there.
+4. The plan runs one batch at a time, because every batch explores the same
+   browser page.
+
+The target must be reachable from the runner that plans, as it is from the
+one that executes. Name it by the URL it answers on: `navigate` stays on the
+origin of `target.url`, so a target whose URL redirects to another host is
+explored on its first page only. A target that does not load stops the plan job at the
+serve step, by name, rather than planning blind. Nothing about the target
+needs a secret, and no step that exploring adds is handed one.
 
 ## Profiles that install a build
 

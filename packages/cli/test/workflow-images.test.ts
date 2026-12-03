@@ -82,7 +82,7 @@ for (const job of jobs) {
 
 // The plan job's exploration steps (#377) run the web image, which carries the
 // browser, pulled by its own step under the same rules as every other pull.
-const EXPLORATION_CONTAINERS = ['Boot the base app for the planner', 'Serve the base app to the planner', 'Tear down the explored app']
+const EXPLORATION_CONTAINERS = ['Boot the base app for the planner', 'Name the target for the planner', 'Serve the app to the planner', 'Tear down the explored app']
 
 test('all later pipeline containers receive the immutable digest reference', () => {
   let containers = 0

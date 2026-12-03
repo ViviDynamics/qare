@@ -365,8 +365,10 @@ export interface QaProfile {
   /**
    * Whether the planner explores the running app (#377): `base` boots the
    * base revision's app in the plan job and serves it to the planner over the
-   * exploration channel (#87). Absent, the plan reads the diff and QA.md as
-   * before. `explore: off` in the file says the same as leaving it out.
+   * exploration channel (#87); `target`, on a target profile (#464), serves
+   * the running target the same way, booting nothing. Absent, the plan reads
+   * the diff and QA.md as before. `explore: off` in the file says the same as
+   * leaving it out.
    */
   explore?: ProfileExplore
   /** Fixture data that must not be published in evidence (#52). */
@@ -697,7 +699,7 @@ export function validateProfileConfig(config: unknown): QaProfile {
     ...(config.a11y === undefined ? {} : { a11y: parseA11y(config.a11y) }),
     ...(config.ux === undefined ? {} : { ux: parseUx(config.ux) }),
     ...(config.findings === undefined ? {} : { findings: parseFindings(config.findings) }),
-    ...exploreOf(config.explore, config.flavour),
+    ...exploreOf(config.explore, config.flavour, 'base'),
     ...requiresOf(config.requires, undefined, commands),
   }
 }
@@ -716,8 +718,7 @@ function validateTargetConfig(config: Record<string, unknown>): QaProfile {
     fail('stubs', 'a target profile boots no stack, so it has no stubs; list the hosts its checks may reach in target.hosts')
   if (config.base !== undefined)
     fail('base', 'a target profile has one side only, so it has no base side to bound; remove the base section')
-  if (isExploring(config.explore))
-    fail('explore', 'a target profile boots no app, so there is no base app for the planner to explore; explore takes a profile with an app section')
+  const explore = exploreOf(config.explore, config.flavour, 'target')
   const commands = config.commands === undefined ? undefined : parseCommands(config.commands)
   return {
     target: parseTarget(config.target),
@@ -733,6 +734,7 @@ function validateTargetConfig(config: Record<string, unknown>): QaProfile {
     ...(config.a11y === undefined ? {} : { a11y: parseA11y(config.a11y) }),
     ...(config.ux === undefined ? {} : { ux: parseUx(config.ux) }),
     ...(config.findings === undefined ? {} : { findings: parseFindings(config.findings) }),
+    ...explore,
     ...requiresOf(config.requires, undefined, commands),
   }
 }
@@ -758,7 +760,7 @@ function validateClientConfig(config: Record<string, unknown>): QaProfile {
     fail('stubs', 'a client profile boots no stack, so it has no stubs')
   const client = parseClient(config.client)
   if (isExploring(config.explore))
-    fail('explore', 'a client profile launches a build with no browser page, so there is no base app for the planner to explore; explore takes a profile with an app section')
+    fail('explore', 'a client profile launches a build with no browser page, so there is no app for the planner to explore; explore takes a profile with an app section (explore: base) or a target section (explore: target)')
   // A client profile has a second side exactly when it names a build of the
   // base (#75), and only then is there a base side to bound.
   if (config.base !== undefined && client.artefact?.base === undefined)
@@ -971,29 +973,39 @@ function parseClient(value: unknown): ProfileClient {
   return { driver, executable: executable as string, ...common }
 }
 
-/** What the planner explores (#377): the base revision's booted app. */
-export type ProfileExplore = 'base'
+/**
+ * What the planner explores: the base revision's booted app (#377), or the
+ * running target a target profile names (#464).
+ */
+export type ProfileExplore = 'base' | 'target'
 
-const EXPLORE_VALUES = ['base', 'off']
+const EXPLORE_VALUES = ['base', 'target', 'off']
 
 function isExploring(value: unknown): boolean {
   return value !== undefined && value !== 'off'
 }
 
 /**
- * The profile's `explore` key (#377). `base` is the one thing it can say:
- * the head is pull request code, which must not run beside the model key, so
- * exploring it would need the sandbox split #87 describes and is not offered.
- * The browser is in the web image, so a profile that explores names it.
+ * The profile's `explore` key (#377). A booted profile says `base`: the head
+ * is pull request code, which must not run beside the model key, so exploring
+ * it would need the sandbox split #87 describes and is not offered. A target
+ * profile says `target` (#464): the app is already running, nothing is booted,
+ * and the browser stays on the target's own hosts. Each is refused on the
+ * other kind, naming the one it takes. The browser is in the web image, so a
+ * profile that explores names it.
  */
-function exploreOf(value: unknown, flavour: unknown): { explore?: ProfileExplore } {
+function exploreOf(value: unknown, flavour: unknown, kind: ProfileExplore): { explore?: ProfileExplore } {
   if (value === undefined) return {}
   if (typeof value !== 'string' || !EXPLORE_VALUES.includes(value))
-    fail('explore', `explore must be one of ${EXPLORE_VALUES.join(', ')}, not ${JSON.stringify(value)}: the planner explores the base revision's app, never the head's`)
+    fail('explore', `explore must be one of ${EXPLORE_VALUES.join(', ')}, not ${JSON.stringify(value)}: the planner explores the base revision's app or a running target, never the head's`)
   if (value === 'off') return {}
+  if (kind === 'target' && value !== 'target')
+    fail('explore', 'a target profile boots no app, so there is no base app for the planner to explore: say explore: target to explore the running target')
+  if (kind === 'base' && value !== 'base')
+    fail('explore', "explore: target explores a running target, and this profile boots its own app: say explore: base to explore the base revision's app")
   if (flavour !== 'web')
-    fail('explore', 'explore: base drives a browser through the base app, and only the web image carries one: add flavour: web to the profile')
-  return { explore: 'base' }
+    fail('explore', `explore: ${value} drives a browser through the ${kind === 'target' ? 'target' : 'base app'}, and only the web image carries one: add flavour: web to the profile`)
+  return { explore: kind }
 }
 
 /**

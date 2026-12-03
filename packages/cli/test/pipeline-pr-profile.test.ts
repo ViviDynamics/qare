@@ -143,7 +143,7 @@ test("the plan job lays the head's profile where the base has none, after the ex
   expect(download.with).toMatchObject({ name: 'qa-pr-profile', path: '${{ inputs.profile }}' })
   // Exploring boots the base, and reads whether to from the base's profile:
   // the head's arrives only after that is decided.
-  expect(indexOf('plan', DOWNLOAD)).toBeGreaterThan(indexOf('plan', 'Serve the base app to the planner'))
+  expect(indexOf('plan', DOWNLOAD)).toBeGreaterThan(indexOf('plan', 'Serve the app to the planner'))
   expect(indexOf('plan', DOWNLOAD)).toBeLessThan(indexOf('plan', 'Plan the QA run'))
   expect(stepOf('plan', 'Plan the QA run').env?.PLAN_PROFILE).toBe('${{ needs.collect.outputs.plan-profile }}')
 })
@@ -205,7 +205,7 @@ test('a qare image that predates --pr-profile ignores it and plans with no profi
 test('the plan step summary says when exploration did not run because the base has no profile, and only then (#413)', () => {
   const skipped = planStep('head', 'pull-request', { exploreSkipped: true })
   expect(skipped.status, skipped.stderr).toBe(0)
-  expect(skipped.summary).toContain('exploration did not run: the profile says explore: base, but the base revision has no profile')
+  expect(skipped.summary).toContain('exploration did not run: the profile asks to explore, but the base revision has no profile')
   expect(skipped.summary).toContain('it starts with the first pull request after the profile lands on the base')
   expect(planStep('base', 'checkout').summary).not.toContain('exploration did not run')
 })

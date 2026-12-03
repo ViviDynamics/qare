@@ -911,6 +911,31 @@ test('explore is refused where there is no base app to boot, no browser to drive
   ).toThrow(/explore/)
 })
 
+test('a target profile opts in to exploring the running target with explore: target, and off plans as before (#464)', () => {
+  expect(validateProfileConfig({ target: MCP_HEALTH, flavour: 'web', explore: 'target' }).explore).toBe('target')
+  expect(validateProfileConfig({ target: MCP_HEALTH, flavour: 'web', explore: 'off' }).explore).toBeUndefined()
+  expect(validateProfileConfig({ target: MCP_HEALTH, flavour: 'web' }).explore).toBeUndefined()
+  const refusal = (config: Record<string, unknown>): ProfileValidationError => {
+    try {
+      validateProfileConfig(config)
+    } catch (error) {
+      return error as ProfileValidationError
+    }
+    throw new Error('the profile was not refused')
+  }
+  // Each kind names the value it does take.
+  const base = refusal({ target: MCP_HEALTH, flavour: 'web', explore: 'base' })
+  expect(base.field).toBe('explore')
+  expect(base.message).toContain('explore: target')
+  const noBrowser = refusal({ target: MCP_HEALTH, explore: 'target' })
+  expect(noBrowser.field).toBe('explore')
+  expect(noBrowser.message).toContain('flavour: web')
+  const booted = refusal({ ...(parseYamlConfig(fixtureConfig()) as Record<string, unknown>), flavour: 'web', explore: 'target' })
+  expect(booted.field).toBe('explore')
+  expect(booted.message).toContain('explore: base')
+  expect(refusal({ client: { driver: 'electron', executable: 'dist/app' }, explore: 'target' }).field).toBe('explore')
+})
+
 // #416: onboarding the website added a placeholder .qa/stubs/README only
 // because the loader required the directory, though every stub it declares
 // is a compose service and nothing reads the directory.

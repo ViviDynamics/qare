@@ -50,9 +50,11 @@ export const EXPLORE_BOOT_LOG = 'explore-boot.log'
 const USAGE = [
   'qare explore boot --profile <dir> [--repo <dir>] [--out <dir>]',
   "  boot the base revision's app the profile explores (explore: base), seed it, and leave it up;",
-  '  writes app.json (where it answers) and isolation.json (the compose project to reap) to --out',
-  'qare explore serve --app <origin> --port <port> [--host <addr>] [--ready <file>]',
-  '  drive a browser on the booted app and serve the exploration channel (#87) until stopped',
+  '  writes app.json (where it answers) and isolation.json (the compose project to reap) to --out.',
+  '  For a target profile (explore: target) it boots nothing, and app.json names the target and its hosts',
+  'qare explore serve --app <url> --port <port> [--hosts <host,...>] [--host <addr>] [--ready <file>]',
+  '  drive a browser on the app and serve the exploration channel (#87) until stopped;',
+  '  with --hosts, a page is snapshotted only while it stands on one of them',
 ].join('\n')
 
 /**
@@ -93,8 +95,9 @@ async function exploreBoot(argv: string[], out: Writer, err: Writer, deps: Explo
   const repo = resolve(value(argv, '--repo') ?? '.')
   const outDir = resolve(value(argv, '--out') ?? '.qare-explore')
   const profile = await loadProfile(resolve(profilePath))
+  if (profile.explore === 'target' && profile.target !== undefined) return exploreTarget(profile.target, outDir, out)
   if (profile.explore !== 'base' || profile.app === undefined)
-    throw new Error(`the profile at ${profilePath} does not explore (explore: base), so there is no base app to boot for the planner`)
+    throw new Error(`the profile at ${profilePath} does not explore (explore: base or explore: target), so there is no app to boot or name for the planner`)
   await mkdir(outDir, { recursive: true })
 
   // The base app is built from the base tree, always (#377). The prebuilt
@@ -142,6 +145,23 @@ async function exploreBoot(argv: string[], out: Writer, err: Writer, deps: Explo
   return 0
 }
 
+/**
+ * A running target (#464) is explored where it runs: nothing is booted, so
+ * there is no project to reap, and no docker is needed. What the serve side
+ * needs is where to open the browser and the hosts a page may be shown on:
+ * the target's own host and the ones its profile declares, as a run holds a
+ * flow to them (#122).
+ */
+async function exploreTarget(target: NonNullable<QaProfile['target']>, outDir: string, out: Writer): Promise<number> {
+  const url = new URL(substituteValues(target.url, mintRunValues({ targetUrl: target.url })))
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error(`the target ${url.href} is not an http or https URL, so there is no page to explore`)
+  const hosts = [...new Set([url.hostname, ...(target.hosts ?? [])])]
+  await mkdir(outDir, { recursive: true })
+  await writeFile(join(outDir, EXPLORE_APP_FILE), `${JSON.stringify({ origin: url.origin, url: url.href, hosts }, null, 2)}\n`, 'utf8')
+  out.write(`the target at ${url.href} is explored where it runs, so nothing is booted; its pages are shown on ${hosts.join(', ')}\n`)
+  return 0
+}
+
 function withoutPrebuilt<T extends object>(boot: T): T {
   if (!('prebuilt' in boot)) return boot
   const { prebuilt: _prebuilt, ...rest } = boot as T & { prebuilt?: unknown }
@@ -156,7 +176,14 @@ function runValuesOf(isolation: RunIsolation): { runId: string; appPort?: string
 async function exploreServe(argv: string[], out: Writer, deps: ExploreDeps): Promise<number> {
   const app = value(argv, '--app')
   const portText = value(argv, '--port')
-  if (app === undefined || portText === undefined) throw new Error('qare explore serve requires --app <origin> and --port <port>')
+  if (app === undefined || portText === undefined) throw new Error('qare explore serve requires --app <url> and --port <port>')
+  // A target's hosts (#464): its pages are shown only while they stand on one.
+  const hostsText = value(argv, '--hosts')
+  const hosts = hostsText
+    ?.split(',')
+    .map((host) => host.trim())
+    .filter((host) => host !== '')
+  if (hosts !== undefined && hosts.length === 0) throw new Error('--hosts names the hosts a page may be shown on, and it named none')
   const port = Number(portText)
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`--port takes a port from 1 to 65535 (0 for any free one), not ${JSON.stringify(portText)}`)
   const host = value(argv, '--host') ?? '127.0.0.1'
@@ -164,10 +191,12 @@ async function exploreServe(argv: string[], out: Writer, deps: ExploreDeps): Pro
 
   const session = await (deps.session ?? playwrightSession)()
   try {
-    const page = explorationPageOf(session.page, app)
+    const page = explorationPageOf(session.page, app, hosts === undefined ? {} : { hosts })
     // The page stands on the app before the channel answers, so the first
-    // observe tells the planner's side where the app is.
-    await page.navigate(new URL('/', app).href)
+    // observe tells the planner's side where the app is. A booted app is
+    // named by its origin, so that is its root; a target opens where its URL
+    // points (#464).
+    await page.navigate(new URL(app).href)
     const server = await startExplorationServer(page, { host, port })
     try {
       if (ready !== undefined) await writeFile(resolve(ready), `${JSON.stringify({ endpoint: server.url })}\n`, 'utf8')
