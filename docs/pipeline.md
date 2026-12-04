@@ -92,6 +92,49 @@ The last three lines are who qare posts as, and all three are optional: see
 "GitHub identity". The `issue_comment` trigger is optional too: see "Advisory
 UX review".
 
+## Where the report is
+
+A run reports in three places, and the first two carry the same criterion
+table: one row per criterion, giving its text (cut to one line), its outcome,
+its reason in plain words, and one link to its evidence.
+
+- **The pull request comment.** One comment, updated on every run: the
+  verdict, the counts, the table, and everything else the run recorded (where
+  it executed, the base comparison, a stack that did not come up, repairs,
+  accessibility, mail). The evidence link opens the run's evidence artifact
+  and names the directory in it that holds the criterion's files; a
+  screenshot pushed to the `qa-assets` branch is linked beside it, because it
+  outlives the artifact. What the planner's diff left out is in a "Planner
+  diff" section, collapsed until opened.
+- **The "QARE verdict" check run** on the head commit. Its summary is the
+  verdict and the counts on the first line, then the table and a link to the
+  comment. GitHub caps a check run's summary at 65535 characters, so a table
+  that would not fit is cut by whole rows, and a line under it says how many
+  criteria it shows and links to the comment, which has every one.
+- **The run's summary page.** Each job writes what it did, in words:
+
+  | job | its summary |
+  | --- | --- |
+  | collect | how many criteria were read, from which issue ("issue #469, which this pull request closes"), and how many of the change's files the planner's diff left out |
+  | plan | each criterion with the kind of check planned for it (flow, http, command, suite, audit, and the rest) and the check's name, or why it is unplannable; then where planning time went, each batch naming its criteria by their row |
+  | execute | the outcome counts and the table as the run recorded them, before the judge's verifier reviews the evidence |
+  | publish | the verdict and the table the check run carries, with a link to the comment |
+
+Criterion text comes from the issue and reasons from the run, so both are
+shown as code spans in every place, with table pipes escaped: nothing in them
+renders as a link, HTML or a mention, and they pass through the same
+redaction as the rest of the published evidence.
+
+The summaries and the check run report the verdict; they never change how a
+job or the check ends. A blocked run is still green unless `blocked-check:
+failure` says otherwise (see "Blocked as a failing check").
+
+The plan, execute and publish summaries are rendered by the qare in the
+image the run pulled (`qare job-summary`, and `post-evidence
+--report-summary`). An image from before them is asked first, and its run
+writes what it did before: the planning time table by criterion id, the
+outcome counts, and the verdict line with where to find each criterion.
+
 ## Inputs
 
 | Input | Default | What it is |
@@ -202,10 +245,10 @@ top of anything `planner-diff-exclude` names:
 `*/dist/*` `node_modules/*` `*/node_modules/*` `vendor/*` `*/vendor/*`
 
 A pathspec's `*` matches across directories, so `*/dist/*` is any `dist`
-directory below the root. The evidence comment has a "Planner diff" section
-that names every pathspec applied and every path of the change it matched
-(the first 50, and a count of the rest), so a reviewer can see what the
-planner did not. execute and judge still read the full diff.
+directory below the root. The evidence comment has a "Planner diff" section,
+collapsed by default, that names every pathspec applied and every path of the
+change it matched (the first 50, and a count of the rest), so a reviewer can
+see what the planner did not. execute and judge still read the full diff.
 
 ### Blocked as a failing check
 

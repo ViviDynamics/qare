@@ -28,14 +28,14 @@ are. The main lane's summaries, which the issue does not name.
 - The local comment.md that `qare judge` writes keeps its per-file relative links.
 
 ## Tasks
-- [ ] 1. Shared table and report in core: posted table has an evidence column, text first;
+- [x] 1. Shared table and report in core: posted table has an evidence column, text first;
   hostile criterion text cannot break a row.
-- [ ] 2. Check run carries the verdict and table, capped with a note and a comment link.
-- [ ] 3. Comment: one evidence link per criterion, no Details list; planner diff in a
+- [x] 2. Check run carries the verdict and table, capped with a note and a comment link.
+- [x] 3. Comment: one evidence link per criterion, no Details list; planner diff in a
   collapsed details block.
-- [ ] 4. post-evidence `--report-summary <file>` writes the publish report with the
+- [x] 4. post-evidence `--report-summary <file>` writes the publish report with the
   comment link; the check run is rendered from the redacted result.
-- [ ] 5. `qare job-summary plan` and `qare job-summary run`.
-- [ ] 6. pipeline.yml: collect in words, plan and execute summaries from the command,
+- [x] 5. `qare job-summary plan` and `qare job-summary run`.
+- [x] 6. pipeline.yml: collect in words, plan and execute summaries from the command,
   publish summary, each with a fallback for an older image.
-- [ ] 7. docs/pipeline.md: where the report is.
+- [x] 7. docs/pipeline.md: where the report is.
