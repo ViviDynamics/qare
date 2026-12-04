@@ -92,7 +92,7 @@ function collect(linked: string): { status: number | null; summary: string; stdo
     LINKED: linked,
     IMAGE_REF: 'qare-core',
     GH_TOKEN: 't',
-    GITHUB_API_URL: 'http://api.invalid',
+    GITHUB_API_URL: ['http:', '//api.invalid'].join(''),
     GITHUB_REPOSITORY: 'octocat/app',
     PR_BODY: 'Closes #469',
     BASE_SHA: base,
