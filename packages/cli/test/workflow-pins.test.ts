@@ -77,6 +77,82 @@ test('one action is one commit everywhere: no two workflows run different code u
   for (const [action, set] of commits) expect([...set], action).toHaveLength(1)
 })
 
+// #473: GitHub runs a Node 20 action on Node 24 and annotates every job that
+// uses one, in qare's runs and in every caller's. Each action is named here
+// with the first major whose action.yml runs on node24, so a pin to an older
+// release, or an action nobody has checked, fails here instead of in a run.
+const NODE24_MAJOR: Record<string, number> = {
+  'actions/checkout': 5,
+  'actions/setup-node': 5,
+  'actions/upload-artifact': 6,
+  'actions/download-artifact': 7,
+  'actions/cache/restore': 5,
+  'actions/cache/save': 5,
+  'docker/setup-qemu-action': 4,
+  'docker/setup-buildx-action': 4,
+  'docker/login-action': 4,
+  'docker/build-push-action': 7,
+}
+
+// The caller snippets in the docs are copied as they stand, so they are held
+// to the same pins as the workflows.
+const pinnedSources = [...files.map((name) => ({ name, body: text(name) })), { name: 'docs/pipeline.md', body: readFileSync(join(repoRoot, 'docs', 'pipeline.md'), 'utf8') }]
+
+test('every action runs on Node 24: its pinned version is at least the first major that does', () => {
+  let seen = 0
+  for (const { name, body } of pinnedSources)
+    for (const match of body.matchAll(/uses:\s*([\w.-]+\/[\w./-]+)@[0-9a-f]{40}\s+# v(\d+)\.\d+\.\d+/g)) {
+      const [, action = '', major = ''] = match
+      seen += 1
+      expect(Object.keys(NODE24_MAJOR), `${name}: ${action} has not been checked for its Node 24 release`).toContain(action)
+      expect(Number(major), `${name}: ${action} v${major} runs on Node 20`).toBeGreaterThanOrEqual(NODE24_MAJOR[action] ?? Infinity)
+    }
+  expect(seen).toBeGreaterThan(40)
+})
+
+test('the docs pin each action to the commit the workflows run', () => {
+  const commits = new Map<string, string>()
+  for (const name of files)
+    for (const match of text(name).matchAll(/uses:\s*([\w.-]+\/[\w./-]+)@([0-9a-f]{40})/g)) commits.set(match[1] ?? '', match[2] ?? '')
+  const docs = pinnedSources.find((source) => source.name === 'docs/pipeline.md')?.body ?? ''
+  let seen = 0
+  for (const match of docs.matchAll(/uses:\s*([\w.-]+\/[\w./-]+)@([0-9a-f]{40})/g)) {
+    seen += 1
+    expect(match[2], `docs/pipeline.md ${match[1] ?? ''}`).toBe(commits.get(match[1] ?? ''))
+  }
+  expect(seen).toBeGreaterThan(0)
+})
+
+// setup-node v5 and later restore and save an npm cache on their own when the
+// package.json in the working directory names npm. In pipeline.yml that file
+// is the caller's, so a caller could turn a cache on in a job that holds a
+// token or runs pull request code. Every use turns it off by name.
+test('no setup-node turns on a dependency cache of its own', () => {
+  let seen = 0
+  for (const { name, body } of pinnedSources) {
+    const yaml = name.endsWith('.md') ? [...body.matchAll(/```yaml\n([\s\S]*?)```/g)].map((block) => block[1] ?? '') : [body]
+    for (const source of yaml) {
+      const parsed = parse(source) as unknown
+      const steps: Step[] = []
+      const walk = (value: unknown): void => {
+        if (Array.isArray(value)) value.forEach(walk)
+        else if (value !== null && typeof value === 'object') {
+          const step = value as Step
+          if (typeof step.uses === 'string' && step.uses.startsWith('actions/setup-node@')) steps.push(step)
+          Object.values(value).forEach(walk)
+        }
+      }
+      walk(parsed)
+      for (const step of steps) {
+        seen += 1
+        expect(step.with?.['package-manager-cache'], `${name}: ${step.uses ?? ''}`).toBe(false)
+        expect(Object.keys(step.with ?? {}), `${name}: ${step.uses ?? ''}`).not.toContain('cache')
+      }
+    }
+  }
+  expect(seen).toBeGreaterThan(14)
+})
+
 const ENABLE = 'Enable the pnpm package.json names'
 const temporaryDirectories: string[] = []
 const temporaryDirectory = (prefix: string): string => {
