@@ -4,22 +4,22 @@
     "mail-missing-code-retains-delivery": {
       "sha": "e5d4efd2667c0d6973dae9a0ddac6e77eb078a42",
       "at": "2026-12-03T01:36:17Z",
-      "run": "https://github.com/ViviDynamics/qare/actions/runs/47012945167/attempts/1",
-      "recordedAt": "2026-12-03T01:38:31.362Z",
+      "run": "https://github.com/ViviDynamics/qare/actions/runs/47260802541/attempts/1",
+      "recordedAt": "2026-12-04T03:41:07.911Z",
       "entry": "sha256:ea51b89cc1b6ecdda0281536e7229199f4909aaa64ecd1d8afa3feaaae985b9b"
     },
     "mail-missing-code-stays-unverified": {
       "sha": "e5d4efd2667c0d6973dae9a0ddac6e77eb078a42",
       "at": "2026-12-03T01:36:17Z",
-      "run": "https://github.com/ViviDynamics/qare/actions/runs/47030428652/attempts/1",
-      "recordedAt": "2026-12-03T03:50:04.284Z",
+      "run": "https://github.com/ViviDynamics/qare/actions/runs/47260802541/attempts/1",
+      "recordedAt": "2026-12-04T03:41:07.911Z",
       "entry": "sha256:d2de79a4ed151ae3ea60e9c5386a44f4ffce031a4879e677e2557e0b25a3c59d"
     },
     "mail-quoted-values-preserve-whitespace": {
       "sha": "e5d4efd2667c0d6973dae9a0ddac6e77eb078a42",
       "at": "2026-12-03T01:36:17Z",
-      "run": "https://github.com/ViviDynamics/qare/actions/runs/47030428652/attempts/1",
-      "recordedAt": "2026-12-03T03:50:04.284Z",
+      "run": "https://github.com/ViviDynamics/qare/actions/runs/47260802541/attempts/1",
+      "recordedAt": "2026-12-04T03:41:07.911Z",
       "entry": "sha256:f69bd521dbf0bc8dd555419d885abff154ff2995ec02c0ac975bca4ccf1440c6"
     }
   }
