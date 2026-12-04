@@ -53,6 +53,13 @@ test('the report is headed by the verdict and has one row per criterion: its tex
   expect(report).toContain(`[the pull request comment](<${COMMENT}>)`)
 })
 
+test('a run that recorded no criterion has no table, only the verdict and the counts', () => {
+  const report = renderReport(run('refused', []), { kind: 'artifact' })
+  expect(report).toContain('## QARE verdict: refused')
+  expect(report).toContain('Criteria: 0 proven, 0 failed, 0 unverified.')
+  expect(report).not.toContain('| criterion |')
+})
+
 test('a criterion with no text is named by its id, and one with no evidence has an empty evidence cell', () => {
   const report = renderReport(run('blocked', [{ id: 'boot', outcome: 'unverified', reason: 'compose never came up' }]), { kind: 'artifact' })
   const row = tableRows(report)[1] ?? ''

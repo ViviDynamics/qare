@@ -216,6 +216,27 @@ test('qare-action post-evidence --report-summary writes the report for the run s
   }
 })
 
+test('a report summary that cannot be written is said, and the check run is still posted', async () => {
+  process.env.QARE_TEST_TOKEN = FAKE_TOKEN
+  try {
+    const out = capture()
+    const code = await main(
+      [
+        'post-evidence', '--result', await resultFile(failed), '--pr', '12', '--sha', SHA,
+        '--report-summary', join(tmpdir(), 'qare-no-such-dir', 'nested', 'report-summary.md'),
+        '--repository', 'octocat/qare', '--api-root', fake.url, '--token-env', 'QARE_TEST_TOKEN',
+      ],
+      out.writer,
+      capture().writer,
+    )
+    expect(code).toBe(0)
+    expect(out.lines.join('')).toContain('the report summary was not written')
+    expect(fake.checkRuns).toHaveLength(1)
+  } finally {
+    delete process.env.QARE_TEST_TOKEN
+  }
+})
+
 test('a comment that fails to post still leaves the report in the run summary, without a link to a comment', async () => {
   fake.commentRecords.push({ id: 1, issue: 12, body: `${EVIDENCE_MARKER}\nearlier run`, failEditWith: 500 })
   const summaries: string[] = []

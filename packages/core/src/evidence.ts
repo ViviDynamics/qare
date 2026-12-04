@@ -346,8 +346,8 @@ export function renderReport(result: RunResult, links: Extract<EvidenceLinks, { 
     '',
     `Criteria: ${counts.proven} proven, ${counts.failed} failed, ${counts.unverified} unverified.`,
     '',
-    ...renderCriterionTable(redacted, links),
-    '',
+    // A run that recorded no criterion has no rows, so no table either.
+    ...(redacted.criteria.length === 0 ? [] : [...renderCriterionTable(redacted, links), '']),
     ...commentLine(opts.commentUrl),
     artifactLine(links.url),
   ].join('\n')
