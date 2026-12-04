@@ -376,7 +376,7 @@ export async function runUxReview(
   if (result === gaveUp) return unavailable(screens, `no answer within ${timeoutMs} ms`)
   if (result.status !== 'completed') {
     const stopped = stoppedRunFailure(result)
-    const reason = `the run stopped (${result.stopReason})${stopped.reason}`
+    const reason = `the run stopped (${result.stopReason})${stopped.suffix}`
     if (stopped.detail !== undefined) request.log?.(`advisory: the UX review did not answer (${reason}): ${stopped.detail}`)
     return unavailable(screens, reason, result.usage)
   }

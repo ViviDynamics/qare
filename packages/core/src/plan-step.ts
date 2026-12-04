@@ -2042,7 +2042,7 @@ async function planTurns(
           (run.stopReason === 'max_tokens' && inputs.criteria.length > 1
             ? `; the turn planned ${inputs.criteria.length} criteria, and a smaller ${PLAN_BATCH_SIZE_ENV} (plan-batch-size in the pipeline) asks each turn for less`
             : '') +
-          stopped.reason,
+          stopped.suffix,
         undefined,
         undefined,
         stopped.detail,

@@ -231,13 +231,13 @@ export function modelCallFailure(error: unknown): ModelFailure {
 }
 
 /**
- * What a published reason adds for a run that did not complete (#469): a run
- * that stopped on an error says the call failed, whatever the harness said
- * about it; the harness's words are the detail.
+ * What a published reason adds after how a run stopped (#469): a run that
+ * stopped on an error says the call failed, whatever the harness said about
+ * it. The harness's words are the detail, for the log only.
  */
-export function stoppedRunFailure(result: Pick<AgentRunResult, 'stopReason' | 'error'>): ModelFailure {
+export function stoppedRunFailure(result: Pick<AgentRunResult, 'stopReason' | 'error'>): { suffix: string; detail?: string } {
   return {
-    reason: result.stopReason === 'error' ? `: ${MODEL_FAILURES.failed}` : '',
+    suffix: result.stopReason === 'error' ? `: ${MODEL_FAILURES.failed}` : '',
     ...(result.error === undefined || result.error === '' ? {} : { detail: result.error }),
   }
 }

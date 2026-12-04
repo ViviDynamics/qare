@@ -490,7 +490,7 @@ export async function runVerifier(
         (result.stopReason === 'max_tokens' && claims.length > 1
           ? `; the turn was asked about ${claims.length} criteria, and a smaller ${VERIFY_BATCH_SIZE_ENV} (verify-batch-size in the pipeline) asks each turn about fewer`
           : '') +
-        stopped.reason
+        stopped.suffix
       said([...asked].join(', '), { reason, ...(stopped.detail === undefined ? {} : { detail: stopped.detail }) })
       verdicts = unavailable(reason)
       continue
