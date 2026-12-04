@@ -3,6 +3,7 @@ import { describeHost, describeRequirements, type HostKind, type Requirements } 
 import type { ModelUsage } from './metrics.js'
 import type { PlanProfileSource } from './plan.js'
 import { missingStubReason } from './egress.js'
+import { redactResult } from './redact.js'
 import { serviceFailed, type CriterionResult, type RunBootFailure, type RunBootService, type RunEgress, type RunResult, type RunVerdict } from './result.js'
 
 export interface CheckRunPayload {
@@ -55,7 +56,15 @@ function failedReason(criterion: CriterionResult): string {
   return ''
 }
 
-type UnverifiedCause = 'waived' | 'quarantine' | 'verifier' | 'thin' | 'environment'
+type UnverifiedCause = 'waived' | 'quarantine' | 'verifier' | 'thin' | 'planning' | 'environment'
+
+/**
+ * How a run starts the reason of a criterion that nothing could check because
+ * of how it was planned (#64, #472): the planner could not plan it, its planned
+ * command needs a shell, or its check named something the runner does not
+ * have. The pipeline's execute job reads the same three openings.
+ */
+const PLANNING_PREFIXES = ['the planner could not plan it', 'the planned command cannot run', 'check could not start']
 
 /** How the verifier starts a finding that left a proven criterion unverified (judge's consumeVerifierFindings). */
 const THIN_EVIDENCE_PREFIX = 'verifier: '
@@ -71,6 +80,7 @@ function unverifiedCause(criterion: CriterionResult): UnverifiedCause {
   if (reason.startsWith('quarantined (')) return 'quarantine'
   if (reason.startsWith(THIN_EVIDENCE_PREFIX)) return 'thin'
   if (reason.startsWith('verifier ')) return 'verifier'
+  if (PLANNING_PREFIXES.some((prefix) => reason.startsWith(prefix))) return 'planning'
   return 'environment'
 }
 
@@ -81,6 +91,8 @@ function outcomeReason(criterion: CriterionResult): string {
     if (cause === 'quarantine') return `quarantined (flake): ${criterion.reason}`
     if (cause === 'verifier') return `not independently checked: ${criterion.reason}`
     if (cause === 'thin') return `thin evidence: ${criterion.reason.slice(THIN_EVIDENCE_PREFIX.length)}`
+    // The reason already says it in plain words (#472).
+    if (cause === 'planning') return criterion.reason
     return `could not verify (environment): ${criterion.reason}`
   }
   return failedReason(criterion)
@@ -122,25 +134,6 @@ function detailLinks(criteria: CriterionResult[]): string[] {
     if (links.length > 0) lines.push(`- ${escapeLinkText(criterion.id)}: ${links.join(', ')}`)
     const atBase = regressionBaseEvidence(criterion).map(path => `[${escapeLinkText(basename(path))}](<${path}>)`)
     if (atBase.length > 0) lines.push(`- ${escapeLinkText(criterion.id)} at the base: ${atBase.join(', ')}`)
-  }
-  return lines
-}
-
-function detailNames(criteria: CriterionResult[], screenshots: Record<string, string> | undefined): string[] {
-  const lines: string[] = []
-  for (const criterion of criteria) {
-    const names = (criterion.evidence ?? [])
-      .filter(path => path !== '')
-      .map(path => {
-        const url = screenshots?.[path]
-        // A pushed screenshot keeps resolving after the artifact expires; the
-        // link is written only for the file that was pushed (rule 4).
-        return url === undefined ? codeSpan(path) : uploadedScreenshotLink(path, url)
-      })
-    if (names.length > 0) lines.push(`- ${codeSpan(criterion.id)}: ${names.join(', ')}`)
-    // Base evidence is named, never linked: only head screenshots are pushed.
-    const atBase = regressionBaseEvidence(criterion).map(path => codeSpan(path))
-    if (atBase.length > 0) lines.push(`- ${codeSpan(criterion.id)} at the base: ${atBase.join(', ')}`)
   }
   return lines
 }
@@ -260,6 +253,105 @@ function criterionCell(criterion: CriterionResult, cell: (text: string) => strin
   return text === '' ? cell(criterion.id) : `${cell(criterion.id)}: ${cell(text)}`
 }
 
+/** The criterion cell where the report is published (#472): its words first, its id beside them. */
+function postedCriterionCell(criterion: CriterionResult): string {
+  const text = criterion.text === undefined ? '' : oneLine(criterion.text)
+  return text === '' ? cellSpan(criterion.id) : `${cellSpan(text)} (${cellSpan(criterion.id)})`
+}
+
+/** The directory every path sits in, with its trailing slash; empty when they share none. */
+function commonDirectory(paths: readonly string[]): string {
+  const split = paths.map((path) => path.split('/').slice(0, -1))
+  const first = split[0] ?? []
+  let length = 0
+  while (length < first.length && split.every((parts) => parts[length] === first[length])) length += 1
+  return length === 0 ? '' : `${first.slice(0, length).join('/')}/`
+}
+
+function fileCount(count: number): string {
+  return `${count} file${count === 1 ? '' : 's'}`
+}
+
+/**
+ * A criterion's evidence in one cell (#472): one link, to the run's evidence
+ * artifact, naming how many files it holds for the criterion and where in it
+ * they are, and beside it a screenshot pushed to qa-assets, which outlives
+ * the artifact. Nothing else is linked (rule 4): without an uploaded artifact
+ * the files are counted and named, never linked.
+ */
+function evidenceCell(criterion: CriterionResult, links: Extract<EvidenceLinks, { kind: 'artifact' }>): string {
+  const files = (criterion.evidence ?? []).filter((path) => path !== '')
+  const atBase = regressionBaseEvidence(criterion)
+  if (files.length === 0 && atBase.length === 0) return ''
+  const parts: string[] = []
+  if (files.length > 0) {
+    const directory = commonDirectory(files)
+    const where = directory === '' ? '' : ` in ${cellSpan(directory)}`
+    parts.push(links.url === undefined ? `${fileCount(files.length)}${where}` : `[${fileCount(files.length)}](<${links.url}>)${where}`)
+    const pushed = files.filter((path) => links.screenshots?.[path] !== undefined)
+    const first = pushed[0]
+    if (first !== undefined) {
+      parts.push(uploadedScreenshotLink(first, links.screenshots![first]!).replaceAll('|', '\\|'))
+      if (pushed.length > 1) parts.push(`and ${pushed.length - 1} more screenshot${pushed.length === 2 ? '' : 's'}`)
+    }
+  }
+  if (atBase.length > 0) parts.push(`${fileCount(atBase.length)} at the base in ${cellSpan(commonDirectory(atBase) || 'base/')}`)
+  return parts.join(', ')
+}
+
+function outcomeCell(criterion: CriterionResult): string {
+  return `${criterion.outcome}${criterion.regression === true ? ' (regression)' : ''}${criterion.cached === true ? ' (cached)' : ''}`
+}
+
+const POSTED_TABLE_HEADER = ['| criterion | outcome | reason | evidence |', '| --- | --- | --- | --- |']
+
+/** One row per criterion of the published table (#472); every piece of run or issue text is a code span. */
+function postedRows(criteria: readonly CriterionResult[], links: Extract<EvidenceLinks, { kind: 'artifact' }>, baseRan: boolean): string[] {
+  return criteria.map(
+    (criterion) => `| ${postedCriterionCell(criterion)} | ${outcomeCell(criterion)} | ${cellSpan(reasonCell(criterion, baseRan))} | ${evidenceCell(criterion, links)} |`,
+  )
+}
+
+/**
+ * The criterion table where the report is published (#472): the pull request
+ * comment, the "QARE verdict" check run, and the job summaries of the run. It
+ * is rendered here and nowhere else, so all of them read the same.
+ */
+export function renderCriterionTable(result: RunResult, links: Extract<EvidenceLinks, { kind: 'artifact' }>): string[] {
+  return [...POSTED_TABLE_HEADER, ...postedRows(result.criteria, links, result.base?.status === 'executed')]
+}
+
+function commentLine(url: string | undefined): string[] {
+  return url === undefined ? [] : [`The full report, with how and where the run executed, is [the pull request comment](<${url}>).`]
+}
+
+export interface ReportOptions {
+  /** The heading's words before the verdict. */
+  title?: string
+  /** The pull request comment the report was posted as, when it was. */
+  commentUrl?: string | undefined
+}
+
+/**
+ * The report a reader finds on the run page (#472): the verdict, the counts,
+ * and the criterion table, redacted with the built-in rules because it is
+ * published. The comment holds the rest.
+ */
+export function renderReport(result: RunResult, links: Extract<EvidenceLinks, { kind: 'artifact' }>, opts: ReportOptions = {}): string {
+  const redacted = redactResult(result)
+  const counts = outcomeCounts(redacted)
+  return [
+    `## ${opts.title ?? 'QARE verdict'}: ${redacted.verdict}`,
+    '',
+    `Criteria: ${counts.proven} proven, ${counts.failed} failed, ${counts.unverified} unverified.`,
+    '',
+    ...renderCriterionTable(redacted, links),
+    '',
+    ...commentLine(opts.commentUrl),
+    artifactLine(links.url),
+  ].join('\n')
+}
+
 /** How a run's criteria came out, counted (#373); the check run states the same counts. */
 function outcomeCounts(result: RunResult): Record<CriterionResult['outcome'], number> {
   const counts = { proven: 0, failed: 0, unverified: 0 }
@@ -313,7 +405,7 @@ export function renderComment(result: RunResult, links: EvidenceLinks = { kind: 
   const cell = posted ? cellSpan : escapeCell
   const text = posted ? codeSpan : (value: string): string => value
   const baseRan = result.base?.status === 'executed'
-  const table = (criteria: CriterionResult[]): string[] => [
+  const table = (criteria: CriterionResult[]): string[] => links.kind === 'artifact' ? [...POSTED_TABLE_HEADER, ...postedRows(criteria, links, baseRan)] : [
     '| criterion | outcome | reason |',
     '| --- | --- | --- |',
     ...criteria.map(
@@ -527,11 +619,11 @@ export function renderComment(result: RunResult, links: EvidenceLinks = { kind: 
     const details = detailLinks(result.criteria)
     if (details.length > 0) lines.push('', 'Details:', '', ...details)
   } else {
-    const details = detailNames(result.criteria, links.screenshots)
-    if (details.length > 0) lines.push('', 'Details:', '', ...details)
-    // The artifact holds result.json and the logs even when no criterion
-    // lists a file, so it is linked whenever it was uploaded.
-    if (details.length > 0 || links.url !== undefined) lines.push('', artifactLine(links.url))
+    // Each row links its evidence once (#472). The artifact holds
+    // result.json and the logs even when no criterion lists a file, so it is
+    // linked whenever it was uploaded.
+    const anyEvidence = result.criteria.some((criterion) => (criterion.evidence ?? []).some((path) => path !== ''))
+    if (anyEvidence || links.url !== undefined) lines.push('', artifactLine(links.url))
   }
   const unverified = result.criteria.filter(criterion => criterion.outcome === 'unverified')
   const causes = new Set(unverified.map(unverifiedCause))
@@ -555,6 +647,11 @@ export function renderComment(result: RunResult, links: EvidenceLinks = { kind: 
       '',
       'Criteria with thin evidence passed their checks, but the verifier found the evidence did not show the criterion was met: that is a gap in the check, not an environment failure.',
     )
+  if (causes.has('planning'))
+    lines.push(
+      '',
+      'Criteria the planner could not plan, or whose planned check could not run here, are a gap in what this run could check, not a code defect.',
+    )
   if (causes.has('environment'))
     lines.push('', 'Unverified criteria could not verify (environment) — that is not a code defect.')
   return lines.join('\n')
@@ -570,19 +667,58 @@ export type BlockedConclusion = 'neutral' | 'failure'
 
 export interface CheckRunOptions {
   blocked?: BlockedConclusion
+  /** Where the evidence the table links to lives; no link without an uploaded artifact. */
+  links?: Extract<EvidenceLinks, { kind: 'artifact' }>
+  /** The pull request comment that holds the whole report, when it was posted. */
+  commentUrl?: string | undefined
 }
 
+/**
+ * The most a check run's summary may hold. GitHub refuses one longer than
+ * 65535 characters; a JavaScript length counts UTF-16 units, never fewer than
+ * characters, so a summary within it is within GitHub's.
+ */
+export const CHECK_RUN_SUMMARY_LIMIT = 65535
+
 export function renderCheckRun(result: RunResult, opts: CheckRunOptions = {}): CheckRunPayload {
-  const counts = outcomeCounts(result)
-  const gated = result.verdict === 'blocked' && opts.blocked === 'failure'
+  // The table quotes criteria and reasons, and a check run is published.
+  const redacted = redactResult(result)
+  const counts = outcomeCounts(redacted)
+  const gated = redacted.verdict === 'blocked' && opts.blocked === 'failure'
   // Regressions are named apart from the failures they are among (#147).
-  const regressions = result.criteria.filter((criterion) => criterion.regression === true).length
+  const regressions = redacted.criteria.filter((criterion) => criterion.regression === true).length
   const regressed = regressions === 0 ? '' : `; ${regressions} regression${regressions === 1 ? '' : 's'} against the base`
+  const verdictLine = `verdict ${redacted.verdict}: ${counts.proven} proven, ${counts.failed} failed, ${counts.unverified} unverified${regressed}${gated ? '; blocked is reported as failing by the caller' : ''}`
   return {
     title: 'QARE',
-    summary: `verdict ${result.verdict}: ${counts.proven} proven, ${counts.failed} failed, ${counts.unverified} unverified${regressed}${gated ? '; blocked is reported as failing by the caller' : ''}`,
-    conclusion: gated ? 'failure' : CHECK_RUN_CONCLUSIONS[result.verdict],
+    summary: checkRunSummary(verdictLine, redacted, opts.links ?? { kind: 'artifact' }, opts.commentUrl),
+    conclusion: gated ? 'failure' : CHECK_RUN_CONCLUSIONS[redacted.verdict],
   }
+}
+
+/**
+ * The verdict line and the report's table (#472), cut by whole rows when it
+ * would pass the limit, with a note that says so and links to the comment.
+ */
+function checkRunSummary(verdictLine: string, result: RunResult, links: Extract<EvidenceLinks, { kind: 'artifact' }>, commentUrl: string | undefined): string {
+  if (result.criteria.length === 0) return verdictLine
+  const rows = postedRows(result.criteria, links, result.base?.status === 'executed')
+  const tail = ['', ...commentLine(commentUrl), artifactLine(links.url)]
+  const compose = (shown: string[], note: string[]): string => [verdictLine, '', ...POSTED_TABLE_HEADER, ...shown, ...note, ...tail].join('\n')
+  const whole = compose(rows, [])
+  if (whole.length <= CHECK_RUN_SUMMARY_LIMIT) return whole
+  const where = commentUrl === undefined ? 'the pull request comment' : `[the pull request comment](<${commentUrl}>)`
+  const note = (shown: number): string[] => ['', `The table is cut at ${shown} of ${rows.length} criteria to fit a check run; every criterion is in ${where}.`]
+  let shown = rows.length
+  let summary = whole
+  while (shown > 0 && summary.length > CHECK_RUN_SUMMARY_LIMIT) {
+    // Drop roughly the excess at once, then one row at a time.
+    const excess = summary.length - CHECK_RUN_SUMMARY_LIMIT
+    const average = Math.max(1, Math.floor(rows.slice(0, shown).reduce((sum, row) => sum + row.length + 1, 0) / shown))
+    shown = Math.max(0, shown - Math.max(1, Math.floor(excess / average)))
+    summary = compose(rows.slice(0, shown), note(shown))
+  }
+  return summary.length <= CHECK_RUN_SUMMARY_LIMIT ? summary : verdictLine
 }
 
 /** What a client run's comment says about the build's network (#223): contained, opted out, or (an older result) nothing. */
