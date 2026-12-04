@@ -63,11 +63,9 @@ test('an all-proven run renders the table, the passed verdict and a success chec
   expect(body).toContain('| payout-1099-notice | proven |  |')
 
   const checkRun = renderCheckRun(allProven)
-  expect(checkRun).toEqual({
-    title: 'QARE',
-    summary: 'verdict passed: 1 proven, 0 failed, 0 unverified',
-    conclusion: 'success',
-  })
+  expect(checkRun.title).toBe('QARE')
+  expect(checkRun.summary.split('\n')[0]).toBe('verdict passed: 1 proven, 0 failed, 0 unverified')
+  expect(checkRun.conclusion).toBe('success')
 })
 
 test('a mixed run populates the reason column and maps failed to failure', () => {
@@ -78,11 +76,9 @@ test('a mixed run populates the reason column and maps failed to failure', () =>
   )
 
   const checkRun = renderCheckRun(mixed)
-  expect(checkRun).toEqual({
-    title: 'QARE',
-    summary: 'verdict failed: 1 proven, 1 failed, 1 unverified',
-    conclusion: 'failure',
-  })
+  expect(checkRun.title).toBe('QARE')
+  expect(checkRun.summary.split('\n')[0]).toBe('verdict failed: 1 proven, 1 failed, 1 unverified')
+  expect(checkRun.conclusion).toBe('failure')
 })
 
 test('blocked, refused and waived map to neutral check runs', () => {
@@ -213,10 +209,12 @@ test('a posted comment names evidence files and links only to the uploaded artif
   const url = ['https:', '//github.com/octocat/qare/actions/runs/1/artifacts/2'].join('')
   const body = renderComment(mixed, { kind: 'artifact', url })
 
-  expect(body).toContain('- `payout-1099-notice`: `checks/payout-1099-notice/1/stdout.txt`')
+  // One link per criterion (#472), to the artifact, naming where in it the files are.
+  expect(body).toContain(`| \`payout-1099-notice\` | proven |  | [1 file](<${url}>) in \`checks/payout-1099-notice/1/\` |`)
   expect(body).toContain(`[evidence artifact](<${url}>)`)
+  expect(body).not.toContain('Details:')
   expect(body).not.toContain('](<checks/')
-  expect(body.match(/\]\(/g)).toHaveLength(1)
+  expect(new Set([...body.matchAll(/\]\(<([^>]+)>\)/g)].map((match) => match[1]))).toEqual(new Set([url]))
 })
 
 test('with no artifact uploaded, a posted comment links nothing and says so', () => {
@@ -232,8 +230,8 @@ test('a backtick in an evidence path cannot break out of its code span', () => {
     { kind: 'artifact' },
   )
 
-  // The path is shown exactly, fenced by more backticks than it contains.
-  expect(body).toContain(['- `c1`: ``checks/c1/a`](<https:', '//evil>)`.txt``'].join(''))
+  // The directory is shown exactly, fenced by more backticks than it contains.
+  expect(body).toContain(['| `c1` | proven |  | 1 file in ``checks/c1/a`](<https:', '//`` |'].join(''))
 })
 
 // A reason can carry text a model wrote. On a pull request it must not
@@ -246,7 +244,7 @@ test('posted reasons and ids are inert: no link, HTML or mention renders from th
   )
 
   const row = body.split('\n').find(line => line.startsWith('| `c1`')) ?? ''
-  expect(row).toBe(['| `c1` | failed | `see [proof](https:', '//evil.example) <a href="x">y</a> @someone \\| tail` |'].join(''))
+  expect(row.startsWith(['| `c1` | failed | `see [proof](https:', '//evil.example) <a href="x">y</a> @someone \\| tail` | [1 file](<'].join(''))).toBe(true)
 })
 
 test('the uploaded artifact is linked even when no criterion lists a file', () => {
@@ -268,10 +266,9 @@ test('a pushed screenshot links to the branch; a file that was not pushed does n
     screenshots: { 'checks/payout-1099-notice/2/page.png': screenshot },
   })
 
-  expect(body).toContain(`[\`page.png\`](<${screenshot}>)`)
-  expect(body).toContain('`checks/payout-1099-notice/1/stdout.txt`, [\`page.png\`](')
+  expect(body).toContain(`[2 files](<${url}>) in \`checks/payout-1099-notice/\`, [\`page.png\`](<${screenshot}>) |`)
   expect(body).not.toContain('`checks/payout-1099-notice/2/page.png`')
-  expect(body.match(/\]\(/g)).toHaveLength(2)
+  expect(body).not.toContain('`checks/payout-1099-notice/1/stdout.txt`')
 })
 
 test('a screenshot link text is escaped like the other link texts', () => {
@@ -420,8 +417,9 @@ test('a regression lists its base evidence beside its head evidence (#147)', () 
   expect(body).not.toContain('new-filter at the base')
 
   const posted = renderComment(twoSided, { kind: 'artifact', url: ['https:', '//example.test/artifact'].join('') })
-  expect(posted).toContain('- `old-export` at the base: `base/checks/old-export/0/stdout.txt`')
-  expect(posted).toContain('| `old-export` | failed (regression) | `regression: proven at the base, failed at the head` |')
+  expect(posted).toContain('| `old-export` | failed (regression) | `regression: proven at the base, failed at the head` | [1 file](<')
+  expect(posted).toContain('1 file at the base in `base/checks/old-export/0/` |')
+  expect(posted).not.toContain('`new-filter` at the base')
 })
 
 test('a base side that did not run is said once, and no failure reads as compared (#147)', () => {
@@ -451,8 +449,8 @@ test('a waived criterion that regressed says why the run is still red (#147)', (
 })
 
 test('the check run counts the regressions, and a one-sided run reads as it did (#147)', () => {
-  expect(renderCheckRun(twoSided).summary).toBe('verdict failed: 2 proven, 2 failed, 0 unverified; 1 regression against the base')
-  expect(renderCheckRun(mixed).summary).toBe('verdict failed: 1 proven, 1 failed, 1 unverified')
+  expect(renderCheckRun(twoSided).summary.split('\n')[0]).toBe('verdict failed: 2 proven, 2 failed, 0 unverified; 1 regression against the base')
+  expect(renderCheckRun(mixed).summary.split('\n')[0]).toBe('verdict failed: 1 proven, 1 failed, 1 unverified')
   expect(renderComment(mixed)).not.toContain('base')
 })
 
@@ -614,7 +612,7 @@ test('on a pull request the criterion text is a code span beside the id, so noth
     result('passed', [{ id: 'c1', outcome: 'proven', evidence: [], text: 'Links like [x](mailto:someone) | pipes stay text' }]),
     { kind: 'artifact' },
   )
-  expect(body).toContain('| `c1`: `Links like [x](mailto:someone) \\| pipes stay text` | proven |  |')
+  expect(body).toContain('| `Links like [x](mailto:someone) \\| pipes stay text` (`c1`) | proven |  |  |')
 })
 
 test('the summary line states the proven, failed and unverified counts and the token totals (#373)', () => {

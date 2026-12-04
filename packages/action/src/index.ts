@@ -210,8 +210,22 @@ async function postEvidenceCommand(argv: string[], out: Writer): Promise<number>
     }
     dismissed = data.dismissed as DismissedFinding[]
   }
+  // The report for the run page (#472), written where the workflow step reads it.
+  const summaryPath = flags.string('report-summary') || undefined
   await postEvidence(new GitHubEvidencePoster(client, pr, headSha, author), result, {
     artifactUrl,
+    // A summary that cannot be written is said, and never stops the check run.
+    ...(summaryPath === undefined
+      ? {}
+      : {
+          writeSummary: async (markdown: string) => {
+            try {
+              await writeFile(summaryPath, markdown, 'utf8')
+            } catch (error) {
+              out.write(`the report summary was not written (${error instanceof Error ? error.message : String(error)}); the verdict is posted either way\n`)
+            }
+          },
+        }),
     push,
     evidenceDir,
     questions: riding,

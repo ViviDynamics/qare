@@ -358,8 +358,9 @@ export class GitHubClient {
     }
   }
 
-  async postIssueComment(number: number, body: string): Promise<void> {
-    await this.request('POST', `/repos/${this.repository}/issues/${number}/comments`, undefined, { body })
+  /** Posts a comment and gives back where GitHub shows it, when the answer names an https page. */
+  async postIssueComment(number: number, body: string): Promise<string | undefined> {
+    return commentUrl(await this.request('POST', `/repos/${this.repository}/issues/${number}/comments`, undefined, { body }))
   }
 
   async listIssueComments(number: number): Promise<GitHubComment[]> {
@@ -377,8 +378,8 @@ export class GitHubClient {
     return comments
   }
 
-  async updateIssueComment(id: number, body: string): Promise<void> {
-    await this.request('PATCH', `/repos/${this.repository}/issues/comments/${id}`, undefined, { body })
+  async updateIssueComment(id: number, body: string): Promise<string | undefined> {
+    return commentUrl(await this.request('PATCH', `/repos/${this.repository}/issues/comments/${id}`, undefined, { body }))
   }
 
   /**
@@ -591,4 +592,14 @@ export class GitHubClient {
     if (response.status === 204) return undefined as T
     return (await response.json()) as T
   }
+}
+
+/**
+ * A comment's page as the API answered it (#472), kept only when it is an
+ * https URL with nothing in it that could end a Markdown link destination,
+ * because it is written into a link.
+ */
+function commentUrl(answer: unknown): string | undefined {
+  const url = typeof answer === 'object' && answer !== null ? (answer as { html_url?: unknown }).html_url : undefined
+  return typeof url === 'string' && /^https:\/\/[^\s<>()]+$/.test(url) ? url : undefined
 }

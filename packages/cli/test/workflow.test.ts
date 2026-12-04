@@ -77,8 +77,10 @@ test('execute tells the run where it was placed, and self-hosted capacity for a 
   expect(run).toContain('-e QARE_RUNNER_ENVIRONMENT="${RUNNER_ENVIRONMENT:-}" \\\n')
   expect(run).toContain('-e QARE_REPOSITORY_VISIBILITY="${QARE_REPOSITORY_VISIBILITY:-}" \\\n')
   expect(run).toContain('-e QARE_SELF_HOSTED="${QARE_SELF_HOSTED:-}" \\\n')
-  // A refusal says its own reason in the job summary, whatever it was refused for.
-  expect(run).toContain('qare refused this run: ${reason:-it recorded no reason}')
+  // A refusal says its own reason in the job summary, whatever it was refused
+  // for: the report step lists each criterion with its reason (#472), and
+  // pipeline-summaries.test.ts runs it.
+  expect(section('execute')).toContain('qare job-summary run --result evidence/result.json')
   expect(run).not.toContain('qare refused this run (no profile or stubs yet)')
 })
 
@@ -175,7 +177,7 @@ test('collect reads the criteria without a model, and an issue that states none 
   // to check, decided before a model-key job starts, not a red plan job.
   const collect = section('collect')
   expect(collect).toContain('issue-criteria --out criteria.json')
-  expect(collect).toMatch(/if \[ ! -f criteria\.json \]; then\n\s+echo "criteria=none"/)
+  expect(collect).toMatch(/if \[ ! -f criteria\.json \]; then\n(\s+#[^\n]*\n)*\s+cat issue-criteria\.out >> "\$GITHUB_STEP_SUMMARY"\n\s+echo "criteria=none"/)
   expect(section('plan')).toContain('--criteria criteria.json')
   expect(section('plan')).not.toContain('--issue')
 })
@@ -184,7 +186,7 @@ test('collect reads the criteria without a model, and an issue that states none 
 // red, with why in the summary and as an annotation, never green and unchecked.
 test('collect stops, saying why, on criteria qare cannot read', () => {
   const collect = section('collect')
-  expect(collect).toContain('if ! qare issue-criteria --out criteria.json "${issues[@]}" 2> issue-criteria.err | tee -a "$GITHUB_STEP_SUMMARY"; then')
+  expect(collect).toContain('if ! qare issue-criteria --out criteria.json "${issues[@]}" > issue-criteria.out 2> issue-criteria.err; then')
   expect(collect).toMatch(/cat issue-criteria\.err >> "\$GITHUB_STEP_SUMMARY"\n\s+echo "::error::/)
   expect(collect).toMatch(/echo "::error::[^\n]*"\n\s+exit 1/)
 })

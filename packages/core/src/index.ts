@@ -379,8 +379,19 @@ export type {
 } from './judge.js'
 export { replayRun } from './replay.js'
 export type { ReplayDifference, ReplayReport, StoredVerdict } from './replay.js'
-export { codeSpan, renderComment, renderCheckRun, type BlockedConclusion, type CheckRunOptions } from './evidence.js'
+export {
+  CHECK_RUN_SUMMARY_LIMIT,
+  codeSpan,
+  renderComment,
+  renderCheckRun,
+  renderCriterionTable,
+  renderReport,
+  type BlockedConclusion,
+  type CheckRunOptions,
+  type ReportOptions,
+} from './evidence.js'
 export type { CheckRunPayload, EvidenceLinks, EvidencePoster } from './evidence.js'
+export { renderPlanSummary, renderRunSummary } from './job-summary.js'
 export { classifyPipelineFailure, renderPipelineFailureCheckRun, renderPipelineFailureComment } from './pipeline-failure.js'
 export type { PipelineFailure, PipelineFailureReport, PipelineJob, PipelineStep } from './pipeline-failure.js'
 export {

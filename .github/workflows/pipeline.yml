@@ -593,13 +593,19 @@ jobs:
           # report closed by a one-line fix) has nothing to check, the same
           # neutral outcome as closing no issue at all. One that states them in
           # a form qare cannot read stops the job (#456), with why in the
-          # summary and as an annotation, not only in the log.
-          if ! qare issue-criteria --out criteria.json "${issues[@]}" 2> issue-criteria.err | tee -a "$GITHUB_STEP_SUMMARY"; then
+          # summary and as an annotation, not only in the log. What it prints
+          # names the file it wrote by its full runner path, so the log keeps
+          # that and the summary says it in words below (#472).
+          if ! qare issue-criteria --out criteria.json "${issues[@]}" > issue-criteria.out 2> issue-criteria.err; then
+            cat issue-criteria.out
             cat issue-criteria.err >> "$GITHUB_STEP_SUMMARY"
             echo "::error::$(head -c 2000 issue-criteria.err | tr '\n' ' ')"
             exit 1
           fi
+          cat issue-criteria.out
           if [ ! -f criteria.json ]; then
+            # Why there is nothing to check, in the command's words.
+            cat issue-criteria.out >> "$GITHUB_STEP_SUMMARY"
             echo "criteria=none" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -669,11 +675,28 @@ jobs:
           sed -E '/^\+.*(secret[[:space:]]*:|value[[:space:]]*:)/ s/.*/+ [redacted]/' change-planner.diff > change-planner.scrubbed
           mv change-planner.scrubbed change-planner.diff
           echo "criteria=present" >> "$GITHUB_OUTPUT"
+          # Where the criteria came from and what the planner reads, in words
+          # (#472): the issues by number, and no runner path or byte count.
+          refs=()
+          while read -r number; do refs+=("#$number"); done < linked.txt
+          if [ "${#refs[@]}" -eq 1 ]; then
+            from="issue ${refs[0]}, which this pull request closes"
+          else
+            last="${refs[${#refs[@]}-1]}"
+            rest="$(printf '%s, ' "${refs[@]:0:${#refs[@]}-1}")"
+            from="issues ${rest%, } and $last, which this pull request closes"
+          fi
+          count="$(jq 'length' criteria.json)"
+          touched="$(grep -c . diff-paths.txt || true)"
+          left="$(grep -c . excluded-paths.txt || true)"
           {
-            echo "criteria read from: $(tr '\n' ' ' < linked.txt)"
-            echo "diff bytes: $(wc -c < change.diff)"
-            echo "planner diff bytes: $(wc -c < change-planner.diff)"
-            echo "paths left out of the planner diff: $(grep -c . excluded-paths.txt || true)"
+            echo "$count acceptance criteria read from $from."
+            echo ""
+            if [ "$left" -eq 0 ]; then
+              echo "The change touches $touched files, and the planner reads all of them."
+            else
+              echo "The change touches $touched files. The planner's copy of the diff leaves out $left of them (lockfiles, generated files and the paths the workflow names); execute and judge read the whole diff, and the pull request comment lists what was left out."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
       # The profile the planner reads (#431). The plan job holds the model key
       # and checks out the base, so it reads the base's profile. The pull
@@ -1181,10 +1204,37 @@ jobs:
           if [ "$(jq -r '.exploreSkipped // false' plan.json 2>/dev/null || true)" = "true" ]; then
             echo "exploration did not run: the profile asks to explore, but the base revision has no profile, so nothing was explored; it starts with the first pull request after the profile lands on the base" >> "$GITHUB_STEP_SUMMARY"
           fi
-          # Where planning time went (#418): each batch's criteria, how long
-          # its turns took and how many model turns they were, and the
-          # slowest. Batches planned at once overlap, so the times add up
-          # to more than the step took.
+      # The plan in words on the run page (#472): each criterion, the kind of
+      # check planned for it or why it is unplannable, and where planning
+      # time went (#418). A step of its own, so it holds no model key, and
+      # the image's qare renders it with no network. An image from before
+      # job-summary would print its usage instead, so it is asked first, and
+      # the older time table stands in. It describes the plan and never
+      # changes how the job ends.
+      - name: Write the plan to the job summary
+        if: always()
+        shell: bash
+        env:
+          IMAGE_REF: ${{ steps.image.outputs.digest }}
+        run: |
+          set -uo pipefail
+          [ -f plan.json ] || exit 0
+          # The same flow action kinds the plan step handed the planner, so
+          # the plan loads as it was written.
+          kinds=$(grep '^+.*FLOW_ACTION_KINDS' change.diff 2>/dev/null | grep -oE "'[A-Za-z][A-Za-z0-9]{0,30}'" | tr -d "'" | sort -u | head -12 | paste -sd, - || true)
+          flow_actions=()
+          if [ -n "$kinds" ]; then
+            flow_actions=(--flow-actions "$kinds")
+          fi
+          if docker run --rm --network none --entrypoint grep "$IMAGE_REF" -q -F job-summary /opt/qare/lib/packages/cli/dist/index.js 2>/dev/null; then
+            if docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp --network none \
+                -v "$PWD:$PWD" -w "$PWD" "$IMAGE_REF" qare job-summary plan --plan plan.json "${flow_actions[@]}" > plan-summary.md 2> plan-summary.err; then
+              { echo ""; cat plan-summary.md; } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "::warning::the plan summary could not be written: $(head -c 500 plan-summary.err | tr '\n' ' ')"
+          fi
+          # An older image: batches named by criterion id, as before.
           if jq -e '(.timing // []) | length > 0' plan.json > /dev/null 2>&1; then
             {
               echo ""
@@ -1194,6 +1244,7 @@ jobs:
               jq -r '.timing | max_by(.durationMs) | "slowest: \(.criteria | join(", ")), \(.durationMs / 100 | round / 10) s over \(.turns) model turns"' plan.json
             } >> "$GITHUB_STEP_SUMMARY"
           fi
+          exit 0
       # The explored app goes with the job that booted it: the serve
       # container is stopped and the compose project the boot named is
       # reaped, whatever the plan did. A teardown that fails is said and
@@ -1712,8 +1763,7 @@ jobs:
               echo "exit 3 but no evidence/result.json: not a refusal qare recorded" >&2
               exit 1
             fi
-            reason="$(jq -r '[.criteria[] | select(.outcome == "unverified") | .reason][0] // empty' evidence/result.json 2>/dev/null || true)"
-            echo "qare refused this run: ${reason:-it recorded no reason}; judge will report it, and file stub issues when a stub is what is missing" >> "$GITHUB_STEP_SUMMARY"
+            # The report step below says why, per criterion (#472).
             exit 0
           fi
           # 2 is blocked: nothing was disproven, but something was left
@@ -1734,7 +1784,8 @@ jobs:
                 or startswith("the planned command cannot run")
                 or startswith("check could not start")] | all)
           ' evidence/result.json > /dev/null; then
-            echo "verdict blocked: every criterion left unverified is planner-unplannable, names a command that cannot run without a shell, or names a check that could not start; judge reports them, and nothing was disproven" >> "$GITHUB_STEP_SUMMARY"
+            # The report step below names each criterion and its reason
+            # (#472), never the rule that chose this exit.
             exit 0
           fi
           exit "$code"
@@ -1826,6 +1877,35 @@ jobs:
           name: execute-evidence
           path: evidence/
           if-no-files-found: ignore
+      # What the run found, on the run page (#472): the outcome counts and
+      # each criterion with its words and its reason, read from the redacted
+      # result after it was uploaded, so the table links the artifact. The
+      # image's qare renders it with no network; an image from before
+      # job-summary is asked first and the counts stand in. It describes the
+      # run and never changes how the job ends.
+      - name: Write the run's report to the job summary
+        if: always() && steps.redact.outcome == 'success'
+        shell: bash
+        env:
+          IMAGE_REF: ${{ steps.image.outputs.digest }}
+          EVIDENCE_URL: ${{ steps.evidence.outputs.artifact-url }}
+        run: |
+          set -uo pipefail
+          if [ ! -f evidence/result.json ]; then
+            echo "the run recorded no result.json, so there is no report to show" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if docker run --rm --network none --entrypoint grep "$IMAGE_REF" -q -F job-summary /opt/qare/lib/packages/cli/dist/index.js 2>/dev/null; then
+            if docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp --network none \
+                -v "$PWD:$PWD" -w "$PWD" "$IMAGE_REF" qare job-summary run --result evidence/result.json --artifact-url "${EVIDENCE_URL:-}" > run-summary.md 2> run-summary.err; then
+              cat run-summary.md >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "::warning::the run's report could not be written: $(head -c 500 run-summary.err | tr '\n' ' ')"
+          fi
+          jq -r '"Run, before the judge reviews it: verdict \(.verdict), \([.criteria[] | select(.outcome == "proven")] | length) proven, \([.criteria[] | select(.outcome == "failed")] | length) failed, \([.criteria[] | select(.outcome == "unverified")] | length) unverified. Each criterion and its reason are in the publish job summary and the pull request comment."' evidence/result.json >> "$GITHUB_STEP_SUMMARY" 2>/dev/null \
+            || echo "the run's result.json could not be read, so there is no report to show" >> "$GITHUB_STEP_SUMMARY"
+          exit 0
       # The profile is pull-request data (rule 7): execute reads it as YAML,
       # and judge reads it from this artifact rather than from a checkout of
       # the pull request's tree. A run refused for want of a profile has none
@@ -2330,6 +2410,14 @@ jobs:
               ;;
             *) echo "::error::blocked-check is neutral or failure, not '$BLOCKED_CHECK'"; exit 1 ;;
           esac
+          # The report for this job's summary (#472), written by the image's
+          # qare beside the comment it posts. An image from before the flag
+          # would refuse it, so it is asked first.
+          summary=()
+          if docker run --rm --network none --entrypoint grep "$IMAGE_REF" \
+              -q report-summary /opt/qare/lib/packages/action/dist/index.js 2>/dev/null; then
+            summary=(--report-summary report-summary.md)
+          fi
           docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
             -e GITHUB_TOKEN \
             -e QARE_APP_TOKEN \
@@ -2342,10 +2430,29 @@ jobs:
             "$IMAGE_REF" /opt/qare/lib/packages/action/dist/index.js post-evidence \
             --result judged/judged-result.json \
             --pr "$PR_NUMBER" --sha "$HEAD_SHA" --artifact-url "$EVIDENCE_URL" \
-            --evidence evidence --metrics judged/metrics.json "${dismissed[@]}" "${excluded[@]}" "${blocked[@]}"
+            --evidence evidence --metrics judged/metrics.json "${dismissed[@]}" "${excluded[@]}" "${blocked[@]}" "${summary[@]}"
           # The verdict is on the pull request: the report job must not
           # replace it, whatever fails after this (#203).
           echo "posted=true" >> "$GITHUB_OUTPUT"
+      # The verdict on the run page (#472): the report post-evidence wrote,
+      # headed by the verdict, with one row per criterion and a link to the
+      # comment. post-evidence writes it even when the comment fails to post.
+      # An image from before it leaves the verdict line and where to look.
+      # It describes the run and never changes how the job ends.
+      - name: Write the verdict to the job summary
+        if: always() && github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          set -uo pipefail
+          if [ -s report-summary.md ]; then
+            cat report-summary.md >> "$GITHUB_STEP_SUMMARY"
+          elif [ -f judged/judged-result.json ]; then
+            jq -r '"## QARE verdict: \(.verdict)\n\nCriteria: \([.criteria[] | select(.outcome == "proven")] | length) proven, \([.criteria[] | select(.outcome == "failed")] | length) failed, \([.criteria[] | select(.outcome == "unverified")] | length) unverified. Each criterion is in the pull request comment and the \"QARE verdict\" check run."' judged/judged-result.json >> "$GITHUB_STEP_SUMMARY" 2>/dev/null \
+              || echo "judged-result.json could not be read, so there is no verdict to show" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "judge recorded no judged-result.json, so there is no verdict to show" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit 0
       - name: Revoke the App token this job minted
         if: always() && steps.app.outputs.token != ''
         shell: bash
