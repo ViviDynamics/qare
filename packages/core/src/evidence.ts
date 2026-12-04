@@ -187,7 +187,7 @@ function provisioningStopped(result: RunResult): boolean {
 }
 
 // In a table a pipe ends the cell even inside a code span unless escaped.
-function cellSpan(text: string): string {
+export function cellSpan(text: string): string {
   return text === '' ? '' : codeSpan(text).replaceAll('|', '\\|')
 }
 
@@ -255,7 +255,7 @@ function criterionCell(criterion: CriterionResult, cell: (text: string) => strin
 }
 
 /** The criterion cell where the report is published (#472): its words first, its id beside them. */
-function postedCriterionCell(criterion: CriterionResult): string {
+export function postedCriterionCell(criterion: { id: string; text?: string | undefined }): string {
   const text = criterion.text === undefined ? '' : oneLine(criterion.text)
   return text === '' ? cellSpan(criterion.id) : `${cellSpan(text)} (${cellSpan(criterion.id)})`
 }

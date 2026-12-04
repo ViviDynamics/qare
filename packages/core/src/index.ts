@@ -391,6 +391,7 @@ export {
   type ReportOptions,
 } from './evidence.js'
 export type { CheckRunPayload, EvidenceLinks, EvidencePoster } from './evidence.js'
+export { renderPlanSummary, renderRunSummary } from './job-summary.js'
 export { classifyPipelineFailure, renderPipelineFailureCheckRun, renderPipelineFailureComment } from './pipeline-failure.js'
 export type { PipelineFailure, PipelineFailureReport, PipelineJob, PipelineStep } from './pipeline-failure.js'
 export {
