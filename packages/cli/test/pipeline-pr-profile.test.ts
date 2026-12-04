@@ -211,14 +211,41 @@ test('the plan step summary says when exploration did not run because the base h
 })
 
 // #418: the plan job took 12 to 25 minutes for four criteria, and nothing said where.
+// #472: the summary moved to a step of its own, which holds no model key. An
+// image from before `qare job-summary` keeps the time table by criterion id.
+function planSummaryStep(plan: unknown, knowsJobSummary: boolean): { summary: string; calls: string[]; status: number | null; stderr: string } {
+  const dir = temporary()
+  const bin = join(dir, 'bin')
+  mkdirSync(bin)
+  writeFileSync(join(bin, 'docker'), [
+    '#!/bin/bash',
+    'case " $* " in',
+    `  *" --entrypoint grep "*) exit ${knowsJobSummary ? 0 : 1} ;;`,
+    '  *" job-summary plan "*) printf \'%s\\n\' "$@" >> "$CALLS"; echo "## QARE plan: from job-summary"; exit 0 ;;',
+    'esac',
+    'exit 9',
+    '',
+  ].join('\n'), { mode: 0o755 })
+  writeFileSync(join(dir, 'plan.json'), JSON.stringify(plan))
+  writeFileSync(join(dir, 'change.diff'), '')
+  const step = stepOf('plan', 'Write the plan to the job summary')
+  expect(step.if).toBe('always()')
+  expect(JSON.stringify(step)).not.toMatch(/secrets\.|MODEL_KEY/)
+  const result = run(dir, step.run!, { PATH: `${bin}:${process.env.PATH ?? ''}`, CALLS: join(dir, 'calls'), IMAGE_REF: 'qare-core' })
+  return { summary: result.summary, calls: existsSync(join(dir, 'calls')) ? readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n') : [], status: result.status, stderr: result.stderr }
+}
+
 test('the plan step summary records each batch\'s time and model turns, and names the slowest (#418)', () => {
-  const timed = planStep('base', 'checkout', {
+  const plan = {
+    schemaVersion: '1',
+    criteria: [],
     timing: [
       { criteria: ['c-1'], outcome: 'planned', durationMs: 42_300, turns: 3 },
       { criteria: ['c-2'], outcome: 'planned', durationMs: 611_850, turns: 9 },
       { criteria: ['c-3'], outcome: 'failed', durationMs: 5_000, turns: 1 },
     ],
-  })
+  }
+  const timed = planSummaryStep(plan, false)
   expect(timed.status, timed.stderr).toBe(0)
   expect(timed.summary).toContain('| criteria | outcome | seconds | model turns |')
   expect(timed.summary).toContain('| c-1 | planned | 42.3 | 3 |')
@@ -226,5 +253,25 @@ test('the plan step summary records each batch\'s time and model turns, and name
   expect(timed.summary).toContain('| c-3 | failed | 5 | 1 |')
   expect(timed.summary).toContain('slowest: c-2, 611.9 s over 9 model turns')
   // A plan from an older qare records no timing, and the summary says nothing of it.
-  expect(planStep('base', 'checkout').summary).not.toContain('model turns')
+  expect(planSummaryStep({ schemaVersion: '1', criteria: [] }, false).summary).not.toContain('model turns')
+})
+
+test('an image that knows job-summary writes the plan in words, with no key and no network (#472)', () => {
+  const plan = { schemaVersion: '1', criteria: [], timing: [{ criteria: ['c-1'], outcome: 'planned', durationMs: 1000, turns: 1 }] }
+  const result = planSummaryStep(plan, true)
+  expect(result.status, result.stderr).toBe(0)
+  expect(result.summary).toContain('## QARE plan: from job-summary')
+  // The words replace the older table, never sit beside it.
+  expect(result.summary).not.toContain('| criteria | outcome | seconds | model turns |')
+  expect(result.calls).toContain('--network')
+  expect(result.calls[result.calls.indexOf('--network') + 1]).toBe('none')
+  expect(result.calls).not.toContain('--env-file')
+  expect(result.calls.slice(result.calls.indexOf('job-summary'))).toEqual(['job-summary', 'plan', '--plan', 'plan.json'])
+})
+
+test('no plan, no plan summary, and the step never fails the job (#472)', () => {
+  const dir = temporary()
+  const result = run(dir, stepOf('plan', 'Write the plan to the job summary').run!, { PATH: process.env.PATH ?? '', IMAGE_REF: 'qare-core' })
+  expect(result.status).toBe(0)
+  expect(result.summary).toBe('')
 })
