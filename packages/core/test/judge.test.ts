@@ -378,7 +378,7 @@ describe('runVerifier', () => {
     expect(verdicts[0]?.reason).toContain('verifier did not answer')
   })
 
-  test('a run that did not complete leaves the proven criterion unverified, carrying the runner error', async () => {
+  test('a run that did not complete leaves the proven criterion unverified, naming the class, and logs the runner error (#469)', async () => {
     const runner = new FakeAgentRunner([
       {
         status: 'failed',
@@ -389,21 +389,25 @@ describe('runVerifier', () => {
       },
     ])
 
-    const { verdicts, usage } = await runVerifier(runner, verifierInputs())
+    const logged: string[] = []
+    const { verdicts, usage } = await runVerifier(runner, verifierInputs(), {}, (line) => logged.push(line))
 
     expect(verdicts[0]?.outcome).toBe('unverified')
-    expect(verdicts[0]?.reason).toBe('verifier did not answer: the run stopped (error): HTTP 524')
+    expect(verdicts[0]?.reason).toBe('verifier did not answer: the run stopped (error): the model call failed')
+    expect(logged).toEqual(['verifier: c1 did not answer (the run stopped (error): the model call failed): HTTP 524'])
     // An inconclusive verifier still cost what it spent (#51).
     expect(usage).toEqual({ inputTokens: 1, outputTokens: 0 })
   })
 
-  test('a runner that throws leaves the proven criterion unverified, carrying the message', async () => {
+  test('a runner that throws leaves the proven criterion unverified, naming the class, and logs the message (#469)', async () => {
     const runner = new FakeAgentRunner([])
 
-    const { verdicts, usage } = await runVerifier(runner, verifierInputs())
+    const logged: string[] = []
+    const { verdicts, usage } = await runVerifier(runner, verifierInputs(), {}, (line) => logged.push(line))
 
     expect(verdicts[0]?.outcome).toBe('unverified')
-    expect(verdicts[0]?.reason).toContain('fake runner script is exhausted')
+    expect(verdicts[0]?.reason).toBe('verifier did not answer: the model call failed (FakeAgentRunnerError)')
+    expect(logged.join('\n')).toContain('fake runner script is exhausted')
     expect(usage).toBeUndefined()
   })
 

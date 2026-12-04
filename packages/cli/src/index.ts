@@ -897,6 +897,9 @@ async function planCommand(argv: string[], out: Writer, err: Writer): Promise<nu
               ? `planned ${batch}${cost}\n`
               : `${batch} could not be planned, so its criteria are marked unplannable: ${report.reason ?? 'no reason recorded'}${cost}\n`,
           )
+          // What the harness said (#469) is for this log only: the plan and
+          // the reasons it carries are published.
+          if (report.detail !== undefined) out.write(`${batch}: ${redactText(report.detail, redactionRules(profile?.redact))}\n`)
         },
         ...(flowActions.length === 0 ? {} : { flowActions }),
         // How the app is addressed (#267): a running target's URL, a client
@@ -939,6 +942,8 @@ async function planCommand(argv: string[], out: Writer, err: Writer): Promise<nu
           ? `the planner could not produce a usable plan, so every criterion is marked unplannable: ${named}\n`
           : `none of the ${batchCount} batches could be planned, so every criterion is marked unplannable with its own batch's reason\n`,
       )
+      // Each lost batch already logged its own words; one reason for all logs its words here.
+      if (unplanned === undefined && error.detail !== undefined) out.write(`the planner's model call said: ${redactText(error.detail, redactionRules(profile?.redact))}\n`)
       // The turns that failed were still paid for (#259), and the plan says so.
       plan = { ...(unplanned ?? unplannedPlan(criteria, `planning failed (${named})`)), ...(error.usage === undefined ? {} : { usage: error.usage }) }
     } finally {
@@ -1198,6 +1203,9 @@ async function judgeCommand(argv: string[], out: Writer, err: Writer): Promise<n
       ...(plan?.profileSource === undefined ? {} : { planProfile: plan.profileSource }),
       ...(plan?.exploreSkipped === true ? { planExploreSkipped: true as const } : {}),
       ...(verify ? { verifier: nareRunners(binary).verifier(evidenceDir) } : {}),
+      // What a failed verifier call said (#469) goes to the job log beside
+      // the verifier's findings, and never into the judged result.
+      log: (line) => err.write(`${redactText(line, rules)}\n`),
     })
     for (const criterion of changed)
       err.write(`verifier: ${criterion.criterionId} ${criterion.outcome}: ${redactText(criterion.reason, rules)}\n`)
@@ -1251,6 +1259,7 @@ async function reviewAdvisory(
       texts: opts.texts,
       rules: opts.rules,
       dismissed,
+      log: (line) => opts.err.write(`${line}\n`),
       ...context,
     })
     const advisory = reviewed.advisory

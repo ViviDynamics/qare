@@ -1102,3 +1102,40 @@ test('qare plan hands the planner no part of a target URL but its origin (#267)'
   expect(prompt).toContain(`The app is already running at ${origin}.`)
   for (const secret of secrets) expect(prompt.toLowerCase(), secret).not.toContain(secret.toLowerCase())
 })
+
+// A model proxy's error names the model and the proxy (#469). Invented
+// placeholders; the URL is joined so the offline scanner does not read it as
+// a network call.
+const FAILING_MODEL = 'example-model-7b'
+const FAILING_PROXY = ['https:', '//proxy.example.test/v1/chat/completions'].join('')
+
+/** A stand-in nare whose every run ends on the provider's error. */
+async function failingNare(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'qare-plan-failing-'))
+  const binary = join(dir, 'nare')
+  const error = `HTTP 502 from ${FAILING_PROXY}: model ${FAILING_MODEL} is overloaded`
+  const result = { type: 'result', status: 'error', stop_reason: 'error', usage: { input: 3, output: 0 }, turns: 1, contract: 4, output: null, error, questions: [] }
+  await writeFile(`${binary}.mjs`, `console.log(${JSON.stringify(JSON.stringify(result))})\n`, 'utf8')
+  await writeFile(binary, `#!/bin/sh\nexec node ${binary}.mjs "$@"\n`, 'utf8')
+  const { chmod } = await import('node:fs/promises')
+  await chmod(binary, 0o755)
+  return binary
+}
+
+for (const batchSize of ['50', '1'])
+  test(`a provider error naming the model and the proxy reaches the plan job's log and never plan.json, in batches of ${batchSize} (#469)`, async () => {
+    process.env.QARE_PLAN_BATCH_SIZE = batchSize
+    const { criteriaPath, diffPath, outPath } = await inputs()
+    const out = capture()
+
+    const code = await main(['plan', '--criteria', criteriaPath, '--diff', diffPath, '--out', outPath, '--nare', await failingNare()], out.writer, capture().writer)
+
+    expect(code).toBe(0)
+    const written = await readFile(outPath, 'utf8')
+    const plan = JSON.parse(written) as { criteria: { unplannable?: string }[] }
+    for (const criterion of plan.criteria) expect(criterion.unplannable).toContain('the model call failed')
+    expect(written).not.toContain(FAILING_MODEL)
+    expect(written).not.toContain('proxy.example.test')
+    expect(out.lines.join('')).toContain(FAILING_MODEL)
+    expect(out.lines.join('')).toContain(FAILING_PROXY)
+  })

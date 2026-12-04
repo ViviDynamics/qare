@@ -79,13 +79,16 @@ test('other stop reasons are left as they were', () => {
 
 test('a verifier stopped at the context window leaves the criterion unverified, naming the window and the input', async () => {
   process.env[CONTEXT_WINDOW_ENV] = '64000'
-  const { verdicts } = await runVerifier(new FakeAgentRunner([CONTEXT_STOP]), VERIFIER_INPUTS)
+  const logged: string[] = []
+  const { verdicts } = await runVerifier(new FakeAgentRunner([CONTEXT_STOP]), VERIFIER_INPUTS, {}, (line) => logged.push(line))
   expect(verdicts[0].outcome).toBe('unverified')
   expect(verdicts[0].reason).toContain('the run stopped (context, ')
   expect(verdicts[0].reason).toContain('the window of 64000 tokens that NARE_CONTEXT_WINDOW set')
   expect(verdicts[0].reason).toContain('nare-context-window in the pipeline')
-  // nare's own words still follow, so the estimate it measured is kept.
-  expect(verdicts[0].reason).toContain('context estimate 34000 reaches window 32000')
+  // nare's own words are the log's, so the estimate it measured is kept
+  // there, and the published reason holds qare's words alone (#469).
+  expect(verdicts[0].reason).not.toContain('context estimate 34000')
+  expect(logged.join('\n')).toContain('context estimate 34000 reaches window 32000')
 })
 
 test('a planner stopped at the context window fails by name, naming the window and the input', async () => {

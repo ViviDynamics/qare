@@ -103,14 +103,19 @@ export {
   FakeAgentRunner,
   FakeAgentRunnerError,
   MAX_OUTPUT_TOKENS_ENV,
+  MODEL_FAILURES,
+  modelCallFailure,
   NARE_CONTRACT,
   NareAgentRunner,
   NareRunnerError,
   NotImplemented,
   outputBudget,
   stopDetail,
+  stoppedRunFailure,
 } from './runner.js'
 export type {
+  ModelFailure,
+  ModelFailureClass,
   AgentBudget,
   AgentRunRequest,
   AgentRunner,
@@ -182,6 +187,8 @@ export {
   PlanStepError,
   planBatchSize,
   planConcurrency,
+  planFailureDetail,
+  planFailureReason,
   planOutputSchema,
   planRun,
 } from './plan-step.js'

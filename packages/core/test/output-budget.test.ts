@@ -4,6 +4,7 @@ import {
   DEFAULT_MAX_OUTPUT_TOKENS,
   FakeAgentRunner,
   MAX_OUTPUT_TOKENS_ENV,
+  PlanStepError,
   outputBudget,
   planRun,
   redactText,
@@ -89,7 +90,11 @@ test('a plan cut off at the budget says what the budget was and what raises it',
 test('a planning run that failed for another reason does not blame the budget', async () => {
   const failed: AgentRunResult = { ...CUT_OFF, stopReason: 'error', error: 'HTTP 500' }
   const error = await planRun(new FakeAgentRunner([failed]), INPUTS).catch((caught: unknown) => caught)
-  expect(String(error)).toContain('HTTP 500')
+  // The class is named and the harness's words are the log's (#469).
+  expect(String(error)).toContain('stop reason error')
+  expect(String(error)).toContain('the model call failed')
+  expect(String(error)).not.toContain('HTTP 500')
+  expect((error as PlanStepError).detail).toBe('HTTP 500')
   expect(String(error)).not.toContain('QARE_MAX_OUTPUT_TOKENS')
 })
 
@@ -112,7 +117,7 @@ test('a budget the verifier cannot read leaves the criterion unverified, by name
   const { verdicts } = await runVerifier(runner, VERIFIER_INPUTS)
   expect(runner.requests).toHaveLength(0)
   expect(verdicts[0].outcome).toBe('unverified')
-  expect(verdicts[0].reason).toContain('QARE_MAX_OUTPUT_TOKENS is "lots"')
+  expect(verdicts[0].reason).toBe('verifier did not answer: QARE_MAX_OUTPUT_TOKENS could not be read')
 })
 
 test('the UX review asks with the same budget', async () => {

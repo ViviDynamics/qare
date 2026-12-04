@@ -145,7 +145,7 @@ test('a batch whose run errors, and one whose runner cannot read nare, each cost
   const errored: AgentRunResult = { status: 'failed', stopReason: 'error', usage: { inputTokens: 5, outputTokens: 0 }, output: undefined, error: 'HTTP 502' }
   const runner = new AnsweringRunner((ids) => {
     if (ids[0] === 'c2') return errored
-    if (ids[0] === 'c4') throw new NareRunnerError('nare exited 137 without a result line; its output cannot be read as an outcome')
+    if (ids[0] === 'c4') throw new NareRunnerError('nare exited 137 without a result line; its output cannot be read as an outcome', 'noAnswer')
     return completed(planFor(ids))
   })
 
@@ -153,10 +153,12 @@ test('a batch whose run errors, and one whose runner cannot read nare, each cost
 
   const reasons = Object.fromEntries(plan.criteria.map((criterion) => [criterion.id, 'unplannable' in criterion ? criterion.unplannable : undefined]))
   expect(reasons.c1).toBeUndefined()
-  expect(reasons.c2).toContain('HTTP 502')
+  // The class is named and the harness's words are never the reason (#469).
+  expect(reasons.c2).toContain('stop reason error), so there is no plan: the model call failed')
+  expect(reasons.c2).not.toContain('HTTP 502')
   expect(reasons.c2).not.toContain('QARE_PLAN_BATCH_SIZE')
   expect(reasons.c3).toBeUndefined()
-  expect(reasons.c4).toContain('planning failed (NareRunnerError: nare exited 137')
+  expect(reasons.c4).toBe('planning failed (the model call returned no answer)')
   expect(reasons.c5).toBeUndefined()
 })
 
@@ -256,7 +258,8 @@ test("when no batch can be planned the error carries each criterion with its own
     expect(reasons[id]).not.toContain('none of the')
   }
   for (const id of ['c3', 'c4']) {
-    expect(reasons[id]).toMatch(/^planning failed \(PlanStepError: the planning run did not complete .*HTTP 502/)
+    expect(reasons[id]).toMatch(/^planning failed \(PlanStepError: the planning run did not complete .*the model call failed/)
+    expect(reasons[id]).not.toContain('HTTP 502')
     expect(reasons[id]).not.toContain('max_tokens')
   }
   expect(reasons.c5).toMatch(/^planning failed \(PlanStepError: the model could not produce a usable plan: criterion c5 command check "piped"/)

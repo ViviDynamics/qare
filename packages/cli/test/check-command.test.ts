@@ -154,11 +154,15 @@ test('criteria come from a file too, one per line, skipping blanks and comments'
 test('a planner that cannot run leaves every criterion unverified, naming why, rather than dropping it', async () => {
   const repo = await targetRepo()
   const out = capture()
+  const err = capture()
 
-  const code = await main(['check', 'the home page loads', ...args(repo, '--nare', join(repo, 'no-such-nare'))], out.writer, capture().writer, UP)
+  const code = await main(['check', 'the home page loads', ...args(repo, '--nare', join(repo, 'no-such-nare'))], out.writer, err.writer, UP)
 
   expect(code).toBe(2)
-  expect(out.text()).toMatch(/check-1 unverified: the home page loads \(the planner could not plan it: planning failed \(NareRunnerError: .*no-such-nare/)
+  // The class is named in the result; nare's own words are the notes' (#469).
+  expect(out.text()).toMatch(/check-1 unverified: the home page loads \(the planner could not plan it: planning failed \(the model harness could not be started\)/)
+  expect(out.text()).not.toContain('no-such-nare')
+  expect(err.text()).toMatch(/planning failed: NareRunnerError: .*no-such-nare/)
 })
 
 test('a repository with no profile is refused, and nothing is planned for it', async () => {

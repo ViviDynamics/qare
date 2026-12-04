@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { ModelUsage } from './metrics.js'
 import { BUILTIN_REDACTION_RULES, redactAdvisory, redactText, type RedactionRule } from './redact.js'
 import type { RunResult } from './result.js'
-import { outputBudget, type AgentRunRequest, type AgentRunner } from './runner.js'
+import { modelCallFailure, outputBudget, stoppedRunFailure, type AgentRunRequest, type AgentRunner } from './runner.js'
 
 /**
  * The advisory UX review (#150). Some problems a change introduces are
@@ -301,7 +301,11 @@ function unavailable(screens: readonly AdvisoryScreen[], reason: string, usage?:
 export async function runUxReview(
   runner: AgentRunner,
   inputs: UxReviewInputs,
-  request: Partial<Omit<AgentRunRequest, 'prompt' | 'signal'>> & { timeoutMs?: number } = {},
+  request: Partial<Omit<AgentRunRequest, 'prompt' | 'signal'>> & {
+    timeoutMs?: number
+    /** The run's log (#469): where a failed call's own words go, never the advisory's reason. */
+    log?: (line: string) => void
+  } = {},
 ): Promise<RunAdvisory | undefined> {
   const screens = inputs.screens
   if (screens.length === 0) return undefined
@@ -361,13 +365,21 @@ export async function runUxReview(
       }),
     ])
   } catch (error) {
-    return unavailable(screens, error instanceof Error ? error.message : String(error))
+    // The reason is published; the call's own words can name the model and
+    // the proxy (#469), so they go to the log and the reason names the class.
+    const failure = modelCallFailure(error)
+    if (failure.detail !== undefined) request.log?.(`advisory: the UX review did not answer (${failure.reason}): ${failure.detail}`)
+    return unavailable(screens, failure.reason)
   } finally {
     if (timer !== undefined) clearTimeout(timer)
   }
   if (result === gaveUp) return unavailable(screens, `no answer within ${timeoutMs} ms`)
-  if (result.status !== 'completed')
-    return unavailable(screens, `the run stopped (${result.stopReason})${result.error === undefined ? '' : `: ${result.error}`}`, result.usage)
+  if (result.status !== 'completed') {
+    const stopped = stoppedRunFailure(result)
+    const reason = `the run stopped (${result.stopReason})${stopped.suffix}`
+    if (stopped.detail !== undefined) request.log?.(`advisory: the UX review did not answer (${reason}): ${stopped.detail}`)
+    return unavailable(screens, reason, result.usage)
+  }
   const consumed = consumeUxFindings(result.output, screens, dismissed)
   if (consumed === undefined) return unavailable(screens, 'its answer was not a findings list', result.usage)
   return {
@@ -389,6 +401,8 @@ export interface ReviewJudgedOptions extends Omit<UxReviewInputs, 'screens'> {
   rules?: readonly RedactionRule[]
   /** How long the reviewer is waited for; `UX_REVIEW_TIMEOUT_MS` when absent. */
   timeoutMs?: number
+  /** The run's log (#469): where a failed call's own words go, never the published advisory. */
+  log?: (line: string) => void
 }
 
 /**
@@ -434,7 +448,10 @@ export async function reviewJudged(result: RunResult, opts: ReviewJudgedOptions)
             })),
           }),
     },
-    opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs },
+    {
+      ...(opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
+      ...(opts.log === undefined ? {} : { log: (line: string) => opts.log?.(sweep(line)) }),
+    },
   )
   if (advisory === undefined) return unreviewed()
   return { ...result, advisory: redactAdvisory(advisory, rules) }

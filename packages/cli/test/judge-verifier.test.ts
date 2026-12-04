@@ -188,10 +188,51 @@ test('a verifier that cannot run blocks the run rather than letting the pass sta
   expect(run.out).toContain('verdict blocked')
   const judged = JSON.parse(await readFile(join(dir, 'judged-result.json'), 'utf8'))
   expect(judged.criteria[0].outcome).toBe('unverified')
-  expect(judged.criteria[0].reason).toMatch(/^verifier did not answer: could not run nare/)
+  expect(judged.criteria[0].reason).toBe('verifier did not answer: the model harness could not be started')
   expect(run.err).toContain('verifier did not answer')
+  // nare's own words are the job log's, never the result's (#469).
+  expect(run.err).toContain('could not run nare')
   for (const name of ['judged-result.json', 'comment.md', 'checkrun.json'])
     expect(existsSync(join(dir, name))).toBe(true)
+})
+
+// A model proxy's error names the model and the proxy (#469). Invented
+// placeholders; the URL is joined so the offline scanner does not read it
+// as a network call.
+const MODEL = 'example-model-7b'
+const PROXY = ['https:', '//proxy.example.test/v1/chat/completions'].join('')
+
+/** A stand-in nare whose run ends on the provider's error. */
+async function failingNare(error: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'qare-nare-failing-'))
+  const binary = join(dir, 'nare')
+  const result = { type: 'result', status: 'error', stop_reason: 'error', usage: { input: 3, output: 0 }, contract: 4, output: null, error, questions: [] }
+  await writeFile(`${binary}.mjs`, `console.log(${JSON.stringify(JSON.stringify(result))})\n`, 'utf8')
+  await writeFile(binary, `#!/bin/sh\nexec node ${binary}.mjs "$@"\n`, 'utf8')
+  await chmod(binary, 0o755)
+  return binary
+}
+
+test('a provider error naming the model and the proxy reaches neither the judged result nor the comment, only the job log (#469)', async () => {
+  const { dir, resultPath, planPath, diffPath } = await provenRun()
+  const binary = await failingNare(`HTTP 502 from ${PROXY}: model ${MODEL} is overloaded`)
+
+  const run = await judge(['--result', resultPath, '--plan', planPath, '--diff', diffPath, '--nare', binary, '--outDir', dir, '--no-advisory'])
+
+  expect(run.code).toBe(0)
+  expect(run.out).toContain('verdict blocked')
+  const judged = await readFile(join(dir, 'judged-result.json'), 'utf8')
+  const comment = await readFile(join(dir, 'comment.md'), 'utf8')
+  const checkrun = await readFile(join(dir, 'checkrun.json'), 'utf8')
+  expect(JSON.parse(judged).criteria[0].reason).toBe('verifier did not answer: the run stopped (error): the model call failed')
+  for (const published of [judged, comment, checkrun]) {
+    expect(published).not.toContain(MODEL)
+    expect(published).not.toContain('proxy.example.test')
+  }
+  expect(comment).toContain('the model call failed')
+  // The job log keeps the provider's words, beside the verifier's findings.
+  expect(run.err).toContain(MODEL)
+  expect(run.err).toContain(PROXY)
 })
 
 test('judging with the verifier but without a plan or diff is a usage error that names the way out', async () => {

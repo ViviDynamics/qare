@@ -176,10 +176,69 @@ export const NARE_CONTRACT = 4
 /** Exit 2 from nare: the run never started, so there is no result line. */
 const NEVER_STARTED = 2
 
+/**
+ * What a published reason may say about a model call that failed (#469): a
+ * fixed class, and never the harness's or the provider's own words. A model
+ * proxy's error names the model and can name the proxy, and a reason is
+ * published in the pull request comment and the evidence, so on a public
+ * repository it would publish deployment details nobody chose to share. The
+ * full text is the caller's to keep where the run's log already keeps model
+ * output, and nowhere else.
+ */
+export const MODEL_FAILURES = {
+  failed: 'the model call failed',
+  stopped: 'the model call was stopped before it answered',
+  noAnswer: 'the model call returned no answer',
+  unreadable: "the model harness's output could not be read",
+  notStarted: 'the model harness could not be started',
+  contract: 'the model harness speaks a contract this runner does not read',
+  setup: 'the model call could not be set up',
+} as const
+
+export type ModelFailureClass = keyof typeof MODEL_FAILURES
+
+/** A failed model call: the fixed reason to publish, and the full text for the log. */
+export interface ModelFailure {
+  reason: string
+  detail?: string
+}
+
 export class NareRunnerError extends Error {
-  constructor(message: string) {
+  /** Which fixed class a published reason names this failure by (#469). */
+  readonly failure: ModelFailureClass
+
+  constructor(message: string, failure: ModelFailureClass = 'failed') {
     super(message)
     this.name = 'NareRunnerError'
+    this.failure = failure
+  }
+}
+
+/**
+ * The failure of a model call that threw (#469). A NareRunnerError names its
+ * own class; an abort is a call stopped before it answered; anything else is
+ * a failed call, with its error class named when that is a plain identifier
+ * other than Error, so a bug still shows as one. The message is the detail
+ * only, never the reason.
+ */
+export function modelCallFailure(error: unknown): ModelFailure {
+  if (!(error instanceof Error)) return { reason: MODEL_FAILURES.failed, detail: String(error) }
+  const detail = `${error.name}: ${error.message}`
+  if (error instanceof NareRunnerError) return { reason: MODEL_FAILURES[error.failure], detail }
+  if (error.name === 'AbortError') return { reason: MODEL_FAILURES.stopped, detail }
+  const named = error.name !== 'Error' && /^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(error.name)
+  return { reason: named ? `${MODEL_FAILURES.failed} (${error.name})` : MODEL_FAILURES.failed, detail }
+}
+
+/**
+ * What a published reason adds after how a run stopped (#469): a run that
+ * stopped on an error says the call failed, whatever the harness said about
+ * it. The harness's words are the detail, for the log only.
+ */
+export function stoppedRunFailure(result: Pick<AgentRunResult, 'stopReason' | 'error'>): { suffix: string; detail?: string } {
+  return {
+    suffix: result.stopReason === 'error' ? `: ${MODEL_FAILURES.failed}` : '',
+    ...(result.error === undefined || result.error === '' ? {} : { detail: result.error }),
   }
 }
 
@@ -263,16 +322,16 @@ function channelConfig(request: AgentRunRequest): { config: Record<string, { url
   const tools: string[] = []
   const add = (alias: string, url: string, names: readonly string[]): void => {
     if (Object.hasOwn(config, alias))
-      throw new NareRunnerError(`the run's channels name the MCP alias ${JSON.stringify(alias)} twice, so one of them would be unreachable`)
+      throw new NareRunnerError(`the run's channels name the MCP alias ${JSON.stringify(alias)} twice, so one of them would be unreachable`, 'setup')
     if (names.length === 0)
-      throw new NareRunnerError(`the MCP server ${JSON.stringify(alias)} carries no tools, so there would be nothing on it to call`)
+      throw new NareRunnerError(`the MCP server ${JSON.stringify(alias)} carries no tools, so there would be nothing on it to call`, 'setup')
     config[alias] = { url }
     for (const name of names) tools.push(`${alias}__${name}`)
   }
   if (request.tools !== undefined) add(EXPLORATION_BRIDGE_ALIAS, request.tools.endpoint, request.tools.allowlist)
   if (request.mcp !== undefined) {
     if (request.mcp.servers.length === 0)
-      throw new NareRunnerError('the host MCP channel names no servers, so there would be nothing on it to call')
+      throw new NareRunnerError('the host MCP channel names no servers, so there would be nothing on it to call', 'setup')
     for (const server of request.mcp.servers) add(server.alias, server.url, server.tools)
   }
   return { config, tools }
@@ -372,13 +431,14 @@ export class NareAgentRunner implements AgentRunner {
       child.stdout.on('data', (chunk) => (stdout += String(chunk)))
       child.stderr.on('data', (chunk) => (stderr += String(chunk)))
       child.on('error', (error) =>
-        reject(new NareRunnerError(`could not run nare (${binary}): ${error.message}`)),
+        reject(new NareRunnerError(`could not run nare (${binary}): ${error.message}`, error.name === 'AbortError' ? 'stopped' : 'notStarted')),
       )
       child.on('close', (code) => {
         if (code === NEVER_STARTED) {
           reject(
             new NareRunnerError(
               `nare exited 2: the run never started, so nothing was judged. ${stderr.trim() || 'no reason on stderr'}`,
+              'notStarted',
             ),
           )
           return
@@ -402,6 +462,7 @@ export class NareAgentRunner implements AgentRunner {
           // never called.
           throw new NareRunnerError(
             `nare wrote a line that is not JSON, so its output cannot be read as an outcome: ${line.slice(0, 120)}`,
+            'unreadable',
           )
         }
       })
@@ -409,11 +470,13 @@ export class NareAgentRunner implements AgentRunner {
     if (!last || last.type !== 'result') {
       throw new NareRunnerError(
         `nare exited ${code} without a result line; its output cannot be read as an outcome`,
+        'noAnswer',
       )
     }
     if (last.contract !== NARE_CONTRACT) {
       throw new NareRunnerError(
         `nare speaks contract ${last.contract} and this runner reads ${NARE_CONTRACT}; refusing to parse shapes it does not define`,
+        'contract',
       )
     }
     // The answer qare's parsers consume is a JSON STRING, so a schema-
@@ -441,6 +504,7 @@ export class NareAgentRunner implements AgentRunner {
       // would hand the caller a pass carrying nothing.
       throw new NareRunnerError(
         'nare reported a completed run carrying neither an output event nor a parsed object, so there is no answer to read',
+        'noAnswer',
       )
     }
     return {

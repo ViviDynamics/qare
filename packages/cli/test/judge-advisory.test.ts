@@ -327,8 +327,11 @@ test('a reviewer that does not answer leaves the verdict and the exit code alone
   expect(result.err).toContain('advisory: the UX review did not answer')
   const { judged, comment } = await artifacts(run.dir)
   expect(judged.verdict).toBe('passed')
-  expect(judged.advisory).toMatchObject({ status: 'unavailable', reason: 'the run stopped (error): HTTP 524 from the model service', findings: [] })
+  // The class is published; the service's own words are the job log's (#469).
+  expect(judged.advisory).toMatchObject({ status: 'unavailable', reason: 'the run stopped (error): the model call failed', findings: [] })
   expect(comment).toContain('The advisory UX review did not answer')
+  expect(comment).not.toContain('HTTP 524')
+  expect(result.err).toContain('HTTP 524 from the model service')
 })
 
 test('the profile turns the review off: the verifier still runs, the reviewer is never asked', async () => {
