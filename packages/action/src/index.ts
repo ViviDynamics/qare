@@ -210,8 +210,11 @@ async function postEvidenceCommand(argv: string[], out: Writer): Promise<number>
     }
     dismissed = data.dismissed as DismissedFinding[]
   }
+  // The report for the run page (#472), written where the workflow step reads it.
+  const summaryPath = flags.string('report-summary') || undefined
   await postEvidence(new GitHubEvidencePoster(client, pr, headSha, author), result, {
     artifactUrl,
+    ...(summaryPath === undefined ? {} : { writeSummary: (markdown: string) => writeFile(summaryPath, markdown, 'utf8') }),
     push,
     evidenceDir,
     questions: riding,

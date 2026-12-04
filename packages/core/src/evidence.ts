@@ -30,7 +30,8 @@ export type EvidenceLinks =
   | { kind: 'artifact'; url?: string | undefined; screenshots?: Record<string, string> | undefined }
 
 export interface EvidencePoster {
-  postComment(body: string): Promise<void>
+  /** Posts the comment, and gives back where it can be read when the poster knows. */
+  postComment(body: string): Promise<string | undefined | void>
   createCheckRun(payload: CheckRunPayload): Promise<void>
 }
 

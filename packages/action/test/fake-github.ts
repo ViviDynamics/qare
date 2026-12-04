@@ -170,6 +170,8 @@ export interface FakePull {
 
 const TOKEN = 'qa-test-token'
 const TOKEN_LOGIN = 'github-actions[bot]'
+/** Where GitHub shows a comment, as the API's html_url names it. */
+const GITHUB_WEB = ['https:', '//github.com'].join('')
 
 interface FakeCommit {
   tree: string
@@ -425,7 +427,7 @@ export function startFakeGithub(): Promise<FakeGithub> {
         const record = { id: nextCommentId, issue: issue.number, body: text, author: caller.login }
         nextCommentId += 1
         commentRecords.push(record)
-        respond(response, 201, { id: record.id, body: text })
+        respond(response, 201, { id: record.id, body: text, html_url: `${GITHUB_WEB}/${parts[1]}/${parts[2]}/pull/${issue.number}#issuecomment-${record.id}` })
         return
       }
       if (request.method === 'GET') {
@@ -461,7 +463,7 @@ export function startFakeGithub(): Promise<FakeGithub> {
         const mine = commentRecords.filter((candidate) => candidate.issue === record.issue)
         issue.comments = mine.map((candidate) => candidate.body)
       }
-      respond(response, 200, { id: record.id, body: record.body })
+      respond(response, 200, { id: record.id, body: record.body, html_url: `${GITHUB_WEB}/${parts[1]}/${parts[2]}/pull/${record.issue}#issuecomment-${record.id}` })
       return
     }
     if (parts[0] === 'repos' && parts[3] === 'check-runs' && parts.length === 4 && request.method === 'POST') {
