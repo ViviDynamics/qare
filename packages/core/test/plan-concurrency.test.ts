@@ -254,7 +254,7 @@ test('a runner that cannot read nare for one batch, and a correction round for a
   const shell = JSON.stringify({ schemaVersion: '1', criteria: [{ id: 'c2', text: 'criterion c2 holds', checks: [{ kind: 'command', name: 'piped', command: 'cat a | grep b' }] }] })
   let c2Turns = 0
   const runner = new GatedRunner((ids) => {
-    if (ids[0] === 'c1') throw new NareRunnerError('nare exited 137 without a result line; its output cannot be read as an outcome')
+    if (ids[0] === 'c1') throw new NareRunnerError('nare exited 137 without a result line; its output cannot be read as an outcome', 'noAnswer')
     if (ids[0] === 'c2') return completed((c2Turns += 1) === 1 ? shell : planFor(ids))
     return completed(planFor(ids))
   })
@@ -271,7 +271,7 @@ test('a runner that cannot read nare for one batch, and a correction round for a
 
   const plan = await planning
   expect(runner.requests.filter((request) => request.prompt.includes('Your previous answer was rejected')).map(asked)).toEqual([['c2']])
-  expect((plan.criteria[0] as { unplannable?: string }).unplannable).toContain('planning failed (NareRunnerError: nare exited 137')
+  expect((plan.criteria[0] as { unplannable?: string }).unplannable).toBe('planning failed (the model call returned no answer)')
   expect(plan.criteria[1]).toMatchObject({ id: 'c2', checks: [{ name: 'check c2' }] })
   expect(plan.criteria[2]).toMatchObject({ id: 'c3', checks: [{ name: 'check c3' }] })
 })
@@ -285,9 +285,11 @@ test('when every batch fails at once, the step raises as it does one at a time, 
     runner.release(id)
     await settle()
   }
-  const error = (await caught) as Error & { usage?: unknown }
+  const error = (await caught) as Error & { usage?: unknown; detail?: string }
   expect(error.name).toBe('PlanStepError')
-  expect(error.message).toMatch(/none of the 3 batches could be planned, the first because .*HTTP 502 for c1/)
+  expect(error.message).toMatch(/none of the 3 batches could be planned, the first because .*the model call failed/)
+  // The harness's words, the log's only (#469), are the first batch asked's.
+  expect(error.detail).toBe('HTTP 502 for c1')
   expect(error.usage).toEqual({ inputTokens: 3, outputTokens: 0 })
 })
 

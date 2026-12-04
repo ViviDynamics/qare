@@ -32,14 +32,16 @@ async function check(dir: string, planner: AgentRunner) {
 
 test('a planner that cannot run leaves the criterion unverified, naming the error and its kind', async () => {
   const dir = await repo()
-  const { judged } = await check(dir, throwing(new NareRunnerError('could not run nare (nare): ENOENT')))
-  expect(judged.criteria[0]).toMatchObject({ outcome: 'unverified', reason: expect.stringContaining('planning failed (NareRunnerError: could not run nare') })
+  // The class is named; nare's own words are the notes', the caller's log (#469).
+  const { judged, notes } = await check(dir, throwing(new NareRunnerError('could not run nare (nare): ENOENT', 'notStarted')))
+  expect(judged.criteria[0]).toMatchObject({ outcome: 'unverified', reason: expect.stringContaining('planning failed (the model harness could not be started)') })
+  expect(notes.join('\n')).toContain('NareRunnerError: could not run nare (nare): ENOENT')
 
   // Whatever the failure, the check still reports every criterion, and a bug
   // shows as one by name rather than aborting with no result at all.
   const bug = await check(dir, throwing(new TypeError('Cannot read properties of undefined')))
   expect(bug.judged.verdict).toBe('blocked')
-  expect(bug.judged.criteria[0]).toMatchObject({ outcome: 'unverified', reason: expect.stringContaining('TypeError: Cannot read') })
+  expect(bug.judged.criteria[0]).toMatchObject({ outcome: 'unverified', reason: expect.stringContaining('planning failed (the model call failed (TypeError))') })
 })
 
 test('each default evidence directory sits in a run directory of its own, so traces beside it never collide', () => {

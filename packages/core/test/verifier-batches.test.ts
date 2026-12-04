@@ -124,18 +124,24 @@ test('a batch that is cut off leaves only its own criteria unverified, with the 
 test('a batch whose run errors, one whose runner throws, and one whose answer is not a findings list each cost only their own criteria', async () => {
   const runner = new AnsweringRunner((ids) => {
     if (ids[0] === 'c1') return { status: 'failed', stopReason: 'error', usage: { inputTokens: 5, outputTokens: 0 }, output: undefined, error: 'HTTP 502' }
-    if (ids[0] === 'c2') throw new NareRunnerError('nare exited 137 without a result line; its output cannot be read as an outcome')
+    if (ids[0] === 'c2') throw new NareRunnerError('nare exited 137 without a result line; its output cannot be read as an outcome', 'noAnswer')
     if (ids[0] === 'c3') return { status: 'completed', stopReason: 'end_turn', usage: { inputTokens: 5, outputTokens: 5 }, output: '{"verdict":"fine"}' }
     return answered([])
   })
 
-  const { verdicts } = await runVerifier(runner, inputs())
+  const logged: string[] = []
+  const { verdicts } = await runVerifier(runner, inputs(), {}, (line) => logged.push(line))
 
   expect(outcomes(verdicts)).toEqual({ c1: 'unverified', c2: 'unverified', c3: 'unverified', c4: 'proven' })
   const reasons = Object.fromEntries(verdicts.map((verdict) => [verdict.criterionId, verdict.reason]))
-  expect(reasons.c1).toContain('HTTP 502')
+  // Each names its class, and the harness's words are the log's (#469).
+  expect(reasons.c1).toBe('verifier did not answer: the run stopped (error): the model call failed')
   expect(reasons.c1).not.toContain('QARE_VERIFY_BATCH_SIZE')
-  expect(reasons.c2).toContain('nare exited 137')
+  expect(reasons.c2).toBe('verifier did not answer: the model call returned no answer')
+  expect(logged).toEqual([
+    'verifier: c1 did not answer (the run stopped (error): the model call failed): HTTP 502',
+    'verifier: c2 did not answer (the model call returned no answer): NareRunnerError: nare exited 137 without a result line; its output cannot be read as an outcome',
+  ])
   expect(reasons.c3).toBe('verifier did not answer: its answer was not a findings list')
 })
 
@@ -197,7 +203,7 @@ test('a batch size that cannot be read leaves every proven criterion unverified,
   expect(runner.requests).toHaveLength(0)
   for (const verdict of verdicts) {
     expect(verdict.outcome).toBe('unverified')
-    expect(verdict.reason).toMatch(/verifier did not answer: QARE_VERIFY_BATCH_SIZE is "lots"/)
+    expect(verdict.reason).toBe('verifier did not answer: the verifier batch size (QARE_VERIFY_BATCH_SIZE) could not be read')
   }
 })
 

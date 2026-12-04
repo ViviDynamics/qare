@@ -197,12 +197,13 @@ test('with no screen there is nothing to review, and no model is called', async 
 
 test('a reviewer that does not answer is named unavailable, with no findings', async () => {
   const threw = await runUxReview(new FakeAgentRunner([]), { screens: SCREENS, texts: {} })
-  expect(threw).toEqual({ status: 'unavailable', reason: expect.stringContaining('fake runner script is exhausted') as string, screens: [SIGNUP], findings: [] })
+  // The class is named, and the runner's own words are never the reason (#469).
+  expect(threw).toEqual({ status: 'unavailable', reason: 'the model call failed (FakeAgentRunnerError)', screens: [SIGNUP], findings: [] })
   const stopped = await runUxReview(
     new FakeAgentRunner([{ status: 'failed', stopReason: 'max_tokens', usage: { inputTokens: 9, outputTokens: 4096 }, output: undefined, error: 'cut off' }]),
     { screens: SCREENS, texts: {} },
   )
-  expect(stopped).toEqual({ status: 'unavailable', reason: 'the run stopped (max_tokens): cut off', screens: [SIGNUP], findings: [], usage: { inputTokens: 9, outputTokens: 4096 } })
+  expect(stopped).toEqual({ status: 'unavailable', reason: 'the run stopped (max_tokens)', screens: [SIGNUP], findings: [], usage: { inputTokens: 9, outputTokens: 4096 } })
   const garbage = await runUxReview(new FakeAgentRunner([{ status: 'completed', stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1 }, output: 'all good' }]), { screens: SCREENS, texts: {} })
   expect(garbage).toEqual({ status: 'unavailable', reason: 'its answer was not a findings list', screens: [SIGNUP], findings: [], usage: { inputTokens: 1, outputTokens: 1 } })
 })

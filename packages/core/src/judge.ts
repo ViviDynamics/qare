@@ -4,7 +4,7 @@ import { BUILTIN_REDACTION_RULES, redactResult, type RedactionRule } from './red
 import { RESULT_SCHEMA_VERSION, type CriterionBase, type CriterionOutcome, type CriterionResult, type RunResult, type RunVerdict } from './result.js'
 import { sumUsage, type ModelUsage } from './metrics.js'
 import type { PlanProfileSource } from './plan.js'
-import { outputBudget, stopDetail, type AgentBudget, type AgentRunRequest, type AgentRunner } from './runner.js'
+import { MAX_OUTPUT_TOKENS_ENV, modelCallFailure, outputBudget, stopDetail, stoppedRunFailure, type AgentBudget, type AgentRunRequest, type AgentRunner, type ModelFailure } from './runner.js'
 
 export interface SideResult {
   criterionId: string
@@ -421,26 +421,39 @@ function verifierUnavailable(criteria: CriterionVerdict[], why: string): Criteri
  * other batches' findings stand. A budget or a batch size that cannot be
  * read leaves every proven criterion unverified, and nothing is asked. With
  * nothing proven there is nothing to downgrade, so no model call is made.
+ *
+ * A reason names a fixed failure class and never the harness's or the
+ * provider's own words (#469), which can name the model and the proxy; those
+ * go to `log`, the run's log, where the verifier's findings are already
+ * written, and are dropped when there is none.
  */
 export async function runVerifier(
   runner: AgentRunner,
   inputs: VerifierInputs,
   request: Partial<Omit<AgentRunRequest, 'prompt'>> = {},
+  log?: (line: string) => void,
 ): Promise<{ verdicts: CriterionVerdict[]; usage: ModelUsage | undefined }> {
   const criteria = inputs.criteria ?? []
   if (inputs.claims.length === 0) return { verdicts: criteria, usage: undefined }
+  const said = (asked: string, failure: ModelFailure): void => {
+    if (failure.detail !== undefined) log?.(`verifier: ${asked} did not answer (${failure.reason}): ${failure.detail}`)
+  }
   let budget: AgentBudget
   let size: number
+  // The setting being read, which the reason names: its value is the log's.
+  let setting = `${MAX_OUTPUT_TOKENS_ENV} could not be read`
   try {
     // Inside the try: a budget or a batch size that cannot be read is a
     // verifier that did not answer, named, and never a crash that loses the
     // verdicts.
     budget = request.budget ?? outputBudget()
+    setting = `the verifier batch size (${VERIFY_BATCH_SIZE_ENV}) could not be read`
     size = inputs.batchSize ?? verifyBatchSize()
     if (!Number.isSafeInteger(size) || size < 1)
       throw new Error(`the verifier batch size is ${String(size)}, and it is a whole number of criteria above zero`)
   } catch (error) {
-    return { verdicts: verifierUnavailable(criteria, error instanceof Error ? error.message : String(error)), usage: undefined }
+    said('every proven criterion', { reason: setting, detail: error instanceof Error ? error.message : String(error) })
+    return { verdicts: verifierUnavailable(criteria, setting), usage: undefined }
   }
 
   let verdicts = criteria
@@ -461,21 +474,25 @@ export async function runVerifier(
         prompt: `${inputs.instructions}\n\n${JSON.stringify({ criteria: claims, diff: inputs.diff })}`,
       })
     } catch (error) {
-      verdicts = unavailable(error instanceof Error ? error.message : String(error))
+      const failure = modelCallFailure(error)
+      said([...asked].join(', '), failure)
+      verdicts = unavailable(failure.reason)
       continue
     }
     // The verifier's spend counts whatever it decided (#51): an unavailable
     // verifier cost tokens the same as a decisive one, in every batch (#275).
     usage = sumUsage(usage, result.usage)
     if (result.status !== 'completed') {
-      verdicts = unavailable(
+      const stopped = stoppedRunFailure(result)
+      const reason =
         `the run stopped (${stopDetail(result.stopReason, budget)})` +
-          // A turn asked about less also fits its budget, when there is less to ask about.
-          (result.stopReason === 'max_tokens' && claims.length > 1
-            ? `; the turn was asked about ${claims.length} criteria, and a smaller ${VERIFY_BATCH_SIZE_ENV} (verify-batch-size in the pipeline) asks each turn about fewer`
-            : '') +
-          (result.error === undefined ? '' : `: ${result.error}`),
-      )
+        // A turn asked about less also fits its budget, when there is less to ask about.
+        (result.stopReason === 'max_tokens' && claims.length > 1
+          ? `; the turn was asked about ${claims.length} criteria, and a smaller ${VERIFY_BATCH_SIZE_ENV} (verify-batch-size in the pipeline) asks each turn about fewer`
+          : '') +
+        stopped.reason
+      said([...asked].join(', '), { reason, ...(stopped.detail === undefined ? {} : { detail: stopped.detail }) })
+      verdicts = unavailable(reason)
       continue
     }
     const findings = parseVerifierFindings(result.output)
@@ -651,6 +668,12 @@ export interface JudgeExecutedOptions {
   planProfile?: PlanProfileSource
   /** The plan's profile asked to explore and the base had none (#413), carried onto the judged result for the comment. */
   planExploreSkipped?: true
+  /**
+   * The run's log (#469): where a failed verifier call's own words go, which
+   * can name the model and the proxy. Never the result, the comment or the
+   * evidence; absent, they are dropped.
+   */
+  log?: (line: string) => void
 }
 
 /**
@@ -683,6 +706,8 @@ export async function judgeExecuted(
         evidence: Object.fromEntries([...evidenceById].map(([id, evidence]) => [id, verifierEvidence(evidence)])),
         diff: opts.diff,
       }),
+      {},
+      opts.log,
     )
     criteria = verified.verdicts
     judgeUsage = verified.usage

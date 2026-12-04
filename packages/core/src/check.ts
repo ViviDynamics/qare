@@ -9,7 +9,7 @@ import { judgeExecuted, verifierImageInput } from './judge.js'
 import type { ReadMail } from './mailbox.js'
 import { startMcpToolServer, startRegisteredMcpSources, mcpRecordsFile, type McpCallRecord, type McpSource, type McpToolServer } from './mcp.js'
 import { PLAN_SCHEMA_VERSION, type Plan } from './plan.js'
-import { NO_DIFF, planRun } from './plan-step.js'
+import { NO_DIFF, planFailureDetail, planFailureReason, planRun } from './plan-step.js'
 import { ProfileMissingError, loadProfile, type QaProfile } from './profile.js'
 import { redactText, redactionRules, valueRules } from './redact.js'
 import type { RunResult } from './result.js'
@@ -140,6 +140,7 @@ export async function checkCriteria(opts: CheckOptions): Promise<CheckOutcome> {
     texts: Object.fromEntries(criteria.map((criterion) => [criterion.id, criterion.text])),
     diff: NO_DIFF,
     rules,
+    log: (line) => notes.push(redactText(line, rules)),
     ...(plan.usage === undefined ? {} : { planUsage: plan.usage }),
     ...(opts.verifier === 'none' ? {} : { verifier: opts.verifier(opts.evidenceDir) }),
   })
@@ -233,10 +234,13 @@ async function planOrReport(
     })
   } catch (error) {
     // A planner that could not run, for whatever reason, leaves every
-    // criterion unverified, naming the error and its kind: the run still
-    // reports each one, and a bug still shows as one, by name.
-    const named = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
-    plan = unplanned(criteria, `planning failed (${named})`)
+    // criterion unverified, naming the failure and its kind: the run still
+    // reports each one, and a bug still shows as one, by name. A model
+    // call's own words can name the model and the proxy (#469), so the
+    // reason names the class and the notes, the caller's log, keep the text.
+    plan = unplanned(criteria, `planning failed (${planFailureReason(error)})`)
+    const detail = planFailureDetail(error)
+    if (detail !== undefined) notes.push(`planning failed: ${redactText(detail, redactionRules(profile.redact))}`)
   } finally {
     await server?.close().catch(() => {})
     await Promise.all(sources.map((source) => source.close().catch(() => {})))

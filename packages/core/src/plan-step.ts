@@ -1,4 +1,4 @@
-import { NareRunnerError, outputBudget, stopDetail, type AgentBudget, type AgentMcpChannel, type AgentRunner, type AgentToolChannel } from './runner.js'
+import { NareRunnerError, modelCallFailure, outputBudget, stopDetail, stoppedRunFailure, type AgentBudget, type AgentMcpChannel, type AgentRunner, type AgentToolChannel } from './runner.js'
 import { DRIVER_CHECK_KINDS, undeclaredCheckKinds, type FlowDriverCapabilities } from './flow.js'
 import { EXPLORATION_TOOLS, isExplorableUrl, type ExplorationTool } from './explore.js'
 import { EXPLORATION_BRIDGE_ALIAS, type ExploredPage } from './explore-bridge.js'
@@ -164,8 +164,14 @@ export interface PlanBatchReport {
   /** The ids of the criteria the batch was asked to plan. */
   criteria: string[]
   outcome: 'planned' | 'failed'
-  /** Why the batch has no plan, when it failed. */
+  /** Why the batch has no plan, when it failed: a fixed failure class for a model call (#469), safe to publish. */
   reason?: string
+  /**
+   * What the harness or the provider said about a failed model call (#469),
+   * which can name the model and the proxy: for the run's log only, never a
+   * published field.
+   */
+  detail?: string
   /** What the batch's turns cost, its correction round included. */
   usage?: ModelUsage
   /** How long the batch's turns took (#418), its correction round included. */
@@ -420,12 +426,20 @@ export class PlanStepError extends Error {
    * one batch: its error is the reason of every criterion it asked about.
    */
   unplanned?: UnplannedCriterion[]
+  /**
+   * What the harness or the provider said when a model call failed (#469).
+   * The message names only the failure class, because it becomes a published
+   * reason; this can name the model and the proxy, so it is for the run's log
+   * only.
+   */
+  detail?: string
 
-  constructor(message: string, usage?: ModelUsage, unplanned?: UnplannedCriterion[]) {
+  constructor(message: string, usage?: ModelUsage, unplanned?: UnplannedCriterion[], detail?: string) {
     super(message)
     this.name = 'PlanStepError'
     if (usage !== undefined) this.usage = usage
     if (unplanned !== undefined) this.unplanned = unplanned
+    if (detail !== undefined) this.detail = detail
   }
 }
 
@@ -1855,7 +1869,10 @@ export async function planRun(runner: AgentRunner, inputs: PlanInputs): Promise<
         const report = { index: index + 1, of: batches.length, criteria: batch.map((criterion) => criterion.id), durationMs: outcome.durationMs, turns: outcome.turns }
         const cost = outcome.usage === undefined ? {} : { usage: outcome.usage }
         if (outcome.plan !== undefined) inputs.onBatch?.({ ...report, outcome: 'planned', ...cost })
-        else inputs.onBatch?.({ ...report, outcome: 'failed', reason: failureName(outcome.error), ...cost })
+        else {
+          const detail = planFailureDetail(outcome.error)
+          inputs.onBatch?.({ ...report, outcome: 'failed', reason: planFailureReason(outcome.error), ...(detail === undefined ? {} : { detail }), ...cost })
+        }
       } catch (error) {
         fatal ??= { error }
         return
@@ -1893,7 +1910,7 @@ export async function planRun(runner: AgentRunner, inputs: PlanInputs): Promise<
     }
     failures.push(outcome.error)
     for (const criterion of batch) {
-      const unplanned = { ...criterion, unplannable: `planning failed (${failureName(outcome.error)})` }
+      const unplanned = { ...criterion, unplannable: `planning failed (${planFailureReason(outcome.error)})` }
       planned.set(criterion.id, unplanned)
       lost.push(unplanned)
     }
@@ -1909,7 +1926,7 @@ export async function planRun(runner: AgentRunner, inputs: PlanInputs): Promise<
     // the message names the first batch. Each criterion's own reason goes
     // with it (#271), so a caller that marks them unplannable does not tell
     // every criterion about a check that was only the first batch's.
-    throw new PlanStepError(`none of the ${batches.length} batches could be planned, the first because ${first.message}`, usage, lost)
+    throw new PlanStepError(`none of the ${batches.length} batches could be planned, the first because ${first.message}`, usage, lost, first.detail)
   }
   // One batch: its plan stands as the model's answer parsed, as it always did.
   if (batches.length === 1 && only !== undefined) return { ...only, ...(usage === undefined ? {} : { usage }), timing }
@@ -1921,8 +1938,20 @@ export async function planRun(runner: AgentRunner, inputs: PlanInputs): Promise<
   }
 }
 
-function failureName(error: unknown): string {
-  return error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+/**
+ * Why a batch, or the whole step, has no plan, in words safe to publish
+ * (#469): the step's own refusal by name, and a model call that failed by its
+ * fixed class, never the harness's or the provider's own text.
+ */
+export function planFailureReason(error: unknown): string {
+  if (error instanceof PlanStepError) return `${error.name}: ${error.message}`
+  return modelCallFailure(error).reason
+}
+
+/** The harness's or the provider's own words about a failed plan, for the run's log only (#469). */
+export function planFailureDetail(error: unknown): string | undefined {
+  if (error instanceof PlanStepError) return error.detail
+  return modelCallFailure(error).detail
 }
 
 interface PlanBatchOutcome {
@@ -2003,15 +2032,22 @@ async function planTurns(
     }
     if (nudged !== undefined && (run.status !== 'completed' || run.stopReason === 'max_tokens' || typeof run.output !== 'string'))
       return nudged
-    if (run.status !== 'completed' || run.stopReason === 'max_tokens')
+    if (run.status !== 'completed' || run.stopReason === 'max_tokens') {
+      // What the harness said can name the model and the proxy (#469): the
+      // message, which becomes a published reason, names the class only.
+      const stopped = stoppedRunFailure(run)
       throw new PlanStepError(
         `the planning run did not complete (stop reason ${stopDetail(run.stopReason, budget)}), so there is no plan` +
           // A turn asked for less also fits its budget (#259), when there is less to ask for.
           (run.stopReason === 'max_tokens' && inputs.criteria.length > 1
             ? `; the turn planned ${inputs.criteria.length} criteria, and a smaller ${PLAN_BATCH_SIZE_ENV} (plan-batch-size in the pipeline) asks each turn for less`
             : '') +
-          (run.error ? `: ${run.error}` : ''),
+          stopped.reason,
+        undefined,
+        undefined,
+        stopped.detail,
       )
+    }
     if (typeof run.output !== 'string')
       throw new PlanStepError('the planning run returned no answer to read')
 
