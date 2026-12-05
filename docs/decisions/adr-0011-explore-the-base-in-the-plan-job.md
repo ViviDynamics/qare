@@ -85,3 +85,54 @@ not that.
 - The host MCP channel (#93) still reaches nare as environment no nare release
   reads. That is its own follow-up, not this decision. #399 closed it the same
   way; ADR-0012 records how.
+
+## Amendment: the explored stack is contained, or not booted (#485)
+
+Date: 2026-12-05
+
+The decision above said the boot uses "the same recipe, stubs and seed the
+base side of a run uses", and the step did not hand the boot the image its
+stack's resolver and relay run from (`QARE_IMAGE_REF`). A boot with no such
+image boots the stack as it is (#382 lets a run do that, and says so in its
+evidence), so the base revision's services ran with the runner's network on
+the machine that holds the model key, and a declared stub host never
+resolved. The execute job's boots (head, base and shards, on a pull request
+and on the main lane) all hand it the image and were contained throughout.
+
+Now:
+
+- The boot step hands `qare explore boot` the image it runs in as
+  `QARE_IMAGE_REF`, with `QARE_IMAGE_DIGEST` and `QARE_IMAGE_TAG`, as
+  execute's run step does. The stack runs on internal networks, the run's
+  resolver answers the declared stub hosts and nothing else, and a relay
+  carries its published ports.
+- The boot is contained or it does not happen. Where a run would go on
+  uncontained (no image, a stack no network can hold, a containment that
+  fails part way and was undone), the explore boot refuses: nothing of the
+  stack is left up, `skipped.json` names why, and it exits 3. No caller
+  option turns that off.
+- On that refusal the plan job does not stop. It plans without exploring, as
+  it does with exploration off, and its summary says the base app was not
+  explored and why. An uncontainable stack is the shape of the profile's
+  compose file, not a boot that failed, and the plan written without
+  exploring is the plan the job wrote before this decision. A boot, seed or
+  serve that fails for any other reason still stops the job by name (rule 6).
+- The summary says, for every explored base app, whether it was contained.
+
+### Constitution rule 7
+
+Rule 7 holds the step that executes pull request code to no model key, no
+GitHub token and no egress beyond the declared stubs. The explore boot
+executes none: it builds and runs the base revision, which the repository
+already merged, and it holds no key or token itself (the steps that boot and
+serve run before the plan step writes the key, and name no secret). So the
+base boot in the plan job is not what rule 7 forbids, and it stays
+acceptable on the terms of the decision above, including its caveat about a
+base compose file that reaches for something a pull request can write.
+
+What was not acceptable was the egress: services of any revision running
+open beside the key is the exposure rule 7 exists to close, even where the
+code is trusted. With this amendment the base revision's services reach only
+the declared stubs, the same bound rule 7 sets for pull request code. The one
+remaining network access is the image build in the boot step, which happens
+before the key is written, as every job's builds have the network.
