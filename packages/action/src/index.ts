@@ -214,6 +214,9 @@ async function postEvidenceCommand(argv: string[], out: Writer): Promise<number>
   const summaryPath = flags.string('report-summary') || undefined
   await postEvidence(new GitHubEvidencePoster(client, pr, headSha, author), result, {
     artifactUrl,
+    // A blocked run stays green (#476), so it says so on the run: the step
+    // that runs this reads the line as a warning annotation.
+    annotate: (line: string) => out.write(`${line}\n`),
     // A summary that cannot be written is said, and never stops the check run.
     ...(summaryPath === undefined
       ? {}

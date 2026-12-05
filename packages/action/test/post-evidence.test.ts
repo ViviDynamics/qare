@@ -633,3 +633,50 @@ test('a long list of left-out paths is cut, with the count of the rest', async (
   expect(comment).not.toContain('`dist/chunk-50.js`')
   expect(comment).toContain('and 10 more')
 })
+
+// #476: post-evidence runs as a step of the publish job, so a line it prints
+// is read by the runner; a blocked verdict prints one warning annotation.
+test('qare-action post-evidence prints one warning annotation for a blocked verdict, linking the comment (#476)', async () => {
+  process.env.QARE_TEST_TOKEN = FAKE_TOKEN
+  const base = ['--pr', '12', '--sha', SHA, '--repository', 'octocat/qare', '--api-root', fake.url, '--token-env', 'QARE_TEST_TOKEN']
+  try {
+    const out = capture()
+    expect(await main(['post-evidence', '--result', await resultFile(blockedRun), ...base], out.writer, capture().writer)).toBe(0)
+    const commentUrl = ['https:', `//github.com/octocat/qare/pull/12#issuecomment-${fake.commentRecords.at(-1)?.id}`].join('')
+    const printed = out.lines.join('')
+    const warnings = printed.split('\n').filter((line) => line.startsWith('::warning'))
+    expect(warnings).toEqual([`::warning title=QARE verdict::QARE verdict: blocked, 0 proven, 0 failed, 1 unverified. The report is the pull request comment: ${commentUrl}`])
+    // The reason is the run's text and never reaches a workflow command.
+    expect(warnings[0]).not.toContain('environment')
+    // The check run's conclusion is what it was before (#380).
+    expect(fake.checkRuns.map((run) => run.conclusion)).toEqual(['neutral'])
+  } finally {
+    delete process.env.QARE_TEST_TOKEN
+  }
+})
+
+test('a passed, failed, refused or waived verdict prints no workflow command, and its check run reads as before (#476)', async () => {
+  process.env.QARE_TEST_TOKEN = FAKE_TOKEN
+  const base = ['--pr', '12', '--sha', SHA, '--repository', 'octocat/qare', '--api-root', fake.url, '--token-env', 'QARE_TEST_TOKEN']
+  try {
+    for (const verdict of ['passed', 'failed', 'refused', 'waived'] as const) {
+      const out = capture()
+      expect(await main(['post-evidence', '--result', await resultFile({ ...blockedRun, verdict }), ...base], out.writer, capture().writer)).toBe(0)
+      expect(out.lines.join('')).not.toMatch(/^::/m)
+    }
+    expect(fake.checkRuns.map((run) => run.conclusion)).toEqual(['success', 'failure', 'neutral', 'neutral'])
+  } finally {
+    delete process.env.QARE_TEST_TOKEN
+  }
+})
+
+test('a blocked run whose comment fails to post still prints its warning, without a link (#476)', async () => {
+  fake.commentRecords.push({ id: 1, issue: 12, body: `${EVIDENCE_MARKER}\nearlier run`, failEditWith: 500 })
+  const printed: string[] = []
+  await expect(
+    postEvidence(new GitHubEvidencePoster(client, 12, SHA), blockedRun, { annotate: (line) => { printed.push(line) } }),
+  ).rejects.toThrow(/responded 500/)
+  expect(printed).toEqual([
+    "::warning title=QARE verdict::QARE verdict: blocked, 0 proven, 0 failed, 1 unverified. The pull request comment was not posted; the report is in this job's summary.",
+  ])
+})

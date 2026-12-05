@@ -127,7 +127,15 @@ redaction as the rest of the published evidence.
 
 The summaries and the check run report the verdict; they never change how a
 job or the check ends. A blocked run is still green unless `blocked-check:
-failure` says otherwise (see "Blocked as a failing check").
+failure` says otherwise (see "Blocked as a failing check"): a run cannot end
+neutral, and failing it would mark the pull request red when only the
+evidence was thin. So a blocked run carries one warning annotation on the run
+page instead, from the publish job, naming the verdict and the counts and
+linking the comment ("QARE verdict: blocked, 0 proven, 0 failed, 4
+unverified. The report is the pull request comment: ..."). It carries no
+criterion text or reason, and a passed, failed, refused or waived verdict has
+none. It is printed by the qare in the image the run pulled, so an image
+from before it prints none.
 
 The plan, execute and publish summaries are rendered by the qare in the
 image the run pulled (`qare job-summary`, and `post-evidence

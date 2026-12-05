@@ -219,3 +219,41 @@ test('without a report from the image, publish still heads its summary with the 
   expect(nothing.status).toBe(0)
   expect(nothing.summary).toContain('no judged-result.json')
 })
+
+// #476: a blocked run stays green, and the warning post-evidence prints is the
+// one annotation that says so on the run. The step passes the image's output
+// through to the runner, and nothing else in publish prints one.
+const WARNING = '::warning title=QARE verdict::QARE verdict: blocked, 0 proven, 0 failed, 1 unverified. The report is the pull request comment: ' + ['https:', '//github.com/o/r/pull/7#issuecomment-1'].join('')
+
+function postStep(printed: string): { status: number | null; stdout: string } {
+  const dir = temporary()
+  const PATH = fakeBin(dir, {
+    // The image's grep knows every flag; its post-evidence prints what it was given.
+    docker: `case " $* " in *" --entrypoint grep "*) exit 0 ;; *" post-evidence "*) printf '%s' "$POSTED" ;; esac`,
+  })
+  const step = stepOf('publish', 'Post the evidence on the pull request')
+  return run(dir, step.run!, { PATH, POSTED: printed, IMAGE_REF: 'qare-core@sha256:0', BLOCKED_CHECK: '', PR_NUMBER: '7', HEAD_SHA: 'a'.repeat(40), EVIDENCE_URL: '' })
+}
+
+test("publish passes post-evidence's warning annotation through to the runner, once, and ends as it did (#476)", () => {
+  const posted = postStep(`posted verdict blocked on pull request #7 at aaaaaaaaaaaa\n${WARNING}\nblocked verdict posted as check run neutral\n`)
+  expect(posted.status).toBe(0)
+  expect(posted.stdout.split('\n').filter((line) => line.startsWith('::'))).toEqual([WARNING])
+  const step = pipeline.jobs.publish!.steps.find((candidate) => candidate.name === 'Post the evidence on the pull request') as Step & { 'continue-on-error'?: unknown }
+  expect(step['continue-on-error']).toBeUndefined()
+  // A verdict with no warning prints no workflow command.
+  expect(postStep('posted verdict passed on pull request #7 at aaaaaaaaaaaa\n').stdout).not.toMatch(/^::/m)
+})
+
+test('the publish summary step adds no second annotation for a blocked verdict (#476)', () => {
+  for (const files of [{ 'judged/judged-result.json': JSON.stringify(BLOCKED) }, { 'report-summary.md': '## QARE verdict: blocked\n', 'judged/judged-result.json': JSON.stringify(BLOCKED) }]) {
+    const dir = temporary()
+    for (const [path, body] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, path)), { recursive: true })
+      writeFileSync(join(dir, path), body)
+    }
+    const written = run(dir, stepOf('publish', 'Write the verdict to the job summary').run!, { PATH: process.env.PATH ?? '' })
+    expect(written.status).toBe(0)
+    expect(written.stdout).not.toMatch(/^::/m)
+  }
+})

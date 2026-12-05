@@ -353,6 +353,41 @@ export function renderReport(result: RunResult, links: Extract<EvidenceLinks, { 
   ].join('\n')
 }
 
+/**
+ * A workflow command's message, escaped as the Actions runner reads it: `%`
+ * first, so an escape already in the text is never decoded, then CR and LF,
+ * so the command stays on one line.
+ */
+export function escapeWorkflowData(text: string): string {
+  return text.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A')
+}
+
+/** A workflow command's property value: its message's escapes, and `:` and `,`, which end a property. */
+export function escapeWorkflowProperty(text: string): string {
+  return escapeWorkflowData(text).replaceAll(':', '%3A').replaceAll(',', '%2C')
+}
+
+/**
+ * The warning annotation a blocked run carries on the run page (#476). A run
+ * cannot end neutral, and a blocked verdict disproved nothing, so the run
+ * stays green and this line is how the run page says it verified less than
+ * it was asked to. It carries the verdict, the counts and the comment's URL
+ * and nothing else: criterion text and reasons come from the issue and the
+ * run, so none of them reaches a workflow command. Any other verdict has none.
+ */
+export function renderBlockedAnnotation(result: RunResult, commentUrl: string | undefined): string | undefined {
+  if (result.verdict !== 'blocked') return undefined
+  const counts = outcomeCounts(result)
+  // Only what is an https URL with no space in it is linked.
+  const url = commentUrl !== undefined && /^https:\/\/\S+$/.test(commentUrl) ? commentUrl : undefined
+  const where =
+    url === undefined
+      ? "The pull request comment was not posted; the report is in this job's summary."
+      : `The report is the pull request comment: ${url}`
+  const message = `QARE verdict: blocked, ${counts.proven} proven, ${counts.failed} failed, ${counts.unverified} unverified. ${where}`
+  return `::warning title=${escapeWorkflowProperty('QARE verdict')}::${escapeWorkflowData(message)}`
+}
+
 /** How a run's criteria came out, counted (#373); the check run states the same counts. */
 function outcomeCounts(result: RunResult): Record<CriterionResult['outcome'], number> {
   const counts = { proven: 0, failed: 0, unverified: 0 }
