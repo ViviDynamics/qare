@@ -13,7 +13,7 @@ import type { Writer } from '../src/index.js'
 // publish the heartbeat as proven.
 
 const HOST = 'status.uptime.test'
-const HEARTBEAT = `While it runs, the web app sends a heartbeat to the uptime service at \`https://${HOST}/ping\` once a minute, starting when it starts.`
+const HEARTBEAT = `While it runs, the web app sends a heartbeat to the uptime service at \`${HOST}/ping\` once a minute, starting when it starts.`
 
 function capture(): { lines: string[]; writer: Writer } {
   const lines: string[] = []

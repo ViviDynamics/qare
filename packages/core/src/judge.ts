@@ -566,7 +566,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function refusedTrafficOf(result: RunResult): Map<string, string> {
   const refused = new Map<string, string>()
   const add = (host: string, reason: string): void => {
-    const name = host.trim().toLowerCase()
+    // A resolver may record a name fully qualified, with its root dot.
+    const name = host.trim().toLowerCase().replace(/\.$/, '')
     if (name === '' || name === 'unknown' || refused.has(name)) return
     refused.set(name, reason)
   }

@@ -18,7 +18,7 @@ import {
 // proven criterion the verifier was not asked about.
 
 const HOST = 'status.uptime.test'
-const HEARTBEAT = `While it runs, the web app sends a heartbeat to the uptime service at \`https://${HOST}/ping\` once a minute, starting when it starts.`
+const HEARTBEAT = `While it runs, the web app sends a heartbeat to the uptime service at \`${HOST}/ping\` once a minute, starting when it starts.`
 const REFUSAL = `refused: missing stub: ${HOST}:unknown (dns)`
 
 const answers = (...outputs: unknown[]): FakeAgentRunner =>
@@ -171,7 +171,7 @@ test('the hosts a run refused are read from every record that can carry one (#49
       { id: 'c3', outcome: 'unverified', reason: 'refused: undeclared host: unknown:unknown (tcp); the client profile does not list it in client.hosts' },
     ],
     egress: { containment: 'contained', declared: [], undeclared: [HOST] },
-    base: { ref: 'origin/main', status: 'executed', egress: { containment: 'contained', declared: [], undeclared: ['base.only.test'] } },
+    base: { ref: 'origin/main', status: 'executed', egress: { containment: 'contained', declared: [], undeclared: ['Base.Only.Test.'] } },
     profiles: [{ name: 'api', verdict: 'refused', criteria: ['c1'], egress: { containment: 'contained', declared: [], undeclared: ['api.only.test'] } }],
   }
   expect(refusedHostsOf(executed)).toEqual([HOST, 'base.only.test', 'api.only.test', 'cdn.assets.test', 'fonts.example.test', 'mail.relay.test'])
