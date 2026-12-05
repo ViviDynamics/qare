@@ -106,6 +106,12 @@ export class FlowAssertUndecidedError extends Error {
   }
 }
 
+/**
+ * What a password sign-in came to (#488): where it landed, or why the page
+ * was not signed in. A reason names pages and fields, never the account.
+ */
+export type PasswordSignInOutcome = { signedIn: true; at: string } | { signedIn: false; reason: string }
+
 /** What a capture is asked beside the profile's masks, which the driver holds itself. */
 export interface FlowCaptureOpts {
   /**
@@ -149,6 +155,14 @@ export interface FlowPage {
    * Optional; the exploration channel (#87, #377) reads it, and a flow does not.
    */
   observe?: () => Promise<{ url: string; title: string }>
+  /**
+   * Sign in through the app's password form, from where the page stands
+   * (#488): the page's own password field, or the one a "Sign in" or "Log
+   * in" link there opens, filled with the account and submitted. Optional;
+   * exploration signs its browser in with it, and a flow does not, since a
+   * flow signs in through the actions its plan names.
+   */
+  passwordSignIn?: (account: { identifier: string; password: string }) => Promise<PasswordSignInOutcome>
   /**
    * The URL the page is at, as the driver reports it (#430): what an
    * `assertUrl` is judged against, in the harness's own code. Optional: a

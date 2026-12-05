@@ -25,12 +25,20 @@ export type ExplorationTool = (typeof EXPLORATION_TOOLS)[number]
  * adapts to it, and a test can fake it in a few lines.
  */
 export interface ExplorationPage {
-  /** Where the page stands: the URL and title as the driver reports them. */
-  observe(): Promise<{ url: string; title: string }>
+  /**
+   * Where the page stands: the URL and title as the driver reports them, and,
+   * where exploration signed a browser in (#488), whether this page is the
+   * signed-in browser's.
+   */
+  observe(): Promise<{ url: string; title: string; signedIn?: boolean }>
   /** The page's structure, as a normalised accessibility snapshot (#82). */
   snapshot(): Promise<SnapshotNode>
-  /** Open a URL on the running app. */
-  navigate(url: string): Promise<void>
+  /**
+   * Open a URL on the running app. `signedOut` opens it in the browser that
+   * is not signed in (#488), as a visitor sees it; a page with one browser
+   * has only that one.
+   */
+  navigate(url: string, options?: { signedOut?: boolean }): Promise<void>
   /** A screenshot of the page as it stands. */
   capture(): Promise<Buffer>
 }
@@ -112,6 +120,52 @@ export function explorationPageOf(page: FlowPage, app: string, options: { hosts?
       return Buffer.from(await frame())
     },
   }
+}
+
+/**
+ * Exploration behind a password sign-in (#488). The serve side signs one
+ * browser in itself, with the login role the profile names, and keeps a
+ * second that is not signed in: the signed-in one shows the pages only a
+ * signed-in user reaches, and the other shows the sign-in form a flow types
+ * into, which a signed-in browser is often sent away from. Navigation goes
+ * to the signed-in browser unless the call asks for the signed-out one, and
+ * observe, snapshot and capture answer for the browser navigated last.
+ *
+ * The password was typed into the signed-in browser, so every string the
+ * channel answers with is swept of it, and of every other value in
+ * `secrets`, before it crosses: a page that echoes it back, in a field, a
+ * title or a URL, never hands it to the planner.
+ */
+export function signedInExplorationPage(visitor: ExplorationPage, signedIn: ExplorationPage, secrets: readonly string[]): ExplorationPage {
+  let current: 'visitor' | 'signedIn' = 'signedIn'
+  const at = (): ExplorationPage => (current === 'signedIn' ? signedIn : visitor)
+  const sweep = <T>(value: T): T => sweepStrings(value, secrets)
+  return {
+    observe: async () => sweep({ ...(await at().observe()), signedIn: current === 'signedIn' }),
+    snapshot: async () => sweep(await at().snapshot()),
+    navigate: async (url, options) => {
+      current = options?.signedOut === true ? 'visitor' : 'signedIn'
+      try {
+        await at().navigate(url)
+      } catch (error) {
+        throw error instanceof Error ? new ExplorationError(sweep(error.message)) : error
+      }
+    },
+    capture: () => at().capture(),
+  }
+}
+
+/** Every string in a tool result with each secret replaced (#488); the shape is kept. */
+export function sweepStrings<T>(value: T, secrets: readonly string[]): T {
+  const live = secrets.filter((secret) => secret !== '')
+  if (live.length === 0) return value
+  const walk = (node: unknown): unknown => {
+    if (typeof node === 'string') return live.reduce((text, secret) => text.split(secret).join('[REDACTED]'), node)
+    if (Array.isArray(node)) return node.map(walk)
+    if (node !== null && typeof node === 'object') return Object.fromEntries(Object.entries(node).map(([key, child]) => [key, walk(child)]))
+    return node
+  }
+  return walk(value) as T
 }
 
 /**
@@ -264,8 +318,13 @@ function handle(request: IncomingMessage, response: ServerResponse, page: Explor
           refuse(response, 400, 'navigate needs an absolute http or https URL on the running app')
           break
         }
-        await page.navigate(target)
-        reply(response, { url: target })
+        const signedOut = parsed !== null && typeof parsed === 'object' ? (parsed as { signedOut?: unknown }).signedOut : undefined
+        if (signedOut !== undefined && typeof signedOut !== 'boolean') {
+          refuse(response, 400, 'navigate takes signedOut as true or false')
+          break
+        }
+        await page.navigate(target, signedOut === true ? { signedOut } : undefined)
+        reply(response, { url: target, ...(signedOut === true ? { signedOut } : {}) })
         break
       }
     }
@@ -341,7 +400,7 @@ function refuse(response: ServerResponse, status: number, message: string): void
 export async function callExplorationTool(
   endpoint: string,
   tool: string,
-  input: { url?: string } = {},
+  input: { url?: string; signedOut?: boolean } = {},
 ): Promise<string> {
   const parsed = await requestExplorationTool(endpoint, tool, input)
   const encoded = JSON.stringify(parsed)
@@ -358,7 +417,7 @@ export async function callExplorationTool(
 export async function requestExplorationTool(
   endpoint: string,
   tool: string,
-  input: { url?: string } = {},
+  input: { url?: string; signedOut?: boolean } = {},
 ): Promise<unknown> {
   let target: URL
   try {
@@ -418,6 +477,8 @@ export async function requestExplorationTool(
       },
     )
     outgoing.on('error', reject)
-    outgoing.end(tool === 'navigate' && input.url !== undefined ? JSON.stringify({ url: input.url }) : '')
+    outgoing.end(
+      tool === 'navigate' && input.url !== undefined ? JSON.stringify({ url: input.url, ...(input.signedOut === true ? { signedOut: true } : {}) }) : '',
+    )
   })
 }

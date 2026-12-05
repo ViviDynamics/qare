@@ -8,6 +8,9 @@ import { request } from 'node:http'
 
 const [seenPath, planJson, ...argv] = process.argv.slice(2)
 const seen = { argv, calls: [] }
+// The prompt the harness wrote for the turn, so a test can hold what reached the model (#488).
+const promptAt = argv.indexOf('--prompt-file')
+if (promptAt !== -1) seen.prompt = readFileSync(argv[promptAt + 1], 'utf8')
 const at = argv.indexOf('--mcp-config')
 if (at !== -1) {
   const config = JSON.parse(readFileSync(argv[at + 1], 'utf8'))
@@ -15,9 +18,11 @@ if (at !== -1) {
   const endpoint = config.explore.url
   seen.init = await rpc(endpoint, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'fake-nare', version: '0' } })
   seen.listed = (await rpc(endpoint, 'tools/list')).result.tools.map((tool) => tool.name)
-  // The page to explore: /settings unless the caller names another.
+  // The page to explore: /settings unless the caller names another, or the
+  // whole list of calls to make, as JSON [[name, arguments], ...] (#488).
   const page = process.env.FAKE_NARE_PAGE || '/settings'
-  for (const [name, args] of [['navigate', { url: page }], ['snapshot', {}]])
+  const calls = process.env.FAKE_NARE_CALLS ? JSON.parse(process.env.FAKE_NARE_CALLS) : [['navigate', { url: page }], ['snapshot', {}]]
+  for (const [name, args] of calls)
     seen.calls.push({ name, result: (await rpc(endpoint, 'tools/call', { name, arguments: args })).result })
 }
 writeFileSync(seenPath, JSON.stringify(seen))

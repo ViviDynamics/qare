@@ -1,5 +1,5 @@
 import type { EgressAttempt } from './egress.js'
-import { FlowAssertUndecidedError, type FlowCaptureOpts, type FlowDriverCapabilities, type FlowElement, type FlowPage, type FlowTrace } from './flow.js'
+import { FlowAssertUndecidedError, type FlowCaptureOpts, type FlowDriverCapabilities, type FlowElement, type FlowPage, type FlowTrace, type PasswordSignInOutcome } from './flow.js'
 import { RECORDING_FRAME_TIMEOUT_MS } from './flow-recording.js'
 import { parseSegment, splitSegments } from './locator.js'
 import type { A11yAuditNode, A11yAuditViolation } from './a11y.js'
@@ -220,6 +220,72 @@ export function hostRulesArgs(hosts: readonly BrowserHost[] | undefined): { args
   return { args: [`--host-resolver-rules=${hosts.map((entry) => `MAP ${entry.host}:${entry.port} ${entry.address}`).join(', ')}`] }
 }
 
+/** A link or button that opens a sign-in form, by what it says. */
+const SIGN_IN_NAME = /^\s*(sign|log)\s*-?\s*in\s*$/i
+/** The fields a sign-in form takes the account's email or username in, most telling first. */
+const IDENTIFIER_FIELDS = [
+  'input[type="email"]:visible',
+  'input[autocomplete~="username"]:visible',
+  'input[autocomplete~="email"]:visible',
+  'input[type="text"]:visible',
+  'input:not([type]):visible',
+]
+/** How long a submitted sign-in form has to go away. */
+const SIGN_IN_SETTLE_MS = 10_000
+
+/**
+ * Sign the page in through the app's password form (#488), from where it
+ * stands: the form is the one holding the page's only visible password
+ * field, here or on the page a "Sign in" or "Log in" link opens. Signed in
+ * means the form went away once submitted: a sign-in that failed shows it
+ * again. What it answers names pages and fields, never the account.
+ */
+export async function passwordSignIn(page: PlaywrightPage, account: { identifier: string; password: string }): Promise<PasswordSignInOutcome> {
+  const where = (): string => {
+    try {
+      const url = new URL(page.url())
+      return `${url.pathname}${url.search}`
+    } catch {
+      return page.url()
+    }
+  }
+  const passwordFields = (): PlaywrightLocator => page.locator('input[type="password"]:visible')
+  if ((await passwordFields().count()) === 0) {
+    const opener = page.getByRole('link', { name: SIGN_IN_NAME }).or(page.getByRole('button', { name: SIGN_IN_NAME }))
+    if ((await opener.count()) > 0) {
+      await opener.first().click()
+      await page.waitForLoadState('networkidle').catch(() => {})
+    }
+  }
+  const fields = passwordFields()
+  const count = await fields.count()
+  if (count === 0) return { signedIn: false, reason: `no password field on ${where()}, nor on a page a "Sign in" or "Log in" link there opens` }
+  if (count > 1) return { signedIn: false, reason: `${where()} shows ${count} password fields, so it is not a sign-in form qare fills on its own` }
+  const field = fields.first()
+  const forms = page.locator('form').filter({ has: field })
+  const scope: PlaywrightPage | PlaywrightLocator = (await forms.count()) > 0 ? forms.first() : page
+  let identifier: PlaywrightLocator | undefined
+  for (const selector of IDENTIFIER_FIELDS) {
+    const candidate = scope.locator(selector)
+    if ((await candidate.count()) > 0) {
+      identifier = candidate.first()
+      break
+    }
+  }
+  const form = where()
+  if (identifier === undefined) return { signedIn: false, reason: `the sign-in form on ${form} has no field for an email or a username` }
+  await identifier.fill(account.identifier)
+  await field.fill(account.password)
+  const submit = scope.locator('button[type="submit"]:visible, input[type="submit"]:visible, button:not([type]):visible')
+  if ((await submit.count()) > 0) await submit.first().click()
+  else await field.press('Enter')
+  await field.waitFor({ state: 'hidden', timeout: SIGN_IN_SETTLE_MS }).catch(() => {})
+  await page.waitForLoadState('networkidle').catch(() => {})
+  if ((await passwordFields().count()) > 0)
+    return { signedIn: false, reason: `the sign-in form on ${form} still showed a password field once submitted, so the fixture's account did not sign in` }
+  return { signedIn: true, at: where() }
+}
+
 export class PlaywrightFlowSessionError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options)
@@ -412,6 +478,10 @@ export async function makePlaywrightFlowSession(
       const started = await start()
       return { url: started.page.url(), title: await started.page.title() }
     },
+    // Exploration's own sign-in (#488): the password form is found by its
+    // password field, the one field a sign-in form always has, so nothing is
+    // named for the app. The account is typed and never written anywhere.
+    passwordSignIn: async (account) => passwordSignIn((await start()).page, account),
     // The accessibility audit (#149): axe-core runs in the page as the flow
     // left it, at the width and colour scheme asked for, and the viewport is
     // put back afterwards so the flow carries on where it was. The engine's
