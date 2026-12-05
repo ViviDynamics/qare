@@ -56,10 +56,12 @@ IMAGE_REF="$image" IMAGE_TAG_REF="$image" PROFILE="$profile" step 'Boot the base
 # Contained as execute contains a run's stack (#485), and it says so.
 [ "$(output explored)" = "contained" ] || { echo "the boot step did not say the base app is contained" >&2; exit 1; }
 jq -e '.contained == true' .qare-explore/app.json > /dev/null || { echo "app.json does not say the base app is contained" >&2; exit 1; }
-IMAGE_REF="$image" step 'Serve the app to the planner'
+IMAGE_REF="$image" PROFILE="$profile" step 'Serve the app to the planner'
 container="$(output container)"
 endpoint="$(output endpoint)"
 [ -n "$endpoint" ] || { echo "the serve step named no endpoint" >&2; exit 1; }
+# Its fixture gives the login role no password (#488), so nothing is signed in and the summary says why.
+jq -e '.notSignedIn | test("no password")' .qare-explore/serve.json > /dev/null || { echo "the serve step did not say why it explores signed out: $(cat .qare-explore/serve.json)" >&2; exit 1; }
 origin="$(jq -er '.origin' .qare-explore/app.json)"
 project="$(jq -er '.project' .qare-explore/isolation.json)"
 echo "explore boot: the base app is up at $origin (project $project), served to the planner at $endpoint"
