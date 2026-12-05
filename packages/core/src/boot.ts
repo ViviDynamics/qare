@@ -117,6 +117,13 @@ export interface BootOutcome {
    * the stack was not contained or its record could not be read.
    */
   lookups?: SinkRecord
+  /**
+   * Why a boot that had to be contained (`requireContainment`, #485) was
+   * refused: the stack could not be contained, so it was not booted as it
+   * is, and nothing of it was left up. Set only on a blocked boot, and only
+   * for that refusal; any other block leaves it absent.
+   */
+  containmentRefused?: string
 }
 
 /** How a booted stack's egress was held (#382). */
@@ -187,6 +194,15 @@ export interface BootOpts {
    * booted uncontained, and the boot says so.
    */
   egressImage?: string
+  /**
+   * The stack must be contained, or not booted at all (#485): where a boot
+   * would otherwise go on uncontained and say why, it is refused instead,
+   * with the reason in `containmentRefused`, after taking down anything of
+   * the stack it started. The plan job's explore boot asks for this, because
+   * the stack runs on the machine that holds the model key. Off by default:
+   * a run's boot goes on uncontained and its evidence says so.
+   */
+  requireContainment?: boolean
   /** How long the stack's resolver has to say where it answers (#382); 30 seconds by default. */
   egressReadyTimeoutMs?: number
   /** Allocates a free host port on loopback, as the run's own is (#454): how a browser stub's relay port is chosen. The OS's by default. */
@@ -584,6 +600,11 @@ async function abandonContainment(app: ComposeApp, isolation: RunIsolation, runC
   return undefined
 }
 
+/** The image a stack's resolver and relay run from (#382): the caller's, or the one the run is in. Empty when there is none. */
+function egressImageOf(opts: Pick<BootOpts, 'egressImage'>): string {
+  return opts.egressImage ?? process.env.QARE_IMAGE_REF ?? ''
+}
+
 /** Contained, the forwards the relay is handed once the stack is up; or why the stack boots as it is; or what blocks the boot. */
 type Contained = { app: ComposeApp; egress: StackEgress; forwards?: RelayPlan[]; browserHosts?: BrowserHost[] } | { blocked: string; logs: string }
 
@@ -607,7 +628,7 @@ async function containStack(
   env: Record<string, string> | undefined,
   timeoutMs: number,
 ): Promise<Contained> {
-  const image = opts.egressImage ?? process.env.QARE_IMAGE_REF ?? ''
+  const image = egressImageOf(opts)
   // With no image to run the resolver from, the stack is not read at all: it boots as it is, and says so.
   if (image === '') return { app, egress: { containment: 'uncontained', reason: NO_EGRESS_IMAGE } }
   const read = await runCompose(['-p', isolation.project, ...composeFiles(app), 'config', '--format', 'json'], EGRESS_CALL_TIMEOUT_MS, env)
@@ -1193,6 +1214,18 @@ export async function bootApp(profile: QaProfile, opts: BootOpts = {}): Promise<
     }
   }
 
+  // A boot that must be contained, with no image to run the resolver from,
+  // is refused before anything is built (#485).
+  const refuse = (reason: string): BootOutcome => ({
+    kind: 'blocked',
+    reason: `the stack could not be contained, so it was not booted: ${reason}`,
+    logs: '',
+    isolation,
+    egress: { containment: 'uncontained', reason },
+    containmentRefused: reason,
+  })
+  if (opts.requireContainment === true && egressImageOf(opts) === '') return refuse(NO_EGRESS_IMAGE)
+
   // The images first, under their own bound (#241): the health deadline
   // below starts only once they are built, so it times the boot alone.
   const unbuilt = await buildImages(app, runCompose, isolation, buildEnv)
@@ -1216,6 +1249,10 @@ export async function bootApp(profile: QaProfile, opts: BootOpts = {}): Promise<
 
   const contained = await containStack(app, profile, opts, runCompose, isolation, env, timeoutMs)
   if ('blocked' in contained) return failed({ kind: 'blocked', reason: contained.blocked, logs: contained.logs, isolation })
+  // Nothing of a stack that could not be contained is up by now: it was
+  // never started, or it was taken down (#408). One that must be contained
+  // stays down (#485).
+  if (opts.requireContainment === true && contained.egress.containment === 'uncontained') return refuse(contained.egress.reason)
   const plain = app
   app = contained.app
   let egress = contained.egress
@@ -1247,6 +1284,7 @@ export async function bootApp(profile: QaProfile, opts: BootOpts = {}): Promise<
     if ('uncontained' in relayed) {
       const left = await abandonContainment(app, isolation, runCompose, env)
       if (left !== undefined) return failed({ kind: 'blocked', reason: `${relayed.uncontained}, and ${left.problem}`, logs: left.logs, isolation, egress })
+      if (opts.requireContainment === true) return refuse(relayed.uncontained)
       app = plain
       egress = { containment: 'uncontained', reason: relayed.uncontained }
       booted = await upStack(app)
