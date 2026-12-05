@@ -1,0 +1,22 @@
+# The egress-app profile (../.qa/config.yml), with exploration turned on
+# (#485): the plan job boots the base app contained, as execute boots a
+# run's. qare's CI runs the plan job's own exploration steps against it
+# (scripts/explore-boot.sh) and holds the boot to a contained stack: the
+# app reaches its declared stub by the vendor's own host name, and neither
+# an undeclared vendor nor a literal address. Everything else is the
+# profile next door.
+flavour: web
+explore: base
+app:
+  boot: { compose: examples/egress-app/compose.yaml, service: web }
+  health: { http: "http://localhost:{{run.app_port}}/up", timeout: 180s }
+  seed: { command: "true" }
+  login: { fixture: fixtures/users.yml, role: reader }
+stubs:
+  - service: billing
+    hosts: ["api.billing-vendor.example"]
+    provided_by: { compose_service: billing-stub }
+visual:
+  widths: [1440]
+  themes: [light]
+suites: []

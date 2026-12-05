@@ -999,23 +999,47 @@ jobs:
       # Boot and seed the base app, then exit, leaving it up. A boot or a
       # seed that fails stops the job by name (rule 6): the profile asked for
       # flows planned against the app, and a plan written blind is not that.
+      #
+      # The stack is contained as execute contains a run's (#382, #408, #485):
+      # internal networks, the run's resolver answering the declared stub
+      # hosts and nothing else, and a relay for the ports it publishes. The
+      # resolver and the relay run from the image this step runs in, named
+      # as execute names it. It runs on the machine that holds the model key,
+      # so it is contained or not booted at all: a stack the boot cannot
+      # contain is not booted (exit 3), the summary says why, and the plan is
+      # written without exploring, as it is with exploration off.
       - name: Boot the base app for the planner
+        id: boot
         if: steps.explore.outputs.explore == 'base'
         shell: bash
         env:
           IMAGE_REF: ${{ steps.explore-image.outputs.digest }}
+          IMAGE_TAG_REF: ${{ steps.explore-image.outputs.ref }}
           PROFILE: ${{ inputs.profile }}
         run: |
           set -euo pipefail
           mapfile -t docker_access < "$RUNNER_TEMP/qare-explore-docker-access"
           mkdir -p .qare-explore
-          if ! docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
-              -v "$PWD:$PWD" -w "$PWD" \
-              "${docker_access[@]}" \
-              "$IMAGE_REF" qare explore boot --profile "$PROFILE" --repo "$PWD" --out .qare-explore; then
+          rm -f .qare-explore/skipped.json .qare-explore/app.json
+          code=0
+          docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
+            -e QARE_IMAGE_REF="$IMAGE_REF" \
+            -e QARE_IMAGE_TAG="$IMAGE_TAG_REF" \
+            -e QARE_IMAGE_DIGEST="$IMAGE_REF" \
+            -v "$PWD:$PWD" -w "$PWD" \
+            "${docker_access[@]}" \
+            "$IMAGE_REF" qare explore boot --profile "$PROFILE" --repo "$PWD" --out .qare-explore || code=$?
+          if [ "$code" -eq 3 ] && reason="$(jq -er '.reason' .qare-explore/skipped.json 2>/dev/null)"; then
+            echo "explored=skipped" >> "$GITHUB_OUTPUT"
+            echo "the base app was not explored: it could not be contained, so it was not booted beside the model key ($reason). The flows are planned from the diff and QA.md, as with exploration off" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "$code" -ne 0 ] || [ "$(jq -r '.contained // false' .qare-explore/app.json 2>/dev/null)" != "true" ]; then
             echo "the base app did not come up for exploration, so nothing was planned; explore-boot.log in the exploration logs says why" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
+          echo "explored=contained" >> "$GITHUB_OUTPUT"
+          echo "the base app explored is contained: its services reach only the stubs the profile declares, and any other name they look up is answered that there is no such host" >> "$GITHUB_STEP_SUMMARY"
       # A running target (#464) is explored where it runs: nothing boots, so
       # this step is handed no docker and no network. It reads the profile
       # and writes app.json with the target's URL and the hosts its pages may
@@ -1042,7 +1066,7 @@ jobs:
       # URL points, and is snapshotted only on the hosts the target declares.
       - name: Serve the app to the planner
         id: serve
-        if: (steps.explore.outputs.explore == 'base' || steps.explore.outputs.explore == 'target')
+        if: (steps.explore.outputs.explore == 'base' || steps.explore.outputs.explore == 'target') && steps.boot.outputs.explored != 'skipped'
         shell: bash
         env:
           IMAGE_REF: ${{ steps.explore-image.outputs.digest }}

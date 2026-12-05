@@ -182,3 +182,74 @@ test("the serve step opens a target where its URL points and holds its snapshots
   const base = ['http:', '//localhost:41377'].join('')
   expect(serveWith({ origin: base, project: 'qare-explore' })).toEqual(['fixture-image', 'qare', 'explore', 'serve', '--app', base, '--port', '0', '--ready', expect.stringContaining('serve.json')])
 })
+
+// #485: the explore boot runs the base stack contained, as execute runs a
+// run's: the step hands qare the image it runs in, which is what the
+// stack's resolver and relay run from. A stack that cannot be contained is
+// not booted beside the model key, and the plan goes on without exploring.
+function bootWith(code: number, wrote: { app?: object; skipped?: object }): { status: number | null; output: string; summary: string; args: string[]; stderr: string } {
+  const dir = temporary()
+  const bin = join(dir, 'bin')
+  mkdirSync(bin)
+  writeFileSync(join(dir, 'qare-explore-docker-access'), '--network\nhost\n')
+  const files = [
+    wrote.app === undefined ? '' : `printf '%s' '${JSON.stringify(wrote.app)}' > "$PWD/.qare-explore/app.json"`,
+    wrote.skipped === undefined ? '' : `printf '%s' '${JSON.stringify(wrote.skipped)}' > "$PWD/.qare-explore/skipped.json"`,
+  ]
+  writeFileSync(join(bin, 'docker'), ['#!/bin/bash', `printf '%s\\0' "$@" > "$QARE_ARGS_FILE"`, ...files, `exit ${code}`].join('\n'), { mode: 0o755 })
+  const result = run(dir, step('Boot the base app for the planner').run!, {
+    PATH: `${bin}:${process.env.PATH ?? ''}`, RUNNER_TEMP: dir, IMAGE_REF: 'ghcr.io/vividynamics/qare-web@sha256:abc', IMAGE_TAG_REF: 'ghcr.io/vividynamics/qare-web:2026.12.9',
+    PROFILE: '.qa', QARE_ARGS_FILE: join(dir, 'docker-args'),
+  })
+  const summary = join(dir, 'summary')
+  return {
+    ...result,
+    summary: readFileSync(summary, { encoding: 'utf8', flag: 'a+' }),
+    args: readFileSync(join(dir, 'docker-args'), 'utf8').split('\0').filter(Boolean),
+  }
+}
+
+test('the explore boot hands qare the image it runs in, so the stack is contained as execute contains it (#485)', () => {
+  const boot = step('Boot the base app for the planner')
+  expect(boot.id).toBe('boot')
+  expect(boot.env).toMatchObject({ IMAGE_REF: '${{ steps.explore-image.outputs.digest }}', IMAGE_TAG_REF: '${{ steps.explore-image.outputs.ref }}' })
+  // The same three execute's run step names: the ref the resolver and relay run from, and its digest and tag together.
+  expect(boot.run).toContain('-e QARE_IMAGE_REF="$IMAGE_REF"')
+  expect(boot.run).toContain('-e QARE_IMAGE_DIGEST="$IMAGE_REF"')
+  expect(boot.run).toContain('-e QARE_IMAGE_TAG="$IMAGE_TAG_REF"')
+  const { status, args, output, summary } = bootWith(0, { app: { origin: ['http:', '//localhost:41377'].join(''), project: 'qare-x', contained: true } })
+  expect(status).toBe(0)
+  const env = args.flatMap((arg, at) => (args[at - 1] === '-e' ? [arg] : []))
+  expect(env).toEqual(expect.arrayContaining(['QARE_IMAGE_REF=ghcr.io/vividynamics/qare-web@sha256:abc', 'QARE_IMAGE_DIGEST=ghcr.io/vividynamics/qare-web@sha256:abc', 'QARE_IMAGE_TAG=ghcr.io/vividynamics/qare-web:2026.12.9']))
+  expect(args.slice(args.indexOf('ghcr.io/vividynamics/qare-web@sha256:abc'))).toEqual(['ghcr.io/vividynamics/qare-web@sha256:abc', 'qare', 'explore', 'boot', '--profile', '.qa', '--repo', expect.any(String), '--out', '.qare-explore'])
+  expect(output.trim()).toBe('explored=contained')
+  expect(summary).toContain('the base app explored is contained')
+})
+
+test('a base app that could not be contained is not explored: the summary says why, serving is skipped, and the plan goes on (#485)', () => {
+  const reason = 'the service web runs with network_mode host, which no network of the stack can contain'
+  const skipped = bootWith(3, { skipped: { reason } })
+  expect(skipped.status).toBe(0)
+  expect(skipped.output.trim()).toBe('explored=skipped')
+  expect(skipped.summary).toContain('the base app was not explored: it could not be contained')
+  expect(skipped.summary).toContain(reason)
+  expect(step('Serve the app to the planner').if).toContain("steps.boot.outputs.explored != 'skipped'")
+  // The plan step explores only when serving named an endpoint, so a skipped serve plans as exploration off does.
+  expect(step('Plan the QA run').env?.EXPLORE_ENDPOINT).toBe('${{ steps.serve.outputs.endpoint }}')
+  // The teardown still reaps whatever the boot built or started.
+  expect(step('Tear down the explored app').if).not.toContain('steps.boot')
+})
+
+test('a boot that fails, or says it is up without saying it is contained, still stops the plan job by name (#485)', () => {
+  for (const [code, wrote] of [
+    [1, {}],
+    // A 3 with no reason written is not a refusal anyone can read: it stops.
+    [3, {}],
+    [0, { app: { origin: ['http:', '//localhost:41377'].join(''), project: 'qare-x' } }],
+  ] as const) {
+    const failed = bootWith(code, wrote)
+    expect(failed.status, JSON.stringify([code, wrote])).toBe(1)
+    expect(failed.output).not.toContain('explored=')
+    expect(failed.summary).toContain('the base app did not come up for exploration')
+  }
+})
