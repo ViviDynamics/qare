@@ -140,18 +140,24 @@ export function signedInExplorationPage(visitor: ExplorationPage, signedIn: Expl
   let current: 'visitor' | 'signedIn' = 'signedIn'
   const at = (): ExplorationPage => (current === 'signedIn' ? signedIn : visitor)
   const sweep = <T>(value: T): T => sweepStrings(value, secrets)
+  // A refusal crosses the channel too, so its words are swept like an answer.
+  const guarded = async <T>(work: () => Promise<T>, swept = true): Promise<T> => {
+    try {
+      const answer = await work()
+      return swept ? sweep(answer) : answer
+    } catch (error) {
+      throw error instanceof Error ? new ExplorationError(sweep(error.message)) : error
+    }
+  }
   return {
-    observe: async () => sweep({ ...(await at().observe()), signedIn: current === 'signedIn' }),
-    snapshot: async () => sweep(await at().snapshot()),
-    navigate: async (url, options) => {
+    observe: () => guarded(async () => ({ ...(await at().observe()), signedIn: current === 'signedIn' })),
+    snapshot: () => guarded(() => at().snapshot()),
+    navigate: (url, options) => {
       current = options?.signedOut === true ? 'visitor' : 'signedIn'
-      try {
-        await at().navigate(url)
-      } catch (error) {
-        throw error instanceof Error ? new ExplorationError(sweep(error.message)) : error
-      }
+      return guarded(() => at().navigate(url))
     },
-    capture: () => at().capture(),
+    // Pixels, which no string sweep reads and the bridge never hands to the model (#377).
+    capture: () => guarded(() => at().capture(), false),
   }
 }
 

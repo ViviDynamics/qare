@@ -92,3 +92,13 @@ test('the bridge offers signedOut on navigate, hands it on, and passes on which 
   const observed = (await rpc(3, 'tools/call', { name: 'observe', arguments: {} })) as { result: { content: { text: string }[] } }
   expect(observed.result.content[0]?.text).toContain('"signedIn":false')
 })
+
+test('a refusal from the signed-in browser is swept too, and a capture comes back as the pixels it was (#488)', async () => {
+  const member = browser('member')
+  member.snapshot = async () => {
+    throw new Error(`the page at /x?pw=${PASSWORD} did not answer`)
+  }
+  const page = signedInExplorationPage(browser('visitor'), member, [PASSWORD])
+  await expect(page.snapshot()).rejects.toThrow('/x?pw=[REDACTED] did not answer')
+  expect((await page.capture()).toString()).toBe('member')
+})
