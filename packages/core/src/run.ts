@@ -3594,8 +3594,8 @@ async function runFlowCheckJob(
     // command check's.
     const who = `suite ${suite.name} at ${checkDir}`
     const swept = {
-      stdout: redactText(textOrBinaryNote(suiteStream(outcome.stdout, truncatedOut), who, 'stdout', truncatedOut ? 'last' : undefined), rules),
-      stderr: redactText(textOrBinaryNote(suiteStream(outcome.stderr, truncatedErr), who, 'stderr', truncatedErr ? 'last' : undefined), rules),
+      stdout: redactText(binaryNote(outcome.stdout, who, 'stdout', truncatedOut ? 'last' : undefined) ?? suiteStream(outcome.stdout, truncatedOut), rules),
+      stderr: redactText(binaryNote(outcome.stderr, who, 'stderr', truncatedErr ? 'last' : undefined) ?? suiteStream(outcome.stderr, truncatedErr), rules),
     }
     await writeFile(join(dir, 'stdout.txt'), swept.stdout)
     await writeFile(join(dir, 'stderr.txt'), swept.stderr)
@@ -4852,19 +4852,20 @@ function suiteOutputTail(stdout: string, stderr: string): string {
 function truncationNote(outcome: CheckOutcome, stream: 'stdout' | 'stderr', who: string): string {
   const text = stream === 'stdout' ? outcome.stdout : outcome.stderr
   const truncated = stream === 'stdout' ? outcome.stdoutTruncated : outcome.stderrTruncated
-  return textOrBinaryNote(truncated === true ? `${text}\n[truncated at 1 MiB]\n` : text, who, stream, truncated === true ? 'first' : undefined)
+  return binaryNote(text, who, stream, truncated === true ? 'first' : undefined) ?? (truncated === true ? `${text}\n[truncated at 1 MiB]\n` : text)
 }
 
 /**
- * A captured stream as it is saved (#470): as it came when it is text, and
- * otherwise a one-line note naming the check, the byte count and that the
- * output was binary. The test is the evidence sweep's own, so a stream this
- * passes is one the sweep can read. Only the saved file changes: the check's
- * outcome was settled from what the command did, before this.
+ * What is saved in place of a captured stream that is not text (#470), or
+ * nothing when the stream is text and is saved as it came: a one-line note
+ * naming the check, the byte count and that the output was binary. The test
+ * is the evidence sweep's own, so a stream this passes is one the sweep can
+ * read. Only the saved file changes: the check's outcome was settled from
+ * what the command did, before this.
  */
-function textOrBinaryNote(text: string, who: string, stream: 'stdout' | 'stderr', kept?: 'first' | 'last'): string {
+function binaryNote(text: string, who: string, stream: 'stdout' | 'stderr', kept?: 'first' | 'last'): string | undefined {
   const bytes = Buffer.from(text, 'utf8')
-  if (decodeText(bytes) !== undefined) return text
+  if (decodeText(bytes) !== undefined) return undefined
   const part = kept === undefined ? '' : ` (the ${kept} 1 MiB of what it wrote)`
   return `[binary output: ${who} wrote ${bytes.length} bytes${part} to ${stream} that are not text (a NUL byte or invalid UTF-8), so this note stands in their place: evidence holds only text and images, and the check's outcome does not rest on this file]\n`
 }

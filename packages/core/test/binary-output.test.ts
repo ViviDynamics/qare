@@ -75,6 +75,22 @@ test('a failing command check keeps its failure when its output is binary (#470)
   await expect(redactEvidenceDir(job.evidenceDir)).resolves.toBeDefined()
 })
 
+test('binary output past the capture limit says which part the count is of, and counts only what the command wrote (#470)', async () => {
+  const job = await makeJob([command('flood', 'head -c 3000000 /dev/zero')])
+
+  const { result } = await runJob(job, BOOT)
+
+  expect(result.criteria[0]?.outcome).toBe('proven')
+  const saved = await readFile(join(job.evidenceDir, 'checks', 'flood', '0', 'stdout.txt'), 'utf8')
+  const count = /wrote (\d+) bytes \(the first 1 MiB of what it wrote\) to stdout /.exec(saved)
+  expect(count).not.toBeNull()
+  // Whole chunks are read until the limit is passed, so the count is at
+  // least the limit, and qare's own truncation marker is not in it.
+  expect(Number(count?.[1]) % 1024).toBe(0)
+  expect(Number(count?.[1])).toBeGreaterThanOrEqual(1024 * 1024)
+  expect(saved).not.toContain('[truncated')
+})
+
 test('a suite that prints NUL bytes saves the note in its stream, and its outcome stands (#470)', async () => {
   const job = await makeJob([{ id: 'suite', text: 'suite', checks: [{ kind: 'flow', suite: 'noisy' }] }])
 
