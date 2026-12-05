@@ -98,6 +98,7 @@ test('the schema types flow actions and the prompt names the element vocabulary'
     'assertText',
     'assertElement',
     'assertUrl',
+    'assertOrder',
     'capture',
     'totp',
     'backupCode',
@@ -273,7 +274,7 @@ test('the flow action kinds the change introduces widen the schema and the promp
 
   const [request] = runner.requests
   expect(request.prompt).toContain(
-    'A flow action is one of open, type, click, choose, waitFor, assertText, assertElement, assertUrl, capture, totp, backupCode, password, magicLink',
+    'A flow action is one of open, type, click, choose, waitFor, assertText, assertElement, assertUrl, assertOrder, capture, totp, backupCode, password, magicLink',
   )
   const schema = JSON.parse(request.outputSchema)
   const kinds =

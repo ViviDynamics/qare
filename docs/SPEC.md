@@ -194,7 +194,7 @@ Judge:
 - Criterion verdicts come from executed results only.
 - Regressions are computed from both sides (#147). `result.json` carries what the base showed for each criterion, so the judge is handed a base wherever a result is judged (`qare run`, `qare judge`, replay, this job), and it alone decides what regressed.
 - A visual check's outcome is computed from its captures and diffs (#143): a difference between base and head fails it, and a capture or a comparison that could not be made leaves it unverified. No model reads a screenshot to decide it.
-- The verifier model gets the criteria, diff and evidence in a fresh context and reports only criteria the evidence does not actually show. Its findings can downgrade a verdict, never upgrade one. A finding fails a criterion only when it names the evidence file, or the diff, that contradicts it; a finding that the evidence is too thin to show the criterion leaves it unverified (#244), because a model's doubt about a check is not an observation that the application is wrong. A verifier that gives no readable answer leaves the criteria it was asked about unverified, so the run blocks rather than passing unchecked.
+- The verifier model gets the criteria, diff and evidence in a fresh context and reports only criteria the evidence does not actually show. Its findings can downgrade a verdict, never upgrade one. A finding fails a criterion only when it names the evidence file, or the diff, that contradicts it; a finding that the evidence is too thin to show the criterion leaves it unverified (#244), because a model's doubt about a check is not an observation that the application is wrong. The verifier is told that evidence of each item being present shows nothing about where it sits, so a criterion about order or position proven without an `assertOrder` is thin evidence (#498). A verifier that gives no readable answer leaves the criteria it was asked about unverified, so the run blocks rather than passing unchecked.
 - A blocked run whose every unverified criterion is one the planner could not plan, whose planned command cannot run without a shell, or whose check could not start at all (the planner named an executable the runner does not have), reports the criteria by name and the check run comes out neutral: the gap is in the planning vocabulary, and nothing was disproven. Any other blocked run — a check that could not reach the app, an environment that would not boot — is a fault and stays red.
 - A planner whose plan the loader rejects through its correction round ends in the same neutral path: the plan command writes every criterion as `unplannable` naming the rejection, and the run reports rather than fails red.
 - The planner plans in batches (#259): `QARE_PLAN_BATCH_SIZE` criteria a model turn, one by default, each turn with its own output budget and its own correction round, merged into one plan that holds every criterion exactly once. A batch that is cut off, errors or is refused marks only its own criteria `unplannable` with the reason, and the other batches' plans are kept; only when no batch could be planned does the whole plan take the neutral path above. Even then each criterion keeps its own batch's reason (#271): the plan step still fails, naming the first batch's reason, for callers that treat that as a failure (ledger ingest, `qare check`), and the error carries every criterion with the reason of the batch it was in, which is what `qare plan` writes; a plan of one batch raises that batch's own error, unchanged. The plan's recorded usage is the sum over every batch, the lost ones included.
@@ -209,6 +209,7 @@ Judge:
 - A command check whose profile command declares a filter and a report format is proven only if its report shows the filter selecting tests: none or all selected leaves the check unverified naming the filter and the counts, and the selected names are saved to evidence, because a whole-suite run does not prove a filtered criterion (#157). A command with no declared filter is proven by exit 0 as before.
 - A suite may take a filter (#376): `filter` names the placeholder of its command that takes a test name or path, and `report` the machine-readable format it prints (the formats a declared command takes), both or neither. This is how a profile declares the project's own test command, run inside its stack (`docker compose -p qare-{{run.id}} ... exec -T <service> <runner> {{test}}`). A plan's suite check then carries `filter`, the test to run, and the planner is told which suites take one and to plan a suite check naming the test that covers a criterion about behaviour before any grep of the source. The plan names only a declared suite and fills only its one placeholder, so the command that runs is the profile's. The value is held in code to one token of letters, digits and `. _ / : * + ? ^ [ ] = , @ -`, never starting with `-`, never absolute and never climbing out with `..`; the plan step corrects and then refuses anything else, the job loader refuses it, and the run refuses it again. A filter on a suite that takes none, or a filtered suite named without one (a ledger `suite:<name>` reference among them), is corrected at the plan step and unverified at run time, and runs nothing. The runner does the selecting, so its report lists only the tests that ran: a passing run whose report cannot be read, or that ran no test, is `unverified` however it exited, and the tests that ran are recorded in `suite.txt` beside the filter.
 - The plan prompt shows every declared suite, whatever its kind, as the flow check that runs it and the command qare then runs, and tells the planner never to copy a suite's command into a command check (#421). The plan step corrects, then refuses, an unplannable reason that says no suite is declared while the profile declares some. While a suite takes a filter, an unplannable reason that does not name that suite is corrected once, after every refusing check has passed: the second answer stands, and if that answer is refused or the turn fails, the first plan is kept (#414).
+- A criterion about order or position (first, second, at the top, sorted, newest first, in title order, read from the criterion as asked and outside its quotes) whose flow asserts only that its items are there is sent back once, after every refusing check has passed, asking for an `assertOrder`, with a position when the criterion names a place, or a `proofNote` saying why none fits (#498). It is a nudge, as for an unnamed filtered suite: whether a criterion is about order is read with a pattern, so the second answer stands, and if that answer is refused or the turn fails, the first plan is kept.
 - A criterion whose evidence can only come into existence through a model-driven session is unplannable: the executing job runs no model, so no check can produce that evidence, and the run publishes evidence only when it ends. Evidence under a declared profile directory is not an exception — a command check reading it is corrected, then refused like any other undeclared input (#168).
 
 ## The `.qa/` profile (per repo)
@@ -624,7 +625,7 @@ names a `suite` runs a browser of its own, which nothing here can audit.
 
 The audit rides the flow's own session, so nothing is driven twice. The page
 is audited where the plan itself declared it settled: after each `open`,
-after each `waitFor`, `assertText`, `assertElement` and `assertUrl` that held, and at the
+after each `waitFor`, `assertText`, `assertElement`, `assertUrl` and `assertOrder` that held, and at the
 end of a flow that passed, skipping a point nothing acted on the page since
 the last one. Each point is audited at every width and theme: the check's own,
 else the profile's `visual` section, by resizing the viewport and emulating
@@ -1787,7 +1788,8 @@ is rejected before anything boots rather than failing halfway through.
 The vocabulary is fixed and small: `open` a URL, `type` a value, `click` an
 element, `choose` an option by its accessible name, `waitFor` an element to
 become visible, `assertText` that a text is visible, `assertElement` that an
-element is visible, `assertUrl` that the page is at a path, and `capture` a
+element is visible, `assertUrl` that the page is at a path, `assertOrder` that
+named items sit in a given order or at given places (#498), and `capture` a
 screenshot as evidence; the two second factor actions (`totp`, `backupCode`)
 and `password`, which types the login role's password from its fixture (#488),
 complete it. A driver declares the actions
@@ -1827,6 +1829,35 @@ does not: a window's URL is a file or application URL whose path is not the
 path `open` takes, so a plan naming `assertUrl` against it is refused at load,
 naming the driver.
 
+`assertOrder` proves where items sit (#498), which an assertion per item never
+can: each one holds in any order, so a list whose order regressed passes them
+all. It names the `role` of the items and their `names` in the order the page
+must show them: `{"action": "assertOrder", "role": "row", "names": ["Renew the
+team's domain", "Write the release notes"], "position": 1}`. Without
+`position` the names must appear in that order, other items allowed between
+them; with it the first name must be that item, counted from one, and each
+next name the item after it, so a criterion that names "the first row" holds
+the list to its start and not only to the two items' relative order. `within`
+names a container by role and accessible name, and the items are counted in
+it rather than on the whole page. The driver only reports its accessibility
+snapshot; the harness reads the order from it, in code. The items are the
+nodes of the role in the container in document order, an item's own items (a
+nested list's) not counted, and a row that holds column headers is a table's
+header, not one of its rows. A name matches an item as a driver reference
+does, in part and with case and spacing aside, against the item's accessible
+name, or the words inside it for an item with none, such as a list item; an
+item the name matches exactly wins over items it is only part of. A name no
+item answers, or a container that is not there, fails the assertion. A name
+two items answer equally, or two containers, leaves the check unverified,
+since the reference does not say which, and so does a driver with no snapshot
+or a snapshot that cannot be read. A list still rendering or sorting is
+waited out: the snapshot is read again until the order holds or five seconds
+pass, and a failed assertion names the item that broke it and the item in its
+place. The snapshot cut to the container is written to the evidence with the
+order asked for and the order read, whatever the assertion came to. Run
+values fill into the names. The browser and Electron drivers declare
+`assertOrder`, both from their snapshots.
+
 The browser is the first driver. A desktop shell, a phone and a native
 application are the same vocabulary against a different tree, and every one of
 those platforms exposes an accessibility tree, so element references stay
@@ -1835,7 +1866,9 @@ never a label a model invented.
 
 Every driver turns its client's accessibility tree into one normalised snapshot
 (#82). A node carries its role from the W3C Core Accessibility API Mappings, its
-accessible name, its value, its states and its children, plus a stable path
+accessible name, its value, the text it carries inline where it has no name
+of its own to show it (a list item's words, #498), its states and its
+children, plus a stable path
 built from roles, names and landmark ancestry, never from a coordinate or a
 generated id. The browser driver maps Playwright's ARIA snapshot onto this
 schema. A flow check writes a snapshot to the evidence at every assertion,

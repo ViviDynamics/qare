@@ -42,6 +42,12 @@ export type FlowAction =
    * is a failed check.
    */
   | { action: 'assertUrl'; path: string; query?: Record<string, string> }
+  /**
+   * Asserts where named items of one role sit (#498): in that order, or, with
+   * a position, as that item of the container and the ones after it. Judged
+   * here from the driver's snapshot. A failed assert is a failed check.
+   */
+  | ({ action: 'assertOrder' } & OrderAssertion)
   /** Takes a screenshot of the page as it stands, as evidence (#70). */
   | { action: 'capture' }
   /** Types the code the harness generates from the profile's seeded secret (#64). */
@@ -54,6 +60,19 @@ export type FlowAction =
    * ever carrying the password.
    */
   | { action: 'password'; element: FlowElement }
+
+/**
+ * What an `assertOrder` holds the page to (#498): the items of `role` in the
+ * container `within` (the whole page without one), with `names` among them
+ * in that order. With `position`, the first name is that item, counted from
+ * one, and each next name the item after it.
+ */
+export interface OrderAssertion {
+  role: string
+  names: string[]
+  within?: { role: string; name: string }
+  position?: number
+}
 
 /**
  * What one driver supports (#70): a plan naming an action the driver lacks is
@@ -268,6 +287,7 @@ const KNOWN_KINDS: readonly string[] = [
   'assertText',
   'assertElement',
   'assertUrl',
+  'assertOrder',
   'capture',
   'totp',
   'backupCode',
@@ -290,6 +310,14 @@ const RECORDING = 'recording.png'
 /** How long an `assertUrl` waits for a redirect to settle, as the drivers' own assertions do (#236). */
 const DEFAULT_ASSERT_TIMEOUT_MS = 5_000
 const DEFAULT_POLL_INTERVAL_MS = 100
+
+/** An `assertOrder` the page did not meet (#498): what failed, with the order it read. */
+class FlowOrderAssertError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'FlowOrderAssertError'
+  }
+}
 
 /** An `assertUrl` the page did not meet (#430): what failed, with the URL it read. */
 class FlowUrlAssertError extends Error {
@@ -341,6 +369,149 @@ export function urlMismatch(observed: string, assertion: { path: string; query?:
   return undefined
 }
 
+/** What an order judged from one snapshot came to (#498), with the items it read and the part of the snapshot it read them in. */
+export interface OrderJudgement {
+  verdict: 'held' | 'failed' | 'undecided'
+  /** Why it failed or could not be decided; empty when it held. */
+  detail: string
+  /** The label of every item of the role in the container, in document order. */
+  observed: string[]
+  /** The snapshot cut to the container, its ancestors kept: the evidence. */
+  scope: SnapshotNode
+}
+
+/** An order assertion as a reader would say it. */
+export function describeOrderAssertion(assertion: OrderAssertion): string {
+  const { role, names, within, position } = assertion
+  const quoted = names.map((name) => JSON.stringify(name)).join(', ')
+  const where = within === undefined ? '' : ` within ${within.role} ${JSON.stringify(within.name)}`
+  if (position === undefined) return `the ${role}s ${quoted} are in that order${where}`
+  if (names.length === 1) return `the ${role} ${quoted} is ${role} ${position}${where}`
+  return `the ${role}s ${quoted} are ${role}s ${position} to ${position + names.length - 1}${where}`
+}
+
+/** Case and runs of spacing aside, as a driver reference matches a name. */
+function folded(text: string): string {
+  return text.replace(/\s+/g, ' ').trim().toLowerCase()
+}
+
+/**
+ * What an item is called (#498): its accessible name, or, for an item with
+ * none (a list item), the words inside it, each named descendant by its name.
+ * A property line the driver adds (`/url`) is not the page's words.
+ */
+function labelOf(node: SnapshotNode): string {
+  if (node.name !== undefined) return node.name
+  return [node.text, ...node.children.filter((child) => !child.role.startsWith('/')).map(labelOf)]
+    .filter((part): part is string => part !== undefined && part !== '')
+    .join(' ')
+}
+
+/** The candidates a name answers: the ones it is exactly, else the ones it is part of. */
+function answering<T>(candidates: readonly T[], name: string, label: (candidate: T) => string): T[] {
+  const wanted = folded(name)
+  const exact = candidates.filter((candidate) => folded(label(candidate)) === wanted)
+  return exact.length > 0 ? exact : candidates.filter((candidate) => folded(label(candidate)).includes(wanted))
+}
+
+/** A row of column headers heads a table; it is not one of its rows of data. */
+function isHeaderRow(node: SnapshotNode): boolean {
+  return node.role === 'row' && node.children.some((child) => child.role === 'columnheader')
+}
+
+function copySubtree(node: SnapshotNode): SnapshotNode {
+  return { ...node, states: { ...node.states }, children: node.children.map(copySubtree) }
+}
+
+/**
+ * Judge an order assertion against one snapshot (#498), in code. A name no
+ * item answers, or a container that is not there, fails: what it named was
+ * not there. A name two items answer equally, or two containers, is
+ * undecided: the reference does not say which.
+ */
+export function orderMismatch(root: SnapshotNode, assertion: OrderAssertion): OrderJudgement {
+  const { role, names, within, position } = assertion
+  let container = root
+  let scope = copySubtree(root)
+  if (within !== undefined) {
+    const found: Array<{ node: SnapshotNode; chain: SnapshotNode[] }> = []
+    const walk = (node: SnapshotNode, chain: SnapshotNode[]): void => {
+      if (node.role === within.role && node.name !== undefined) found.push({ node, chain })
+      for (const child of node.children) walk(child, [...chain, node])
+    }
+    walk(root, [])
+    const matched = answering(found, within.name, (entry) => entry.node.name ?? '')
+    const [only] = matched
+    if (only === undefined || matched.length > 1)
+      return {
+        verdict: only === undefined ? 'failed' : 'undecided',
+        detail: only === undefined ? `no ${within.role} answers ${JSON.stringify(within.name)}` : `${matched.length} ${within.role}s answer ${JSON.stringify(within.name)}, so it does not say which holds the ${role}s`,
+        observed: [],
+        scope,
+      }
+    container = only.node
+    // The container and the chain of ancestors up to the root, nothing else.
+    scope = only.chain.reduceRight<SnapshotNode>((inner, ancestor) => ({ ...ancestor, states: { ...ancestor.states }, children: [inner] }), copySubtree(only.node))
+  }
+  // The items, in document order: an item's own items (a nested list's) are
+  // not counted, and a table's header row is not one of its rows.
+  const items: SnapshotNode[] = []
+  const collect = (node: SnapshotNode): void => {
+    for (const child of node.children) {
+      if (child.role === role) {
+        if (!isHeaderRow(child)) items.push(child)
+        continue
+      }
+      collect(child)
+    }
+  }
+  collect(container)
+  const observed = items.map(labelOf)
+  const where = within === undefined ? 'on the page' : `in ${within.role} ${JSON.stringify(within.name)}`
+  const judged = (verdict: OrderJudgement['verdict'], detail: string): OrderJudgement => ({ verdict, detail, observed, scope })
+  const indexes: number[] = []
+  let ambiguous: string | undefined
+  for (const name of names) {
+    const matched = answering(items.map((_, index) => index), name, (index) => observed[index] ?? '')
+    if (matched.length === 0)
+      return judged(
+        'failed',
+        items.length === 0
+          ? `there is no ${role} ${where}, so none answers ${JSON.stringify(name)}`
+          : `no ${role} answers ${JSON.stringify(name)} ${where} (the ${role}s are ${listed(observed)})`,
+      )
+    if (matched.length > 1) ambiguous ??= `${matched.length} ${role}s answer ${JSON.stringify(name)} ${where}, so it does not say which`
+    indexes.push(matched[0] as number)
+  }
+  if (ambiguous !== undefined) return judged('undecided', ambiguous)
+  for (const [at, index] of indexes.entries()) {
+    const name = names[at] as string
+    if (position !== undefined) {
+      const expected = position - 1 + at
+      if (index === expected) continue
+      if (expected >= items.length)
+        return judged('failed', `there are ${items.length} ${role}s ${where}, so ${JSON.stringify(name)} cannot be ${role} ${expected + 1}`)
+      return judged('failed', `${role} ${expected + 1} is ${JSON.stringify(observed[expected])}, not the one ${JSON.stringify(name)} names, which is ${role} ${index + 1}`)
+    }
+    const before = indexes[at - 1]
+    if (before === undefined || index > before) continue
+    const previous = names[at - 1] as string
+    return judged(
+      'failed',
+      index === before
+        ? `${JSON.stringify(previous)} and ${JSON.stringify(name)} both name ${role} ${index + 1}`
+        : `${JSON.stringify(name)} names ${role} ${index + 1}, which comes before ${role} ${before + 1}, the one ${JSON.stringify(previous)} names`,
+    )
+  }
+  return judged('held', '')
+}
+
+/** At most the first ten labels, quoted, and how many more there are. */
+function listed(labels: readonly string[]): string {
+  const shown = labels.slice(0, 10).map((label) => JSON.stringify(label)).join(', ')
+  return labels.length > 10 ? `${shown} and ${labels.length - 10} more` : shown
+}
+
 function unknownKind(action: FlowAction): string | undefined {
   const kind = (action as { action?: unknown }).action
   return KNOWN_KINDS.includes(String(kind)) ? undefined : String(kind)
@@ -368,6 +539,8 @@ function describeAction(action: FlowAction, index: number): string {
       return `action ${index}: assert the element ${describeElement(action.element)} is visible`
     case 'assertUrl':
       return `action ${index}: assert the page is at ${describeUrlAssertion(action)}`
+    case 'assertOrder':
+      return `action ${index}: assert ${describeOrderAssertion(action)}`
     case 'capture':
       return `action ${index}: capture a screenshot`
     case 'totp':
@@ -594,6 +767,36 @@ export async function runFlowCheck(opts: FlowCheckOpts): Promise<FlowCheckResult
     }
   }
 
+  // An order assertion's evidence (#498): the part of the snapshot it was
+  // judged in, the order it asked for and the order it read, written once,
+  // from the last snapshot read, whatever it came to.
+  const orderRecord = async (index: number, assertion: OrderAssertion, judged: OrderJudgement): Promise<void> => {
+    if (stopped()) return
+    const name = `assert-${index}.json`
+    const findings = nameFindings(judged.scope)
+    const record = {
+      schemaVersion: SNAPSHOT_SCHEMA_VERSION,
+      assertedOrder: {
+        role: assertion.role,
+        names: assertion.names,
+        ...(assertion.within === undefined ? {} : { within: assertion.within }),
+        ...(assertion.position === undefined ? {} : { position: assertion.position }),
+      },
+      observed: judged.observed,
+      snapshot: judged.scope,
+      findings,
+    }
+    const serialized = `${JSON.stringify(record, null, 2)}\n`
+    try {
+      await writeFile(join(outDir, name), redactLog === undefined ? serialized : redactLog(serialized))
+      evidence.push(name)
+      log.push(`snapshot ${name}: ${judged.scope.path}, ${judged.observed.length} ${assertion.role}s read in order: ${listed(judged.observed)}`)
+      for (const finding of findings) log.push(finding)
+    } catch (error) {
+      log.push(`snapshot failed: ${String(error)}`)
+    }
+  }
+
   // The element actions a locator repair may act on (#83): the assertion
   // kinds are absent on purpose. A repair never touches what a check asserts,
   // and an `open` or `capture` names no element at all.
@@ -646,6 +849,33 @@ export async function runFlowCheck(opts: FlowCheckOpts): Promise<FlowCheckResult
           const mismatch = urlMismatch(observed, current)
           if (mismatch === undefined) return `action ${index}: assert the page is at ${describeUrlAssertion(current)}: it is, at ${observed}`
           if (Date.now() >= deadline || stopped()) throw new FlowUrlAssertError(`assert failed: ${mismatch} (it read ${observed})`)
+          await new Promise((resolve) => setTimeout(resolve, pollIntervalMs))
+        }
+      }
+      case 'assertOrder': {
+        // The driver only reports its snapshot; where the items sit is
+        // decided here, in code (#498). A list still rendering or sorting is
+        // waited out as a redirect is, and the assertion fails with the
+        // order it last read.
+        if (page.snapshot === undefined) throw new FlowAssertUndecidedError('the driver exposes no accessibility snapshot, so the order cannot be read')
+        const deadline = Date.now() + assertTimeoutMs
+        for (;;) {
+          let root: SnapshotNode
+          try {
+            root = await page.snapshot()
+          } catch (error) {
+            throw new FlowAssertUndecidedError(`the snapshot could not be read: ${String(error)}`, { cause: error })
+          }
+          const judged = orderMismatch(root, current)
+          if (judged.verdict === 'held') {
+            await orderRecord(index, current, judged)
+            return `action ${index}: assert ${describeOrderAssertion(current)}: they are`
+          }
+          if (Date.now() >= deadline || stopped()) {
+            await orderRecord(index, current, judged)
+            if (judged.verdict === 'failed') throw new FlowOrderAssertError(`assert failed: ${judged.detail}`)
+            throw new FlowAssertUndecidedError(judged.detail)
+          }
           await new Promise((resolve) => setTimeout(resolve, pollIntervalMs))
         }
       }
@@ -763,7 +993,7 @@ export async function runFlowCheck(opts: FlowCheckOpts): Promise<FlowCheckResult
   let auditError: string | undefined
   let actedSinceAudit = false
   const ACTS_ON_PAGE: readonly string[] = ['open', 'type', 'click', 'choose', 'totp', 'backupCode', 'password']
-  const SETTLES_PAGE: readonly string[] = ['open', 'waitFor', 'assertText', 'assertElement', 'assertUrl']
+  const SETTLES_PAGE: readonly string[] = ['open', 'waitFor', 'assertText', 'assertElement', 'assertUrl', 'assertOrder']
   const auditAt = async (point: number): Promise<void> => {
     if (a11y === undefined || !actedSinceAudit || auditError !== undefined || stopped()) return
     actedSinceAudit = false
@@ -824,6 +1054,16 @@ export async function runFlowCheck(opts: FlowCheckOpts): Promise<FlowCheckResult
         reason = redactLog === undefined ? error.message : redactLog(error.message)
         log.push(`action ${index}: ${error.message}`)
         await snapshotAt(index)
+        await recorder?.sample()
+        failureScreenshot = await screenshot(FAILURE_SCREENSHOT)
+        break
+      }
+      if (action.action === 'assertOrder' && error instanceof FlowOrderAssertError) {
+        // The order it read is the evidence, already saved beside the
+        // snapshot; the reason names where it broke (#498).
+        outcome = 'failed'
+        reason = redactLog === undefined ? error.message : redactLog(error.message)
+        log.push(`action ${index}: ${error.message}`)
         await recorder?.sample()
         failureScreenshot = await screenshot(FAILURE_SCREENSHOT)
         break

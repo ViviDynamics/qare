@@ -289,6 +289,7 @@ const VERIFIER_INSTRUCTIONS = [
   'Say which kind of problem it is. kind "contradicted": an evidence file, or the diff, shows the criterion is NOT met; name that file (or "diff") in "evidence". It downgrades the criterion to failed. Omit kind when the evidence simply does not show the criterion, for example a check that looked for a name where the criterion states a relationship: that downgrades the criterion to unverified. Doubt about a check is never "contradicted".',
   'Findings naming criteria you were not given are dropped: your output can never upgrade a verdict or create a criterion.',
   'When a criterion was proven by a filtered test command, check that the evidence shows the filter actually selecting tests: a report whose filter selected nothing, or the whole suite, exercised the criterion only by accident. Say so with kind "unexercised".',
+  'For a criterion about order or position (first, second, sorted, newest first), evidence that each item is present shows nothing about where it sits: unless an assertOrder in the action log held the items in order, that is evidence too thin to show the criterion, so omit kind.',
   'Answer with {"findings": [{"criterionId": string, "problem": string, "kind": "contradicted"_OR_"unexercised"_OR_omit, "evidence": string_ONLY_WITH_contradicted}]}. An empty list changes nothing.',
 ]
 

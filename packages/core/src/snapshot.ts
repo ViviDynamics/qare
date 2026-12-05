@@ -19,6 +19,11 @@ export interface SnapshotNode {
   name?: string
   /** The node's value, for roles that carry one (a textbox's text, a slider's reading). */
   value?: string
+  /**
+   * The text the node carries inline (#498), as in `- listitem: Buy milk`: a
+   * list item has no accessible name, and its words are what tell it apart.
+   */
+  text?: string
   /** Every other state the tree reported (`checked`, `pressed`, `level`, ...). */
   states: Record<string, boolean | number | string>
   /** The stable path from the snapshot root to this node, roles and names only. */
@@ -131,10 +136,13 @@ function parseEntries(entries: unknown[], parentPath: string): SnapshotNode[] {
   for (const entry of entries) {
     if (typeof entry === 'object' && entry !== null) {
       for (const [line, nested] of Object.entries(entry)) {
-        parsed.push({
-          node: parseAttrLine(line, parentPath),
-          nested: Array.isArray(nested) ? nested : [],
-        })
+        const node = parseAttrLine(line, parentPath)
+        // Text inline after the role is the node's own words (#498), a
+        // number the YAML reads as one included. A property line (`/url: ...`)
+        // is the driver's, never the page's text.
+        const inline = typeof nested === 'string' || typeof nested === 'number' || typeof nested === 'boolean' ? String(nested).trim() : ''
+        if (inline !== '' && !node.role.startsWith('/')) node.text = inline
+        parsed.push({ node, nested: Array.isArray(nested) ? nested : [] })
       }
     } else if (typeof entry === 'string' && entry.trim() !== '') {
       parsed.push({ node: parseAttrLine(entry, parentPath), nested: [] })

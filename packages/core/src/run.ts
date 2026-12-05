@@ -4066,6 +4066,9 @@ function mapFlowStrings(action: FlowActionStep, map: (value: string, field: stri
       return { ...action, value: map(action.value, 'value') }
     case 'assertText':
       return { ...action, text: map(action.text, 'text') }
+    case 'assertOrder':
+      // An item the run itself created carries a run value in its name (#498).
+      return { ...action, names: action.names.map((name, index) => map(name, `names[${index}]`)) }
     case 'assertUrl': {
       // The path and each query value may name a run value (#430): the page
       // a step lands on is often one the run itself created.
