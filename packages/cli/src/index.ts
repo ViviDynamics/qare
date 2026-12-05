@@ -35,6 +35,7 @@ import {
   BUILTIN_REDACTION_RULES,
   BROWSER_FLOW_DRIVER,
   loadProfile,
+  loginSecrets,
   browserlessFlavour,
   flowDriverFor,
   plannerAddress,
@@ -571,7 +572,7 @@ async function redactionRulesFor(profileDir: string | undefined, out: Writer): P
     // that publishes evidence, judge included: the verifier reads the diff,
     // and the diff carries the profile change that seeds them (#64).
     const login = profile.app?.login
-    return [...redactionRules(profile.redact), ...valueRules([login?.totp?.secret, login?.backupCode?.value])]
+    return [...redactionRules(profile.redact), ...valueRules(loginSecrets(login))]
   } catch (error) {
     if (!(error instanceof ProfileMissingError)) throw error
     out.write(`no usable .qa/ profile at ${profileDir}, so only the built-in redaction rules apply\n`)
@@ -634,9 +635,23 @@ async function redactionRulesForRun(
   return rules
 }
 
+/**
+ * The password sign-in a plan may use (#488): the login role, and what the
+ * form takes beside the password, when the fixture gives the role a
+ * password. The identifier crosses only when the profile's own rules leave
+ * it as it is; the password never does.
+ */
+function plannerLogin(profile: QaProfile | undefined): { login?: { role: string; identifier?: string } } {
+  const login = profile?.app?.login
+  if (login?.account?.password === undefined) return {}
+  const identifier = login.account.identifier
+  const shown = identifier !== undefined && redactText(identifier, [...redactionRules(profile?.redact), ...valueRules(loginSecrets(login))]) === identifier
+  return { login: { role: login.role, ...(shown ? { identifier } : {}) } }
+}
+
 function profileRules(profile: QaProfile): readonly RedactionRule[] {
   const login = profile.app?.login
-  return [...redactionRules(profile.redact), ...valueRules([login?.totp?.secret, login?.backupCode?.value])]
+  return [...redactionRules(profile.redact), ...valueRules(loginSecrets(login))]
 }
 
 async function rulesOf(profileDir: string, resources?: string): Promise<readonly RedactionRule[]> {
@@ -825,7 +840,7 @@ async function planCommand(argv: string[], out: Writer, err: Writer): Promise<nu
         if (prProfilePath !== undefined)
           out.write(`planning with the pull request's profile at ${profilePath}, read as data: nothing in it runs while planning\n`)
         const login = profile.app?.login
-        const redacted = redactText(diff, valueRules([login?.totp?.secret, login?.backupCode?.value]))
+        const redacted = redactText(diff, valueRules(loginSecrets(login)))
         if (redacted !== diff) out.write("the profile's seeded values are redacted from the diff before planning\n")
         diff = redacted
       } catch (error) {
@@ -868,7 +883,7 @@ async function planCommand(argv: string[], out: Writer, err: Writer): Promise<nu
     // A command crosses to the model, so the seeded values are swept from it
     // here, as they are from the diff (#64); the plan step sweeps the
     // built-in and profile rules itself.
-    const seeded = valueRules([profile?.app?.login?.totp?.secret, profile?.app?.login?.backupCode?.value])
+    const seeded = valueRules(loginSecrets(profile?.app?.login))
     const declaredSuites: PlanSuite[] = (profile?.suites ?? []).map((suite) => ({
       name: suite.name,
       kind: suite.kind,
@@ -892,13 +907,21 @@ async function planCommand(argv: string[], out: Writer, err: Writer): Promise<nu
     let mcpSources: McpSource[] = []
     let mcpServer: McpToolServer | undefined
     let bridge: ExplorationBridge | undefined
+    // The login role the explored browser is signed in as (#488), as the
+    // channel's first observe says; absent, the app is explored signed out.
+    let signedInAs: string | undefined
     try {
       if (exploreEndpoint !== undefined) {
         // A channel that does not answer stops the plan by name (rule 6):
         // the profile asked for flows planned against the app, and a plan
         // written blind would read as one that looked.
         try {
-          await requestExplorationTool(exploreEndpoint, 'observe')
+          const first = (await requestExplorationTool(exploreEndpoint, 'observe')) as { signedIn?: unknown } | undefined
+          const role = profile?.app?.login?.role
+          if (first?.signedIn === true && role !== undefined) {
+            signedInAs = role
+            out.write(`${exploredApp} is explored signed in as the login role ${role}, and signed out when the planner asks\n`)
+          }
         } catch (error) {
           throw new Error(`the exploration channel at ${exploreEndpoint} does not answer, so ${exploredApp} cannot be explored: ${error instanceof Error ? error.message : String(error)}`)
         }
@@ -950,12 +973,23 @@ async function planCommand(argv: string[], out: Writer, err: Writer): Promise<nu
         // How the app is addressed (#267): a running target's URL, a client
         // build's driver, or the address of the app the run boots (#264).
         ...plannerAddress(profile),
-        ...(profile?.instructions ? { qaMd: profile.instructions } : {}),
+        // QA.md often gives the login's password for a flow to type (#488):
+        // it is swept here with the other seeded values, and a flow types it
+        // with a password action instead.
+        ...(profile?.instructions ? { qaMd: redactText(profile.instructions, seeded) } : {}),
+        ...plannerLogin(profile),
         ...(profile?.redact === undefined ? {} : { redact: profile.redact }),
         ...(profile?.commands === undefined ? {} : { commands: profile.commands }),
         ...(explored === undefined
           ? {}
-          : { exploration: { endpoint: explored.url, tools: explored.tools, explored: () => explored.explored() } }),
+          : {
+              exploration: {
+                endpoint: explored.url,
+                tools: explored.tools,
+                explored: () => explored.explored(),
+                ...(signedInAs === undefined ? {} : { signedInAs }),
+              },
+            }),
         ...(mcpServer === undefined
           ? {}
           : {
@@ -1006,7 +1040,7 @@ async function planCommand(argv: string[], out: Writer, err: Writer): Promise<nu
       // the seeded values, before the file is written for the workflow to
       // upload (#93, #52).
       const login = profile?.app?.login
-      const rules = [...redactionRules(profile?.redact), ...valueRules([login?.totp?.secret, login?.backupCode?.value])]
+      const rules = [...redactionRules(profile?.redact), ...valueRules(loginSecrets(login))]
       await writeFile(mcpPath, mcpRecordsFile(mcpRecords, rules), 'utf8')
       out.write(`recorded ${mcpRecords.length} host tool calls; ${mcpPath}\n`)
     }

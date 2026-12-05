@@ -109,7 +109,20 @@ export interface PlanInputs {
      * and both must be ones the session was actually served.
      */
     explored?: () => readonly ExploredPage[]
+    /**
+     * The login role the channel's browser is signed in as (#488), when the
+     * serve side signed it in through the app's password form; absent, the
+     * app is explored signed out.
+     */
+    signedInAs?: string
   }
+  /**
+   * The profile's password sign-in (#488): the role a flow signs in as and
+   * what it types beside the password. Given, a flow may type the role's
+   * password with a `password` action, which the harness fills from the
+   * fixture; the password itself never reaches the prompt.
+   */
+  login?: { role: string; identifier?: string }
   /**
    * The host's registered MCP servers (#93), as the plan step's model session
    * reaches them: one tool server the harness serves, where each registered
@@ -488,7 +501,7 @@ const TOOL_DESCRIPTIONS: Record<ExplorationTool, string> = {
   capture: 'a screenshot',
 }
 
-function explorationPrompt(allowlist: readonly string[], held: boolean): string {
+function explorationPrompt(allowlist: readonly string[], held: boolean, signedInAs?: string): string {
   const described = allowlist.map((tool) => `${EXPLORATION_BRIDGE_ALIAS}__${tool} (${TOOL_DESCRIPTIONS[tool as ExplorationTool]})`)
   const describedAll =
     described.length <= 1 ? (described[0] ?? '') : `${described.slice(0, -1).join(', ')} and ${described.at(-1)}`
@@ -506,6 +519,15 @@ function explorationPrompt(allowlist: readonly string[], held: boolean): string 
           'does not show it here: mark that criterion unplannable, naming what is missing, rather than naming an element you were not shown.',
         ]
       : []),
+    ...(signedInAs === undefined
+      ? []
+      : [
+          `The exploring browser is signed in as the profile's login role, ${signedInAs}, so it shows the pages only a signed-in user reaches.`,
+          'Navigate with "signedOut": true to open a page in a second browser that is not signed in, as a visitor sees it: the sign-in',
+          'form, say, which a signed-in browser is often sent away from. observe says which browser the page is in. A planned flow always',
+          'starts signed out: a flow that acts on a page only a signed-in user reaches first signs in through the sign-in form, with the',
+          'elements a signed-out snapshot of that form showed, and then opens the page.',
+        ]),
   ].join('\n')
 }
 
@@ -1034,6 +1056,13 @@ function prompt(inputs: PlanInputs, correction?: string): string {
           'A totp action types the second-factor code the harness generates from the profile\'s seeded login.totp secret:',
           '{"action":"totp","element":{"role":"textbox","name":"Verification code"}}. A backupCode action types the profile\'s seeded',
           'backup code the same way. Never write a secret, a code or a recovery value into the plan: the profile seeds them.',
+          ...(inputs.login === undefined
+            ? []
+            : [
+                `A password action types the password of the profile's login role, ${inputs.login.role}, which the harness reads from the profile's`,
+                'fixture when the flow runs: {"action":"password","element":{"role":"textbox","name":"Password"}}. You are never shown that password',
+                `and never write it into the plan: a flow that signs in types ${inputs.login.identifier === undefined ? "the role's email or username" : JSON.stringify(inputs.login.identifier)} with a type action and the password with a password action.`,
+              ]),
           ...(inputs.flowActions?.length
             ? [
                 `The change under test introduces the flow actions ${inputs.flowActions.join(', ')}: plan them as`,
@@ -1059,7 +1088,7 @@ function prompt(inputs: PlanInputs, correction?: string): string {
     ...(inputs.exploration === undefined
       ? []
       : [
-          explorationPrompt(inputs.exploration.tools ?? EXPLORATION_TOOLS, inputs.exploration.explored !== undefined),
+          explorationPrompt(inputs.exploration.tools ?? EXPLORATION_TOOLS, inputs.exploration.explored !== undefined, inputs.exploration.signedInAs),
           '',
         ]),
     ...(inputs.mcp === undefined ? [] : [mcpPrompt(inputs.mcp.servers), '']),

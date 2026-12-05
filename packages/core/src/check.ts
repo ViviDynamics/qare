@@ -10,7 +10,7 @@ import type { ReadMail } from './mailbox.js'
 import { startMcpToolServer, startRegisteredMcpSources, mcpRecordsFile, type McpCallRecord, type McpSource, type McpToolServer } from './mcp.js'
 import { PLAN_SCHEMA_VERSION, type Plan } from './plan.js'
 import { NO_DIFF, planFailureDetail, planFailureReason, planRun } from './plan-step.js'
-import { ProfileMissingError, loadProfile, type QaProfile } from './profile.js'
+import { ProfileMissingError, loadProfile, loginSecrets, type QaProfile } from './profile.js'
 import { redactText, redactionRules, valueRules } from './redact.js'
 import type { RunResult } from './result.js'
 import { runJob, type FlowSessionFactory } from './run.js'
@@ -253,7 +253,7 @@ async function planOrReport(
       const login = profile.app?.login
       await writeFile(
         join(evidenceDir, 'mcp-calls.jsonl'),
-        mcpRecordsFile(records, [...redactionRules(profile.redact), ...valueRules([login?.totp?.secret, login?.backupCode?.value])]),
+        mcpRecordsFile(records, [...redactionRules(profile.redact), ...valueRules(loginSecrets(login))]),
       )
     }
   }

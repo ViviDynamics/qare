@@ -3,7 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { resolve } from 'node:path'
-import { FileLedgerStore, loadProfile, loadResult, mainPassesPath, parseFleetConfig, parseMainPasses, redactionRules, RUN_VERDICTS, valueRules, VERSION, type DismissedFinding, type MainPasses } from '@qare/core'
+import { FileLedgerStore, loadProfile, loadResult, loginSecrets, mainPassesPath, parseFleetConfig, parseMainPasses, redactionRules, RUN_VERDICTS, valueRules, VERSION, type DismissedFinding, type MainPasses } from '@qare/core'
 import { GitHubClient, GitHubClientError } from './github.js'
 import { GitHubQaAssetsPusher, QA_ASSETS_BRANCH } from './qa-assets.js'
 import { fileRefusalStubs, GitHubStubIssuePoster } from './stub-issues.js'
@@ -392,7 +392,7 @@ async function mainFindingsCommand(argv: string[], out: Writer): Promise<number>
   const profileDir = flags.string('profile') || undefined
   const profile = profileDir === undefined ? undefined : await loadProfile(resolve(profileDir))
   const login = profile?.app?.login
-  const rules = [...redactionRules(profile?.redact), ...valueRules([login?.totp?.secret, login?.backupCode?.value])]
+  const rules = [...redactionRules(profile?.redact), ...valueRules(loginSecrets(login))]
   const client = new GitHubClient({
     repository: flags.string('repository'),
     apiRoot: flags.string('api-root'),

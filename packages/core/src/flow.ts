@@ -48,6 +48,12 @@ export type FlowAction =
   | { action: 'totp'; element: FlowElement }
   /** Types the profile's seeded backup code, where the app accepts one (#64). */
   | { action: 'backupCode'; element: FlowElement }
+  /**
+   * Types the password of the profile's login role, read from its fixture
+   * (#488): a flow signs in through the app's password form without the plan
+   * ever carrying the password.
+   */
+  | { action: 'password'; element: FlowElement }
 
 /**
  * What one driver supports (#70): a plan naming an action the driver lacks is
@@ -100,6 +106,12 @@ export class FlowAssertUndecidedError extends Error {
   }
 }
 
+/**
+ * What a password sign-in came to (#488): where it landed, or why the page
+ * was not signed in. A reason names pages and fields, never the account.
+ */
+export type PasswordSignInOutcome = { signedIn: true; at: string } | { signedIn: false; reason: string }
+
 /** What a capture is asked beside the profile's masks, which the driver holds itself. */
 export interface FlowCaptureOpts {
   /**
@@ -143,6 +155,14 @@ export interface FlowPage {
    * Optional; the exploration channel (#87, #377) reads it, and a flow does not.
    */
   observe?: () => Promise<{ url: string; title: string }>
+  /**
+   * Sign in through the app's password form, from where the page stands
+   * (#488): the page's own password field, or the one a "Sign in" or "Log
+   * in" link there opens, filled with the account and submitted. Optional;
+   * exploration signs its browser in with it, and a flow does not, since a
+   * flow signs in through the actions its plan names.
+   */
+  passwordSignIn?: (account: { identifier: string; password: string }) => Promise<PasswordSignInOutcome>
   /**
    * The URL the page is at, as the driver reports it (#430): what an
    * `assertUrl` is judged against, in the harness's own code. Optional: a
@@ -192,6 +212,11 @@ export interface FlowCheckOpts {
    * without the secret the profile seeds.
    */
   totp?: FlowTotpConfig
+  /**
+   * The password of the profile's login role, from its fixture (#488). A
+   * `password` action without it is unverified before anything runs.
+   */
+  password?: string
   /** Every code the harness generated, so the caller can sweep them from the evidence (#64). */
   generatedCodes?: string[]
   /** Whether a code the flow did not generate itself — a mail-borne one — is already on the page (#64). */
@@ -246,6 +271,7 @@ const KNOWN_KINDS: readonly string[] = [
   'capture',
   'totp',
   'backupCode',
+  'password',
 ]
 
 /**
@@ -348,6 +374,8 @@ function describeAction(action: FlowAction, index: number): string {
       return `action ${index}: totp code generated from the profile's seeded secret and typed into ${describeElement(action.element)}`
     case 'backupCode':
       return `action ${index}: backup code from the profile's seeded value typed into ${describeElement(action.element)}`
+    case 'password':
+      return `action ${index}: the login role's password from the profile's fixture typed into ${describeElement(action.element)}`
   }
 }
 
@@ -361,7 +389,7 @@ function describeAction(action: FlowAction, index: number): string {
  * is unverified, never failed: the criterion says nothing about the change.
  */
 export async function runFlowCheck(opts: FlowCheckOpts): Promise<FlowCheckResult> {
-  const { actions, page, trace, outDir, tracesDir, redactLog, masks, totp, generatedCodes, codesOnPage = false, now = Date.now, a11y, recording, signal } = opts
+  const { actions, page, trace, outDir, tracesDir, redactLog, masks, totp, password, generatedCodes, codesOnPage = false, now = Date.now, a11y, recording, signal } = opts
   const assertTimeoutMs = opts.assertTimeoutMs ?? DEFAULT_ASSERT_TIMEOUT_MS
   const pollIntervalMs = opts.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS
   const stopped = (): boolean => signal?.aborted === true
@@ -395,6 +423,16 @@ export async function runFlowCheck(opts: FlowCheckOpts): Promise<FlowCheckResult
     return {
       outcome: 'unverified',
       reason: 'the flow types a backup code, but the profile declares no login.backupCode value; the alternative factor cannot run without a seeded code',
+      evidence: [],
+    }
+  }
+
+  // The password comes from the fixture, never the plan (#488): a profile
+  // whose fixture names none leaves the flow nothing to type.
+  if (password === undefined && actions.some((action) => action.action === 'password')) {
+    return {
+      outcome: 'unverified',
+      reason: "the flow types the login role's password, but the profile's login fixture names no password for that role",
       evidence: [],
     }
   }
@@ -559,7 +597,7 @@ export async function runFlowCheck(opts: FlowCheckOpts): Promise<FlowCheckResult
   // The element actions a locator repair may act on (#83): the assertion
   // kinds are absent on purpose. A repair never touches what a check asserts,
   // and an `open` or `capture` names no element at all.
-  const REPAIRABLE_ACTIONS: readonly string[] = ['type', 'click', 'choose', 'waitFor', 'totp', 'backupCode']
+  const REPAIRABLE_ACTIONS: readonly string[] = ['type', 'click', 'choose', 'waitFor', 'totp', 'backupCode', 'password']
 
   // One action, driven through the seam. Both the plan's own drive and a
   // repaired re-drive land here, and everything the switch touches — the
@@ -659,6 +697,13 @@ export async function runFlowCheck(opts: FlowCheckOpts): Promise<FlowCheckResult
         await page.type(current.element, value)
         break
       }
+      case 'password':
+        // A secret like any other the flow types (#78): its field is
+        // concealed in every capture from the moment before it is typed, or
+        // captures are withheld where the driver cannot conceal it.
+        await conceal(current.element, index)
+        await page.type(current.element, password!)
+        break
     }
     return undefined
   }
@@ -717,7 +762,7 @@ export async function runFlowCheck(opts: FlowCheckOpts): Promise<FlowCheckResult
   const audits: A11yFlowAudit[] = []
   let auditError: string | undefined
   let actedSinceAudit = false
-  const ACTS_ON_PAGE: readonly string[] = ['open', 'type', 'click', 'choose', 'totp', 'backupCode']
+  const ACTS_ON_PAGE: readonly string[] = ['open', 'type', 'click', 'choose', 'totp', 'backupCode', 'password']
   const SETTLES_PAGE: readonly string[] = ['open', 'waitFor', 'assertText', 'assertElement', 'assertUrl']
   const auditAt = async (point: number): Promise<void> => {
     if (a11y === undefined || !actedSinceAudit || auditError !== undefined || stopped()) return

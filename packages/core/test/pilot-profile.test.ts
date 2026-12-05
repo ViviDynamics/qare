@@ -17,6 +17,8 @@ test('the pilot admin console example profile loads with the expected shape', as
     fixture: 'fixtures/users.yml',
     role: 'admin',
     totp: { secret: 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ', digits: 6, period: 30, algorithm: 'SHA1' },
+    // The fixture's account for the role (#488): an email, and no password in this example.
+    account: { identifier: 'admin@pilot.example' },
   })
 
   expect(profile.stubs).toEqual([

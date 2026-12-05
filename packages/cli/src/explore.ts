@@ -5,10 +5,13 @@ import {
   bootedAppOrigin,
   detectExecution,
   explorationPageOf,
+  signedInExplorationPage,
+  sweepStrings,
   isolateRun,
   isolatedHealthUrl,
   substituteValues,
   loadProfile,
+  loginSecrets,
   makePlaywrightFlowSession,
   mintRunValues,
   redactionRules,
@@ -18,6 +21,7 @@ import {
   stopApp,
   valueRules,
   type BootOpts,
+  type ExplorationPage,
   type FlowPage,
   type QaProfile,
   type RunIsolation,
@@ -59,9 +63,11 @@ const USAGE = [
   '  The app is booted contained or not at all: a stack it cannot contain is not booted, skipped.json',
   '  says why, and it exits 3.',
   '  For a target profile (explore: target) it boots nothing, and app.json names the target and its hosts',
-  'qare explore serve --app <url> --port <port> [--hosts <host,...>] [--host <addr>] [--ready <file>]',
+  'qare explore serve --app <url> --port <port> [--hosts <host,...>] [--profile <dir>] [--host <addr>] [--ready <file>]',
   '  drive a browser on the app and serve the exploration channel (#87) until stopped;',
-  '  with --hosts, a page is snapshotted only while it stands on one of them',
+  '  with --hosts, a page is snapshotted only while it stands on one of them;',
+  "  with --profile, a second browser is signed in through the app's password form as app.login's role,",
+  '  and the planner explores signed in unless it asks for a page signed out',
 ].join('\n')
 
 /**
@@ -123,7 +129,7 @@ async function exploreBoot(argv: string[], out: Writer, err: Writer, deps: Explo
   const booted: QaProfile = { ...profile, app }
   // Written before the boot, so a boot that fails half way is still reaped.
   await writeFile(join(outDir, EXPLORE_ISOLATION_FILE), `${JSON.stringify(isolation, null, 2)}\n`, 'utf8')
-  const rules = [...redactionRules(profile.redact), ...valueRules([app.login?.totp?.secret, app.login?.backupCode?.value])]
+  const rules = [...redactionRules(profile.redact), ...valueRules(loginSecrets(app.login))]
   const log: string[] = []
   const say = async (): Promise<void> => {
     await writeFile(join(outDir, EXPLORE_BOOT_LOG), redactText(log.join('\n'), rules), 'utf8')
@@ -209,27 +215,79 @@ async function exploreServe(argv: string[], out: Writer, deps: ExploreDeps): Pro
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`--port takes a port from 1 to 65535 (0 for any free one), not ${JSON.stringify(portText)}`)
   const host = value(argv, '--host') ?? '127.0.0.1'
   const ready = value(argv, '--ready')
+  const profilePath = value(argv, '--profile')
+  const login = profilePath === undefined ? undefined : await loginToExplore(resolve(profilePath))
 
-  const session = await (deps.session ?? playwrightSession)()
+  const opening = deps.session ?? playwrightSession
+  const sessions: ExploreSession[] = []
   try {
-    const page = explorationPageOf(session.page, app, hosts === undefined ? {} : { hosts })
+    const visitor = await opening()
+    sessions.push(visitor)
+    const onApp = (session: ExploreSession): ExplorationPage => explorationPageOf(session.page, app, hosts === undefined ? {} : { hosts })
+    let page = onApp(visitor)
     // The page stands on the app before the channel answers, so the first
     // observe tells the planner's side where the app is. A booted app is
     // named by its origin, so that is its root; a target opens where its URL
     // points (#464).
     await page.navigate(new URL(app).href)
+    // Behind a password sign-in (#488): a second browser is signed in here,
+    // by qare, with the role the profile names, and the planner explores it.
+    // The account never crosses the channel, and the reason a sign-in failed
+    // names pages and fields only.
+    let signIn: { signedIn: string } | { notSignedIn: string } | undefined
+    if (login !== undefined && 'skipped' in login) signIn = { notSignedIn: login.skipped }
+    else if (login !== undefined) {
+      const member = await opening()
+      sessions.push(member)
+      const signed = onApp(member)
+      await signed.navigate(new URL(app).href)
+      const outcome =
+        member.page.passwordSignIn === undefined
+          ? { signedIn: false as const, reason: 'the browser driver cannot sign in through a form' }
+          : await member.page
+              .passwordSignIn({ identifier: login.identifier, password: login.password })
+              .catch((error: unknown) => ({ signedIn: false as const, reason: `the sign-in did not complete: ${error instanceof Error ? error.message : String(error)}` }))
+      if (outcome.signedIn) {
+        page = signedInExplorationPage(page, signed, [login.password])
+        signIn = { signedIn: login.role }
+      } else signIn = { notSignedIn: sweepStrings(outcome.reason, [login.password]) }
+    }
+    if (signIn !== undefined)
+      out.write(
+        'signedIn' in signIn
+          ? `signed in through the app's password form as the login role ${signIn.signedIn}: the planner explores signed in, and signed out when it asks\n`
+          : `not signed in, so the planner explores signed out: ${signIn.notSignedIn}\n`,
+      )
     const server = await startExplorationServer(page, { host, port })
     try {
-      if (ready !== undefined) await writeFile(resolve(ready), `${JSON.stringify({ endpoint: server.url })}\n`, 'utf8')
+      if (ready !== undefined) await writeFile(resolve(ready), `${JSON.stringify({ endpoint: server.url, ...signIn })}\n`, 'utf8')
       out.write(`serving the exploration channel for ${new URL(app).origin} at ${server.url}\n`)
       await (deps.stopped ?? untilSignalled())
     } finally {
       await server.close().catch(() => {})
     }
   } finally {
-    await session.dispose().catch(() => {})
+    await Promise.all(sessions.map((session) => session.dispose().catch(() => {})))
   }
   return 0
+}
+
+/**
+ * The account exploration signs in with (#488): `app.login`'s role, read from
+ * the profile's fixture. A profile with no `app.login` signs nothing in; one
+ * whose fixture gives the role no identifier or no password says so, and the
+ * planner explores signed out.
+ */
+async function loginToExplore(profileDir: string): Promise<{ role: string; identifier: string; password: string } | { skipped: string } | undefined> {
+  const profile = await loadProfile(profileDir)
+  const login = profile.app?.login
+  if (login === undefined) return undefined
+  const { identifier, password } = login.account ?? {}
+  if (identifier === undefined || password === undefined)
+    return {
+      skipped: `the login fixture ${login.fixture} gives the role ${login.role} no ${identifier === undefined ? 'email or username' : 'password'} to sign in with`,
+    }
+  return { role: login.role, identifier, password }
 }
 
 async function playwrightSession(): Promise<ExploreSession> {

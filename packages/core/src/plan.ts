@@ -644,6 +644,7 @@ export const FLOW_ACTION_KINDS = [
   'capture',
   'totp',
   'backupCode',
+  'password',
 ] as const
 
 /**
@@ -754,6 +755,12 @@ function parseFlowAction(value: unknown, base: string, extraFlowActions: readonl
     case 'backupCode': {
       const element = parseFlowElement(value.element, `${base}.element`)
       return { action: 'backupCode', element }
+    }
+    case 'password': {
+      // The element only: the password is the login fixture's, typed at run
+      // time, so no plan carries it (#488).
+      const element = parseFlowElement(value.element, `${base}.element`)
+      return { action: 'password', element }
     }
     default:
       throw new Error(`unreachable: ${String(kind)} was validated against the vocabulary above`)

@@ -40,7 +40,7 @@ export {
   loadResult,
   parseResult,
 } from './result.js'
-export { ProfileMissingError, ProfileValidationError, isCommandBoot, loadProfile, pathOnTarget, validateProfileConfig } from './profile.js'
+export { ProfileMissingError, ProfileValidationError, isCommandBoot, loadProfile, loginSecrets, pathOnTarget, validateProfileConfig } from './profile.js'
 export type { CommandBoot, ComposeBoot, ProfileBoot } from './profile.js'
 export {
   BUILTIN_REDACTION_RULES,
@@ -59,6 +59,8 @@ export type { EvidenceRedaction, ProfileRedaction, RedactionRule } from './redac
 export type {
   QaProfile,
   ProfileApp,
+  ProfileLogin,
+  ProfileLoginAccount,
   ProfileTarget,
   ProfileStub,
   ProfileVisual,
@@ -137,6 +139,8 @@ export {
   sandboxEnvironment,
   startExplorationServer,
   explorationPageOf,
+  signedInExplorationPage,
+  sweepStrings,
   untrustedToolResult,
   ExplorationError,
 } from './explore.js'
@@ -286,7 +290,7 @@ export type { ProfileUx } from './profile.js'
 export type { ProfileFindings } from './profile.js'
 export { ADVISORY_DISMISS_COMMAND, ADVISORY_PROMOTE_COMMAND, renderAdvisorySection } from './advisory-comment.js'
 export { FlowAssertUndecidedError, runFlowCheck, runSuiteCheck } from './flow.js'
-export type { FlowAction, FlowCaptureOpts, FlowElement, FlowPage, FlowTrace, FlowCheckOpts, FlowCheckResult, FlowTotpConfig, FlowDriverCapabilities } from './flow.js'
+export type { FlowAction, FlowCaptureOpts, FlowElement, FlowPage, FlowTrace, FlowCheckOpts, FlowCheckResult, FlowTotpConfig, FlowDriverCapabilities, PasswordSignInOutcome } from './flow.js'
 export { ApngError, assembleApng, splitApng, type ApngFrame } from './apng.js'
 export {
   RECORDING_FRAME_TIMEOUT_MS,

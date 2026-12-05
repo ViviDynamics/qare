@@ -42,7 +42,8 @@ export interface ExplorationBridge {
 const TOOL_LIST = [
   {
     name: 'observe',
-    description: 'Where the page stands: its path on the app, its URL and its title.',
+    description:
+      'Where the page stands: its path on the app, its URL and its title, and, when exploration signed in with the profile\'s login, whether this is the signed-in browser.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
@@ -53,10 +54,14 @@ const TOOL_LIST = [
   },
   {
     name: 'navigate',
-    description: 'Open a page of the app, by path (/settings) or by an absolute URL on the app.',
+    description:
+      'Open a page of the app, by path (/settings) or by an absolute URL on the app. When exploration signed in with the profile\'s login, the page opens signed in unless signedOut is true.',
     inputSchema: {
       type: 'object',
-      properties: { url: { type: 'string', description: 'a path on the app, or an absolute URL on it' } },
+      properties: {
+        url: { type: 'string', description: 'a path on the app, or an absolute URL on it' },
+        signedOut: { type: 'boolean', description: 'true opens the page in a browser that is not signed in, as a visitor sees it: the sign-in form, say' },
+      },
       required: ['url'],
       additionalProperties: false,
     },
@@ -80,10 +85,12 @@ export function startExplorationBridge(
   // Where the app is: the origin the page stood on when the bridge first
   // asked. The serve side opens the app before it answers, so that is the
   // app itself, and every path the session names resolves on it.
-  const observe = async (): Promise<{ page?: string; url: string; title: string }> => {
-    const answer = (await requestExplorationTool(endpoint, 'observe')) as { url?: unknown; title?: unknown }
+  const observe = async (): Promise<{ page?: string; url: string; title: string; signedIn?: boolean }> => {
+    const answer = (await requestExplorationTool(endpoint, 'observe')) as { url?: unknown; title?: unknown; signedIn?: unknown }
     const at = typeof answer?.url === 'string' ? answer.url : ''
     const title = typeof answer?.title === 'string' ? answer.title : ''
+    // Whether the page is the signed-in browser's (#488), when the serve side signed one in.
+    const signedIn = typeof answer?.signedIn === 'boolean' ? { signedIn: answer.signedIn } : {}
     let parsed: URL | undefined
     try {
       parsed = new URL(at)
@@ -92,7 +99,7 @@ export function startExplorationBridge(
     }
     if (origin === undefined && parsed !== undefined && (parsed.protocol === 'http:' || parsed.protocol === 'https:')) origin = parsed.origin
     const page = parsed !== undefined && parsed.origin === origin ? `${parsed.pathname}${parsed.search}` : undefined
-    return { ...(page === undefined ? {} : { page }), url: at, title }
+    return { ...(page === undefined ? {} : { page }), url: at, title, ...signedIn }
   }
 
   const call = async (name: string, args: Record<string, unknown>): Promise<unknown> => {
@@ -121,8 +128,10 @@ export function startExplorationBridge(
           throw new ExplorationError('navigate takes a path on the app, or an absolute URL on it')
         }
         if (resolved.origin !== origin) throw new ExplorationError(`navigate stays on the app being explored, ${origin}: ${resolved.origin} is not it`)
-        await requestExplorationTool(endpoint, 'navigate', { url: resolved.href })
-        return { page: `${resolved.pathname}${resolved.search}` }
+        if (args.signedOut !== undefined && typeof args.signedOut !== 'boolean') throw new ExplorationError('navigate takes signedOut as true or false')
+        const signedOut = args.signedOut === true
+        await requestExplorationTool(endpoint, 'navigate', { url: resolved.href, ...(signedOut ? { signedOut } : {}) })
+        return { page: `${resolved.pathname}${resolved.search}`, ...(signedOut ? { signedOut } : {}) }
       }
       default:
         throw new ExplorationError(`the exploration channel serves ${EXPLORATION_BRIDGE_TOOLS.join(', ')}, and not ${JSON.stringify(name)}`)

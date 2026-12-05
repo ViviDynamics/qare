@@ -56,10 +56,12 @@ IMAGE_REF="$image" IMAGE_TAG_REF="$image" PROFILE="$profile" step 'Boot the base
 # Contained as execute contains a run's stack (#485), and it says so.
 [ "$(output explored)" = "contained" ] || { echo "the boot step did not say the base app is contained" >&2; exit 1; }
 jq -e '.contained == true' .qare-explore/app.json > /dev/null || { echo "app.json does not say the base app is contained" >&2; exit 1; }
-IMAGE_REF="$image" step 'Serve the app to the planner'
+IMAGE_REF="$image" PROFILE="$profile" step 'Serve the app to the planner'
 container="$(output container)"
 endpoint="$(output endpoint)"
 [ -n "$endpoint" ] || { echo "the serve step named no endpoint" >&2; exit 1; }
+# Its fixture gives the login role no password (#488), so nothing is signed in and the summary says why.
+jq -e '.notSignedIn | test("no password")' .qare-explore/serve.json > /dev/null || { echo "the serve step did not say why it explores signed out: $(cat .qare-explore/serve.json)" >&2; exit 1; }
 origin="$(jq -er '.origin' .qare-explore/app.json)"
 project="$(jq -er '.project' .qare-explore/isolation.json)"
 echo "explore boot: the base app is up at $origin (project $project), served to the planner at $endpoint"
@@ -167,3 +169,85 @@ if [ -n "$(docker ps -q --filter "label=com.docker.compose.project=$project")" ]
   exit 1
 fi
 echo "explore boot: the teardown step took the contained stack, its resolver and its relay down"
+
+# Behind a password sign-in (#488): the serve step signs a browser in
+# through the app's own form with app.login's role from the fixture, the
+# planner is shown a page only a signed-in user reaches, a flow that signs in
+# through the form and acts on that page is kept, and the password reaches
+# neither the plan, the prompt, the channel nor the logs.
+password_profile="examples/password-app/explore"
+password="$(sed -n 's/^  password: //p' "$password_profile/fixtures/users.yml")"
+[ -n "$password" ] || { echo "the password example's fixture names no password" >&2; exit 1; }
+rm -rf .qare-explore
+mkdir -p "$work"
+container=""
+trap teardown EXIT
+PROFILE="$password_profile" step 'Read whether the profile explores'
+[ "$(output explore)" = "base" ] || { echo "the profile switch did not turn exploration on for $password_profile" >&2; exit 1; }
+IMAGE_REF="$image" IMAGE_TAG_REF="$image" PROFILE="$password_profile" step 'Boot the base app for the planner'
+[ "$(output explored)" = "contained" ] || { echo "the boot step did not say $password_profile is contained" >&2; exit 1; }
+IMAGE_REF="$image" PROFILE="$password_profile" step 'Serve the app to the planner'
+container="$(output container)"
+endpoint="$(output endpoint)"
+project="$(jq -er '.project' .qare-explore/isolation.json)"
+[ "$(jq -r '.signedIn // empty' .qare-explore/serve.json)" = "owner" ] || {
+  echo "the serve step did not sign in as the login role owner: $(cat .qare-explore/serve.json)" >&2
+  docker logs "$container" >&2 || true
+  exit 1
+}
+grep -qF 'signed in as the login role owner' "$GITHUB_STEP_SUMMARY" || { echo "the summary does not say the planner explores signed in" >&2; exit 1; }
+# A page only a signed-in user reaches, shown to the planner, by the real browser.
+curl -fsS -X POST "$endpoint/navigate" -d '{"url":"'"$(jq -er '.origin' .qare-explore/app.json)"'/exports"}' > /dev/null
+exports="$(curl -fsS -X POST "$endpoint/snapshot")"
+export_at="$(printf '%s' "$exports" | jq -er '[.. | objects | select(.role == "button" and .name == "Export my tasks") | .path][0]')"
+# The sign-in form, from the browser that is not signed in.
+curl -fsS -X POST "$endpoint/navigate" -d '{"url":"'"$(jq -er '.origin' .qare-explore/app.json)"'/signin","signedOut":true}' > /dev/null
+signin="$(curl -fsS -X POST "$endpoint/snapshot")"
+field_at() { printf '%s' "$signin" | jq -er --arg role "$1" --arg name "$2" '[.. | objects | select(.role == $role and .name == $name) | .path][0]'; }
+email_at="$(field_at textbox Email)"
+password_at="$(field_at textbox Password)"
+button_at="$(field_at button 'Sign in')"
+echo "explore boot: signed in, the planner was shown $export_at on /exports, and the signed-out sign-in form"
+
+printf '[{"id":"c1","text":"clicking Export my tasks on the Exports page, signed in as the owner, queues an export"}]\n' > "$work/criteria.json"
+printf 'diff --git a/.qa/QA.md b/.qa/QA.md\n+type %s\n' "$password" > "$work/change.diff"
+signed_plan="$(jq -cn --arg e "$email_at" --arg p "$password_at" --arg b "$button_at" --arg x "$export_at" '{schemaVersion: "1", criteria: [{id: "c1", text: "clicking Export my tasks on the Exports page, signed in as the owner, queues an export", checks: [{kind: "flow", name: "sign in and export", actions: [
+  {action: "open", url: "/signin"},
+  {action: "type", element: {role: "textbox", name: "Email", at: $e, page: "/signin"}, value: "owner@password-app.test"},
+  {action: "password", element: {role: "textbox", name: "Password", at: $p, page: "/signin"}},
+  {action: "click", element: {role: "button", name: "Sign in", at: $b, page: "/signin"}},
+  {action: "open", url: "/exports"},
+  {action: "click", element: {role: "button", name: "Export my tasks", at: $x, page: "/exports"}},
+  {action: "assertText", text: "Export queued."}]}]}]}')"
+calls='[["navigate",{"url":"/signin","signedOut":true}],["snapshot",{}],["navigate",{"url":"/exports"}],["snapshot",{}]]'
+printf '#!/bin/sh\nexec node %s %s %s "$@"\n' "$root/packages/cli/test/fixtures/fake-nare-explore.mjs" "$root/$work/seen-signed.json" "'$signed_plan'" > "$work/nare"
+chmod +x "$work/nare"
+docker run --rm --network host -u "$(id -u):$(id -g)" -e HOME=/tmp -e FAKE_NARE_CALLS="$calls" \
+  -v "$root:$root" -w "$root" \
+  "$image" qare plan --criteria "$work/criteria.json" --diff "$work/change.diff" --out "$work/signed.json" \
+  --nare "$root/$work/nare" --profile "$password_profile" --explore "$endpoint" > "$work/plan.log" 2>&1 || { cat "$work/plan.log" >&2; exit 1; }
+jq -e --arg x "$export_at" --arg p "$password_at" '
+  .criteria[0].unplannable == null
+  and .criteria[0].checks[0].actions[2] == {action: "password", element: {role: "textbox", name: "Password", at: $p, page: "/signin"}}
+  and .criteria[0].checks[0].actions[5].element == {role: "button", name: "Export my tasks", at: $x, page: "/exports"}' "$work/signed.json" > /dev/null || {
+  echo "the plan did not keep the flow that signs in and acts on the signed-in page, with its pages and paths" >&2
+  cat "$work/signed.json" >&2
+  exit 1
+}
+echo "explore boot: a flow that signs in through the form and clicks a signed-in page's button was kept, with each page and snapshot path"
+docker logs "$container" > "$work/serve.log" 2>&1
+for file in "$work/signed.json" "$work/seen-signed.json" "$work/plan.log" "$work/serve.log" .qare-explore/explore-boot.log .qare-explore/serve.json "$GITHUB_STEP_SUMMARY"; do
+  if grep -qF -- "$password" "$file"; then
+    echo "the fixture's password reached $file" >&2
+    exit 1
+  fi
+done
+jq -e '.prompt | contains("A password action types the password")' "$work/seen-signed.json" > /dev/null || { echo "the prompt did not offer the password action" >&2; exit 1; }
+echo "explore boot: the password is in neither the plan, the prompt, the channel's answers, the boot log nor the serve log"
+trap - EXIT
+teardown
+if [ -n "$(docker ps -q --filter "label=com.docker.compose.project=$project")" ]; then
+  echo "the teardown step left the explored app's project $project running" >&2
+  exit 1
+fi
+echo "explore boot: the teardown step took the password example down"

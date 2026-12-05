@@ -1,5 +1,5 @@
 import { readFile, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 import { parse as parseYaml } from 'yaml'
 import { A11Y_IMPACTS, A11Y_STANDARDS, type A11yAccepted, type A11yImpact, type ProfileA11y } from './a11y.js'
 import { parseDurationMs, shellCharacter } from './duration.js'
@@ -26,6 +26,33 @@ export interface ProfileLogin {
   totp?: ProfileLoginTotp
   /** A seeded recovery code, for apps that accept one instead of the rotating code (#64). */
   backupCode?: { value: string }
+  /**
+   * The role's account as the fixture names it (#488): what it signs in with,
+   * and its password. Read by `loadProfile` from the fixture file, never from
+   * config.yml; absent when the fixture is not there, does not parse, or has
+   * no entry for the role. The password is a QA-only value the seed plants:
+   * qare types it (exploration's own sign-in, a flow's `password` action)
+   * and sweeps it from everything a model reads or a run publishes.
+   */
+  account?: ProfileLoginAccount
+}
+
+export interface ProfileLoginAccount {
+  /** What the sign-in form takes beside the password: the entry's email, else its username, else its login. */
+  identifier?: string
+  password?: string
+}
+
+/**
+ * Every value the profile seeds for its sign-in that must never be published
+ * or reach a model (#64, #488): the second factor's secret, its backup code,
+ * and the login role's password. Swept wherever evidence is written and
+ * wherever text crosses to a model.
+ */
+export function loginSecrets(login: ProfileLogin | undefined): string[] {
+  return [login?.totp?.secret, login?.backupCode?.value, login?.account?.password].filter(
+    (value): value is string => typeof value === 'string' && value !== '',
+  )
 }
 
 /** A boot from the repository's own compose file: the service that is the app. */
@@ -668,8 +695,57 @@ export async function loadProfile(dir: string, shared?: { resources?: string }):
   // no app.login, one that signs in through OIDC, keeps none, and a target
   // profile has none. Every stub is a compose service the profile names
   // (#416), so nothing is read from a stubs directory and none is required.
-  if (profile.app?.login !== undefined) await requireBootResource(dir, shared?.resources, 'fixtures', 'fixtures', 'the .qa/ fixtures directory app.login names')
+  const login = profile.app?.login
+  if (login !== undefined) {
+    await requireBootResource(dir, shared?.resources, 'fixtures', 'fixtures', 'the .qa/ fixtures directory app.login names')
+    const account = await readLoginAccount(login, [dir, ...(shared?.resources === undefined ? [] : [shared.resources])])
+    if (account !== undefined && profile.app !== undefined) profile.app = { ...profile.app, login: { ...login, account } }
+  }
   return { instructions, ...profile }
+}
+
+/**
+ * The login role's account from its fixture (#488). The fixture is the
+ * profile's own file, beside config.yml or in the shared `.qa/` root, and a
+ * path that leaves both is never read. It is read leniently: a fixture that
+ * is not there, does not parse, or has no entry for the role leaves the
+ * profile as it loaded before, only with nothing to type or sweep.
+ */
+async function readLoginAccount(login: ProfileLogin, roots: string[]): Promise<ProfileLoginAccount | undefined> {
+  for (const root of roots) {
+    const path = resolve(root, login.fixture)
+    const inside = relative(resolve(root), path)
+    if (inside === '' || inside.startsWith('..') || isAbsolute(inside)) continue
+    let text: string
+    try {
+      text = await readFile(path, 'utf8')
+    } catch {
+      continue
+    }
+    let parsed: unknown
+    try {
+      parsed = parseYaml(text)
+    } catch {
+      return undefined
+    }
+    return accountOf(parsed, login.role)
+  }
+  return undefined
+}
+
+function accountOf(fixture: unknown, role: string): ProfileLoginAccount | undefined {
+  let entry: unknown
+  if (isRecord(fixture) && Object.prototype.hasOwnProperty.call(fixture, role)) entry = fixture[role]
+  else {
+    const candidates = isRecord(fixture) ? Object.values(fixture).flatMap((value) => (Array.isArray(value) ? value : [value])) : Array.isArray(fixture) ? fixture : []
+    entry = candidates.find((candidate) => isRecord(candidate) && candidate.role === role)
+  }
+  if (!isRecord(entry)) return undefined
+  const text = (value: unknown): string | undefined => (typeof value === 'string' && value !== '' ? value : typeof value === 'number' ? String(value) : undefined)
+  const identifier = text(entry.email) ?? text(entry.username) ?? text(entry.login)
+  const password = text(entry.password)
+  if (identifier === undefined && password === undefined) return undefined
+  return { ...(identifier === undefined ? {} : { identifier }), ...(password === undefined ? {} : { password }) }
 }
 
 export function validateProfileConfig(config: unknown): QaProfile {

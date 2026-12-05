@@ -20,7 +20,7 @@ import { normaliseAriaSnapshot } from './snapshot.js'
  */
 export const ELECTRON_FLOW_DRIVER: FlowDriverCapabilities = {
   name: 'electron',
-  actions: ['open', 'type', 'click', 'choose', 'waitFor', 'assertText', 'assertElement', 'capture', 'totp', 'backupCode'],
+  actions: ['open', 'type', 'click', 'choose', 'waitFor', 'assertText', 'assertElement', 'capture', 'totp', 'backupCode', 'password'],
   evidence: ['screenshot', 'trace', 'console', 'recording'],
   checks: [],
 }
