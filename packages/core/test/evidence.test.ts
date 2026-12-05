@@ -714,3 +714,15 @@ test('the names a contained stack looked up before it failed are shown, and refu
   expect(body).toContain('- `refused: missing stub: db.crash-app.example:unknown (dns)`')
   expect(body).not.toContain('which refused the run')
 })
+
+test('a head stack that did not come up refused no run, even in a run the base\'s lookups refused (#487, #407)', () => {
+  const body = renderComment({
+    ...result('refused', [{ id: 'c1', outcome: 'unverified', reason: 'compose up exited 1' }]),
+    boot: CRASHED,
+    egress: { containment: 'contained', declared: [], undeclared: ['db.crash-app.example'] },
+    base: { ref: 'origin/main', status: 'executed', egress: { containment: 'contained', declared: [], undeclared: ['ledger.base-only.example'] } },
+  })
+  expect(body).toContain("At the head, the booted stack ran contained")
+  expect(body).toContain("Before it stopped, it looked up a name no stub declares, which the run's resolver refused: a lookup the app needed may be why it did not come up.\n\n- `refused: missing stub: db.crash-app.example:unknown (dns)`")
+  expect(body).toContain("It looked up a name no stub declares, which refused the run:\n\n- `refused: missing stub: ledger.base-only.example:unknown (dns)`")
+})
