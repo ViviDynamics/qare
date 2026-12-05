@@ -1256,9 +1256,13 @@ async function judgeCommand(argv: string[], out: Writer, err: Writer): Promise<n
     // rules are read once the result is: a result of several apps is swept
     // with the rules of every app it checked (#55).
     const rules = await redactionRulesForRun(flag(argv, '--profile'), loaded.profiles, out)
-    // Nothing ran on a refused run, so there is no evidence for the verifier
-    // to read and a model call would be spent on nothing.
-    const verify = runnerSpec === 'nare' && loaded.verdict !== 'refused'
+    // Every proven criterion goes to the verifier, whatever the verdict
+    // (#496): a run refused after its checks ran (an undeclared host, read
+    // from the egress record once they are done) carries outcomes its checks
+    // decided. Only a refused run with nothing proven, one refused before it
+    // executed, has nothing for the verifier to read, and needs no plan.
+    const refused = loaded.verdict === 'refused'
+    const verify = runnerSpec === 'nare' && (!refused || loaded.criteria.some((criterion) => criterion.outcome === 'proven'))
     if (verify && (planPath === undefined || (diffPath === undefined && !noDiff)))
       throw new Error(
         'qare judge checks proven criteria with the verifier, which needs --plan <path> (for the criteria text) and --diff <path>, or --no-diff when no change is under review; pass --runner none to judge without it',
@@ -1295,7 +1299,10 @@ async function judgeCommand(argv: string[], out: Writer, err: Writer): Promise<n
     // key alone.
     // A run with no comment for findings to ride (#294: a run on the default
     // branch) asks for no review: --no-advisory spends no model turn on one.
-    const result = verify && !argv.includes('--no-advisory')
+    // A refused run asks for no review either (SPEC: the advisory review): its
+    // verifier answers for the criteria, and nothing about it is a screen to
+    // look at for a pull request that cannot merge on it.
+    const result = verify && !refused && !argv.includes('--no-advisory')
       ? await reviewAdvisory(judged, { argv, binary, evidenceDir, texts, rules, profiles: loaded.profiles, err })
       : judged
     await mkdir(outDir, { recursive: true })
