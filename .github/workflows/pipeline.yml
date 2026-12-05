@@ -2431,6 +2431,10 @@ jobs:
             --result judged/judged-result.json \
             --pr "$PR_NUMBER" --sha "$HEAD_SHA" --artifact-url "$EVIDENCE_URL" \
             --evidence evidence --metrics judged/metrics.json "${dismissed[@]}" "${excluded[@]}" "${blocked[@]}" "${summary[@]}"
+          # Its output reaches the runner as it is: a blocked verdict prints
+          # one warning annotation naming the verdict, the counts and the
+          # comment (#476), because a blocked run stays green. Nothing else
+          # in this job prints one, and no verdict changes how the job ends.
           # The verdict is on the pull request: the report job must not
           # replace it, whatever fails after this (#203).
           echo "posted=true" >> "$GITHUB_OUTPUT"

@@ -127,7 +127,10 @@ each criterion with the kind of check planned for it or why it is unplannable,
 and the execute job's gives the outcome counts and the table before judging.
 All of it is redacted like the comment, its text is code spans, and none of it
 changes a job's or the check's conclusion (docs/pipeline.md, "Where the report
-is"). The standing report's metrics section states how many of the recorded criterion
+is"). A blocked run stays green, so the publish job gives it one
+warning annotation on the run (#476): the verdict, the outcome counts and the
+comment's URL, escaped as workflow command data, and no criterion text or
+reason. No other verdict has one. The standing report's metrics section states how many of the recorded criterion
 outcomes were proven or failed, as a rate, and each job's median wall clock
 over the latest ten runs beside the ten before (#381), read from the `jobs`
 publish adds to the run's metrics record.
