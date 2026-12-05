@@ -5,6 +5,7 @@ import {
   judgeExecuted,
   judgedResult,
   judgeRun,
+  loadResult,
   prepareVerifierInputs,
   runVerifier,
   toSideResults,
@@ -756,4 +757,112 @@ test('the judged result carries that exploration did not run, so the comment can
   }
   expect((await judgeExecuted(executed, { texts: {}, diff: NO_DIFF, planExploreSkipped: true })).result.planExploreSkipped).toBe(true)
   expect((await judgeExecuted(executed, { texts: {}, diff: NO_DIFF })).result).not.toHaveProperty('planExploreSkipped')
+})
+
+// Everything the execute step records that the comment, the check run and the
+// stub issue step read survives judging (#487): the head stack's egress and
+// boot records, the client build, the host requirements, and each criterion's
+// repairs, cache marker, mail and advisory audit note.
+const HEAD_EGRESS = { containment: 'contained' as const, declared: ['objects.storage.test'], undeclared: ['ledger.head-only.example'] }
+const BASE_EGRESS = { containment: 'contained' as const, declared: ['objects.storage.test'], undeclared: [] }
+const HEAD_BOOT = {
+  services: [
+    { service: 'web', state: 'exited', exitCode: 1, log: 'services/web.log', tail: ['booting', 'cannot resolve ledger.head-only.example'] },
+    { service: 'db', state: 'running', health: 'healthy', log: 'services/db.log' },
+  ],
+}
+
+function everyExecutedField(): RunResult {
+  return parseResultFixture({
+    schemaVersion: RESULT_SCHEMA_VERSION,
+    verdict: 'passed',
+    criteria: [
+      {
+        id: 'c1',
+        outcome: 'proven',
+        evidence: ['head/checks/c1/0/flow.json'],
+        text: 'The receipt reaches the customer.',
+        base: { outcome: 'proven', evidence: ['base/checks/c1/0/flow.json'] },
+        repairs: [{ check: 'checkout', action: 2, reference: 'button "Pay"', repaired: 'button "Pay now"', identity: 'same role and form', status: 'applied' }],
+        cached: true,
+        a11y: { new: 0, existing: 1, accepted: 0, reported: 0, uncompared: 0, advisory: 1 },
+        a11yAdvisory: 'the planner inferred this audit and the base has no profile',
+        mail: [{ check: 'receipt', from: 'shop@example.test', subject: 'Your receipt', excerpt: 'Thanks for your order', links: ['/orders/1'] }],
+      },
+    ],
+    job: { id: 'pr-487' },
+    client: {
+      driver: 'electron',
+      executable: 'dist/app',
+      comparison: 'base',
+      artefact: { path: 'dist/app.zip', kind: 'zip', source: 'built', sha256: 'a'.repeat(64) },
+      base: { path: 'dist/app.zip', kind: 'zip', source: 'prebuilt' },
+      egress: 'contained',
+    },
+    base: { ref: 'origin/main', status: 'executed', egress: BASE_EGRESS },
+    egress: HEAD_EGRESS,
+    boot: HEAD_BOOT,
+    environment: { execution: 'containerised', versions: { qare: VERSION, node: process.versions.node, nareContract: NARE_CONTRACT } },
+    requirements: { os: 'linux', cell: true, display: true },
+    startedAt: '2026-12-05T10:00:00.000Z',
+    finishedAt: '2026-12-05T10:05:00.000Z',
+  })
+}
+
+function parseResultFixture(value: unknown): RunResult {
+  return loadResult(JSON.stringify(value))
+}
+
+test('a judged result keeps the head side\'s egress exactly as the executed result recorded it (#487)', async () => {
+  const executed: RunResult = {
+    schemaVersion: RESULT_SCHEMA_VERSION,
+    verdict: 'refused',
+    criteria: [{ id: 'c1', outcome: 'proven', evidence: ['head/checks/c1/0/stdout.txt'], base: { outcome: 'proven' } }],
+    base: { ref: 'origin/main', status: 'executed', egress: BASE_EGRESS },
+    egress: HEAD_EGRESS,
+  }
+  const { result } = await judgeExecuted(executed, { texts: {}, diff: NO_DIFF })
+  expect(result.verdict).toBe('refused')
+  expect(result.egress).toEqual(HEAD_EGRESS)
+  expect(result.base?.egress).toEqual(BASE_EGRESS)
+})
+
+test('a judged result keeps the head side\'s boot record exactly as the executed result recorded it (#487)', async () => {
+  const executed: RunResult = {
+    schemaVersion: RESULT_SCHEMA_VERSION,
+    verdict: 'blocked',
+    criteria: [{ id: 'c1', outcome: 'unverified', reason: 'compose up exited 1' }],
+    boot: HEAD_BOOT,
+  }
+  const { result } = await judgeExecuted(executed, { texts: {}, diff: NO_DIFF })
+  expect(result.boot).toEqual(HEAD_BOOT)
+})
+
+test('a run judged with nothing to change comes back exactly as it executed, every field kept (#487)', async () => {
+  const executed = everyExecutedField()
+  const { result } = await judgeExecuted(executed, { texts: { c1: 'The receipt reaches the customer.' }, diff: NO_DIFF })
+  expect(result).toEqual(executed)
+})
+
+test('a criterion the verifier failed keeps what its checks recorded beside the reason (#487)', async () => {
+  const executed = everyExecutedField()
+  const { result } = await judgeExecuted(executed, {
+    texts: { c1: 'The receipt reaches the customer.' },
+    diff: NO_DIFF,
+    verifier: scriptedVerifier(JSON.stringify({ findings: [{ criterionId: 'c1', problem: 'the receipt names the wrong order', kind: 'contradicted', evidence: 'head/checks/c1/0/flow.json' }] })),
+  })
+  const { outcome, reason, ...kept } = result.criteria[0] as Extract<RunResult['criteria'][number], { outcome: 'failed' }>
+  expect(outcome).toBe('failed')
+  expect(reason).toContain('wrong order')
+  expect({ ...kept, outcome: executed.criteria[0]?.outcome }).toEqual(executed.criteria[0])
+})
+
+test('a criterion text the plan does not carry is kept from the executed result (#487)', async () => {
+  const executed: RunResult = {
+    schemaVersion: RESULT_SCHEMA_VERSION,
+    verdict: 'passed',
+    criteria: [{ id: 'c1', outcome: 'proven', evidence: ['checks/c1/0/stdout.txt'], text: 'Exports reach the ledger.' }],
+  }
+  expect((await judgeExecuted(executed, { texts: {}, diff: NO_DIFF })).result.criteria[0]?.text).toBe('Exports reach the ledger.')
+  expect((await judgeExecuted(executed, { texts: { c1: 'The plan words it so.' }, diff: NO_DIFF })).result.criteria[0]?.text).toBe('The plan words it so.')
 })

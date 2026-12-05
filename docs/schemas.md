@@ -72,6 +72,14 @@ A flow action is a typed object, such as `{"action": "open", "url": "..."}`, `{"
 
 The run's output and the machine contract other harnesses consume.
 
+`judged-result.json`, which the judge step writes and the comment, the check
+run and the stub issue step read, has the same shape. Judging decides the
+verdict, each criterion's `outcome`, `reason` and `regression`, and each
+app's verdict in `profiles`; every other field the run recorded is carried
+as it was written, the head side's `egress` and `boot` included (#487). The
+plan's fields (`planUsage`, `planProfile`, `planExploreSkipped`) and
+`advisory` are added by the judge step itself.
+
 ```json
 {
   "schemaVersion": "1",

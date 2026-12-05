@@ -1,7 +1,6 @@
-import type { A11yCounts } from './a11y.js'
 import { mergeVerdicts } from './egress.js'
 import { BUILTIN_REDACTION_RULES, redactResult, type RedactionRule } from './redact.js'
-import { RESULT_SCHEMA_VERSION, type CriterionBase, type CriterionOutcome, type CriterionResult, type RunResult, type RunVerdict } from './result.js'
+import { RESULT_SCHEMA_VERSION, type CriterionBase, type CriterionOutcome, type CriterionResult, type ProvenCriterionResult, type RunResult, type RunVerdict } from './result.js'
 import { sumUsage, type ModelUsage } from './metrics.js'
 import type { PlanProfileSource } from './plan.js'
 import { MAX_OUTPUT_TOKENS_ENV, modelCallFailure, outputBudget, stopDetail, stoppedRunFailure, type AgentBudget, type AgentRunRequest, type AgentRunner, type ModelFailure } from './runner.js'
@@ -541,6 +540,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * The judged result: the executed result with judge's criteria and verdict
  * folded in. Evidence is carried from the run, and a reason the run already
  * gave a failed criterion survives being judged again.
+ *
+ * Everything else the run recorded survives judging as it was written
+ * (#487): the comment, the check run and the stub issue step read the judged
+ * result, never the executed one, so a field dropped here is a fact they
+ * cannot report, like the head stack's egress and boot records. Judging
+ * decides only the verdict, each criterion's outcome, reason and regression,
+ * and each app's verdict; the plan's fields and the advisory review are
+ * added by the judge step itself after this.
  */
 export function judgedResult(
   loaded: RunResult,
@@ -563,13 +570,20 @@ export function judgedResult(
     if (criterion.outcome === 'failed' && before.outcome === 'failed' && before.base.outcome === 'failed') return { base: before.base, regression: false }
     return { base: before.base }
   }
-  // What the accessibility audits counted is the harness's own record (#149):
-  // it survives judging as it was written, or the comment could not list the
-  // violations a judged run found.
-  const comparisonOf = (criterion: CriterionVerdict): { base?: CriterionBase; regression?: boolean; a11y?: A11yCounts } => {
-    const a11y = executed.get(criterion.criterionId)?.a11y
-    return { ...sidesOf(criterion), ...(a11y === undefined ? {} : { a11y }) }
+  // What the criterion's checks recorded is the harness's own record: what
+  // the accessibility audits counted (#149), the locator repairs (#83), the
+  // cache marker (#47), the mail the checks read (#65), why an audit only
+  // advised (#419) and the criterion's words (#373). It survives judging as it
+  // was written, whatever the judge decides, or the comment could not show
+  // it (#487). Only what judging decides is left out, to be set again below.
+  const recordedOf = (criterion: CriterionVerdict): RecordedCriterion => {
+    const before = executed.get(criterion.criterionId)
+    if (before === undefined) return {}
+    const recorded: Record<string, unknown> = { ...before }
+    for (const key of JUDGED_CRITERION_KEYS) delete recorded[key]
+    return recorded as RecordedCriterion
   }
+  const comparisonOf = (criterion: CriterionVerdict): RecordedCriterion => ({ ...recordedOf(criterion), ...sidesOf(criterion) })
   // Judging can only downgrade a criterion, so an app summary computed at run
   // time can go stale: it is recomputed from the final criteria of its subset
   // — the job's order and names kept — or the per-app heading would contradict
@@ -580,7 +594,14 @@ export function judgedResult(
     const subset = criteria.filter((criterion) => ids.has(criterion.criterionId))
     return { ...profile, verdict: judgedProfileVerdict(profile.verdict, subset, waived) }
   })
+  // What the run recorded about itself (#487): the job, waivers, wall clock,
+  // target, client build, both sides' stacks (egress and boot, #382, #407),
+  // environment (#91) and host requirements (#76). The plan's fields and the
+  // advisory review are not the run's record: the judge step sets them.
+  const recorded: Partial<RunResult> = { ...loaded }
+  for (const key of JUDGE_STEP_KEYS) delete recorded[key]
   return {
+    ...recorded,
     schemaVersion: RESULT_SCHEMA_VERSION,
     verdict,
     criteria: criteria.map((criterion) => {
@@ -608,25 +629,26 @@ export function judgedResult(
       }
       return { id: criterion.criterionId, outcome: criterion.outcome, evidence, ...comparison }
     }),
-    ...(loaded.job === undefined ? {} : { job: { id: loaded.job.id } }),
-    ...(loaded.waived === undefined ? {} : { waived: loaded.waived }),
-    // The run's wall clock survives judging (#51), or the judged result could
-    // not say how long the run took and the metrics record would have
-    // nothing to join the verifier's spend to.
-    ...(loaded.startedAt === undefined ? {} : { startedAt: loaded.startedAt }),
-    ...(loaded.finishedAt === undefined ? {} : { finishedAt: loaded.finishedAt }),
-    ...(loaded.judgeUsage === undefined ? {} : { judgeUsage: loaded.judgeUsage }),
-    ...(loaded.target === undefined ? {} : { target: loaded.target }),
-    // Which base the run compared against, and whether it executed (#147).
-    ...(loaded.base === undefined ? {} : { base: loaded.base }),
-    // Where the run executed is evidence like the verdict is, so judging it
-    // again does not erase it (issue #91).
-    ...(loaded.environment === undefined ? {} : { environment: loaded.environment }),
-    // The per-app report survives judging and replay, or `qare judge` and the
-    // action would render the single-table comment over a several-app run (#55).
+    // The per-app report survives judging and replay, with each app's
+    // verdict recomputed, or `qare judge` and the action would render the
+    // single-table comment over a several-app run (#55).
     ...(profiles === undefined ? {} : { profiles }),
   }
 }
+
+/** What a criterion's checks recorded, apart from what judging decides (#487). */
+type RecordedCriterion = Omit<ProvenCriterionResult, 'id' | 'outcome' | 'evidence'>
+
+/** The keys of a criterion result that judging sets itself (#487); every other key is carried. */
+const JUDGED_CRITERION_KEYS = ['id', 'outcome', 'evidence', 'reason', 'base', 'regression'] as const
+
+/**
+ * The keys of a run result that are no part of the run's own record (#487):
+ * the judge step copies them from the plan (#373, #413, #431) or adds them
+ * after the verdict (#150), and judging a result that carries them drops
+ * them, as docs/schemas.md says.
+ */
+const JUDGE_STEP_KEYS = ['planUsage', 'planProfile', 'planExploreSkipped', 'advisory'] as const
 
 /**
  * The verdict an app's summary carries after judging. A criterion the judge

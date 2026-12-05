@@ -2,7 +2,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
-import { stubIssueMarker } from '@qare/core'
+import { judgeExecuted, NO_DIFF, stubIssueMarker } from '@qare/core'
 import type { RunResult } from '@qare/core'
 import { GitHubClient } from '../src/github.js'
 import { requeueUnblocked, stubDiffArgs, stubKeysFromDiffText, REQUEUE_COMMENT } from '../src/requeue.js'
@@ -204,6 +204,41 @@ test('requeue ignores foreign and unread authors even when their registries name
     expect(await requeueUnblocked(makeClient(fake), [HOST_A])).toEqual([])
     expect(fake.calls.filter((call) => call.method === 'POST')).toEqual([])
   } finally {
+    await fake.close()
+  }
+})
+
+test('qare-action stub-issues files a host only the head stack looked up, from the judged result (#487)', async () => {
+  // The pipeline hands the stub issue step judged/judged-result.json, so the
+  // head's egress record has to survive judging for its host to be filed.
+  const fake = await startFakeGithub()
+  const savedToken = process.env.QA_TEST_TOKEN
+  try {
+    fake.issues.set(11, { number: 11, title: 'pr', body: '', comments: [] })
+    process.env.QA_TEST_TOKEN = FAKE_TOKEN
+    const executed: RunResult = {
+      schemaVersion: '1',
+      verdict: 'refused',
+      criteria: [{ id: 'c1', outcome: 'proven', evidence: ['head/checks/c1/0/stdout.txt'], base: { outcome: 'proven' } }],
+      base: { ref: 'origin/main', status: 'executed', egress: { containment: 'contained', declared: [], undeclared: [] } },
+      egress: { containment: 'contained', declared: [], undeclared: [HOST_B] },
+    }
+    const { result: judged } = await judgeExecuted(executed, { texts: {}, diff: NO_DIFF })
+    const dir = await mkdtemp(join(tmpdir(), 'qare-action-'))
+    const resultPath = join(dir, 'judged-result.json')
+    await writeFile(resultPath, `${JSON.stringify(judged, null, 2)}\n`, 'utf8')
+    const lines: string[] = []
+    const code = await main(
+      ['stub-issues', '--result', resultPath, '--pr', '11', '--api-root', fake.url, '--repository', 'octocat/qare', '--token-env', 'QA_TEST_TOKEN'],
+      { write: (chunk) => lines.push(chunk) },
+    )
+    expect(code).toBe(0)
+    expect(lines.join('')).toContain(`filed stub issue #100 for ${HOST_B}`)
+    expect(fake.issues.get(100)?.body).toContain(stubIssueMarker(HOST_B))
+    expect(fake.issues.get(100)?.body).toContain('qare-refused: #11')
+  } finally {
+    if (savedToken !== undefined) process.env.QA_TEST_TOKEN = savedToken
+    else delete process.env.QA_TEST_TOKEN
     await fake.close()
   }
 })
