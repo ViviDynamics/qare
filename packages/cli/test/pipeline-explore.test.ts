@@ -91,7 +91,7 @@ test('the serve step is handed no docker access, and the boot step is the only e
   expect(serve).not.toContain('DOCKER_HOST')
   // Nothing of the workspace is mounted beside the browser but the ready file's
   // directory and, for a booted base app, its profile, read-only (#488).
-  expect(serve.match(/-v "[^"]*"/g)).toEqual(['-v "$dir:$dir"', '-v "$profile_dir:$profile_dir:ro"'])
+  expect(serve.match(/-v "[^"]*"/g)).toEqual(['-v "$profile_dir:$profile_dir:ro"', '-v "$dir:$dir"'])
   expect(step('Boot the base app for the planner').run).toContain('qare-explore-docker-access')
   // Finding docker writes the access list, booting and reaping the base app use it; nothing else touches it.
   for (const name of EXPLORE_STEPS.filter((candidate) => ![...BASE_STEPS, 'Tear down the explored app'].includes(candidate)))
