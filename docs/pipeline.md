@@ -1150,8 +1150,12 @@ turning exploration off without a word.
    recipe, stubs and seed the base side of a run uses. The prebuilt base
    image (`base.image`) and the build cache are never used here: the plan job
    holds the model key, and an image trusted by the label its pusher wrote
-   does not belong beside it. This step is handed the runner's docker and
-   exits once the app is up.
+   does not belong beside it. The stack is contained as the execute job
+   contains a run's (#382, #485): its networks are internal, the run's
+   resolver answers the stub hosts the profile declares with their compose
+   services and every other name with "no such host", and a relay carries
+   the ports it publishes. This step is handed the runner's docker and exits
+   once the app is up.
 2. It starts a browser and the exploration server in a container of their
    own, with no docker access, on the runner's network.
 3. It runs the planner as before, on the runner's network and pointed at that
@@ -1169,8 +1173,20 @@ the model key is written anywhere. A boot, seed or browser that fails stops
 the plan job, naming the step, rather than planning blind. The runner needs
 docker compose for it, as execute does for a booted app.
 
+The explored app is contained or it is not booted at all (#485). A run that
+cannot contain a stack (a service on `network_mode: host`, an external
+network, a published UDP port or port range) boots it as it is and says so in
+its evidence; beside the model key that is not allowed. Then the base app is
+not booted, the flows are planned from the diff as with exploration off, and
+the plan job's summary says why: "the base app was not explored: it could not
+be contained, so it was not booted beside the model key (...)". A contained
+boot says so in the summary too.
+
 What it does trust: the base revision's own services run on the machine while
-the planner holds the key. That is code your repository already merged. If the
+the planner holds the key, contained, so they reach only the stubs the
+profile declares. That is code your repository already merged. Its images are
+built in the boot step, before the key exists, with the network a build
+always has. If the
 base side's compose file reaches for something a pull request can write (an
 image tag your pull request CI pushes, say), do not turn exploration on. The
 reasoning is in [ADR-0011](decisions/adr-0011-explore-the-base-in-the-plan-job.md).

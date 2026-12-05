@@ -28,22 +28,47 @@ async function profile(extra: string, runPort = false): Promise<{ repo: string; 
   return { repo, dir }
 }
 
-function composeRecorder(up = 0): { calls: string[][]; probed: string[]; boot: { runCompose: (args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>; probe: (url: string) => Promise<{ ok: boolean }>; pollIntervalMs: number } } {
+const IMAGE = 'ghcr.io/vividynamics/qare-web:2026.12.9'
+type Answer = { code: number; stdout: string; stderr: string }
+
+/**
+ * Compose and the daemon as a contained boot meets them (#382, #485): the
+ * stack reads as one service publishing the app's port, the resolver says
+ * where it answers, and the daemon gives every service an address on the
+ * contained network. `config` replaces what the stack reads as.
+ */
+function composeRecorder(up = 0, config?: object): {
+  calls: string[][]
+  probed: string[]
+  boot: { runCompose: (args: string[]) => Promise<Answer>; runDocker: (args: string[]) => Promise<Answer>; probe: (url: string) => Promise<{ ok: boolean }>; pollIntervalMs: number; egressImage: string }
+} {
   const calls: string[][] = []
   const probed: string[] = []
+  const stack = config ?? { services: { admin: { networks: { default: null }, ports: [{ target: 3000, published: '41377', host_ip: '127.0.0.1', protocol: 'tcp' }] } } }
+  let project = ''
   return {
     calls,
     probed,
     boot: {
       runCompose: async (args) => {
         calls.push(args)
-        return { code: args.includes('up') ? up : 0, stdout: '', stderr: up !== 0 && args.includes('up') ? 'port is already allocated' : '' }
+        project = args[1] ?? project
+        if (args.includes('config')) return { code: 0, stdout: JSON.stringify(stack), stderr: '' }
+        if (args.includes('logs')) return { code: 0, stdout: '{"event":"ready","address":"192.0.2.2","port":53}\n', stderr: '' }
+        const failing = up !== 0 && args.includes('--wait')
+        return { code: failing ? up : 0, stdout: '', stderr: failing ? 'port is already allocated' : '' }
+      },
+      runDocker: async (args) => {
+        if (args[0] === 'ps') return { code: 0, stdout: 'id-admin', stderr: '' }
+        const labels = { 'com.docker.compose.project': project, 'com.docker.compose.service': 'admin' }
+        return { code: 0, stdout: JSON.stringify([{ Config: { Labels: labels }, NetworkSettings: { Networks: { [`${project}_qare-contained`]: { IPAddress: '198.18.0.4' } } } }]), stderr: '' }
       },
       probe: async (target) => {
         probed.push(target)
         return { ok: true }
       },
       pollIntervalMs: 1,
+      egressImage: IMAGE,
     },
   }
 }
@@ -69,6 +94,61 @@ test('explore boot brings the base app up from the base tree, seeds it and says 
   // No override stands an image in for the base tree's build.
   expect(compose.calls.flat().some((arg) => arg.includes('base-image'))).toBe(false)
   expect(said.text()).toContain(isolation.project)
+})
+
+test('explore boot boots the base app contained, and says so where the steps after it read (#485)', async () => {
+  const { repo, dir } = await profile('flavour: web\nexplore: base', true)
+  const out = join(repo, 'explore-out')
+  const compose = composeRecorder()
+  const said = capture()
+  expect(await main(['explore', 'boot', '--profile', dir, '--repo', repo, '--out', out], said.writer, capture().writer, compose.boot)).toBe(0)
+  // The resolver ran before the app did, and the relay carries the app's port.
+  const order = compose.calls.map((args) => args.join(' '))
+  expect(order.findIndex((line) => line.includes('qare-egress-dns'))).toBeLessThan(order.findIndex((line) => line.includes('--wait')))
+  expect(order.some((line) => line.includes('qare-egress-relay'))).toBe(true)
+  expect(JSON.parse(await readFile(join(out, 'app.json'), 'utf8'))).toMatchObject({ contained: true })
+  expect(said.text()).toContain('contained')
+  expect(existsSync(join(out, 'skipped.json'))).toBe(false)
+})
+
+test('explore boot never boots a base app it cannot contain: it exits 3, says why in skipped.json, and leaves nothing up (#485)', async () => {
+  // No image to run the resolver from: refused before anything is built.
+  const before = process.env.QARE_IMAGE_REF
+  delete process.env.QARE_IMAGE_REF
+  try {
+    const { repo, dir } = await profile('flavour: web\nexplore: base', true)
+    const out = join(repo, 'out')
+    const compose = composeRecorder()
+    const err = capture()
+    const code = await main(['explore', 'boot', '--profile', dir, '--repo', repo, '--out', out], capture().writer, err.writer, { ...compose.boot, egressImage: undefined })
+    expect(code).toBe(3)
+    expect(compose.calls).toEqual([])
+    expect(existsSync(join(out, 'app.json'))).toBe(false)
+    const skipped = JSON.parse(await readFile(join(out, 'skipped.json'), 'utf8')) as { reason: string }
+    expect(skipped.reason).toContain('QARE_IMAGE_REF')
+    expect(err.text()).toContain('could not be contained')
+    expect(err.text()).toContain('not explored')
+    // The project is still named, so the teardown reaps whatever a build left.
+    expect(existsSync(join(out, 'isolation.json'))).toBe(true)
+  } finally {
+    if (before !== undefined) process.env.QARE_IMAGE_REF = before
+  }
+
+  // A stack no network can hold: read, refused, never brought up.
+  const { repo, dir } = await profile('flavour: web\nexplore: base', true)
+  const out = join(repo, 'out')
+  const compose = composeRecorder(0, { services: { admin: { network_mode: 'host' } } })
+  expect(await main(['explore', 'boot', '--profile', dir, '--repo', repo, '--out', out], capture().writer, capture().writer, compose.boot)).toBe(3)
+  expect(compose.calls.some((args) => args.includes('up'))).toBe(false)
+  expect(existsSync(join(out, 'app.json'))).toBe(false)
+  expect((JSON.parse(await readFile(join(out, 'skipped.json'), 'utf8')) as { reason: string }).reason).toBe('the service admin runs with network_mode host, which no network of the stack can contain')
+})
+
+test('a caller cannot turn the explore boot\'s containment off (#485)', async () => {
+  const { repo, dir } = await profile('flavour: web\nexplore: base', true)
+  const compose = composeRecorder(0, { services: { admin: { network_mode: 'host' } } })
+  const boot = { ...compose.boot, requireContainment: false }
+  expect(await main(['explore', 'boot', '--profile', dir, '--repo', repo, '--out', join(repo, 'out')], capture().writer, capture().writer, boot)).toBe(3)
 })
 
 test('explore boot refuses a profile that does not explore, and boots nothing (#377)', async () => {

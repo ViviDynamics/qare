@@ -313,3 +313,61 @@ test('the record is read back from the resolver log, and a log that is not its l
   expect(await readStackEgress(run, { runCompose: recorder({ logs: ['no such service'] }).runCompose })).toBeUndefined()
   expect(await readStackEgress(run, { runCompose: async () => ({ code: 1, stdout: READY, stderr: '' }) })).toBeUndefined()
 })
+
+// #485: a boot that must be contained (exploration, beside the model key)
+// never boots a stack as it is. It is refused by name, and nothing it
+// started is left up.
+test('a boot that must be contained, with no image to run the resolver from, builds and starts nothing, and is refused by name (#485)', async () => {
+  const run = isolation()
+  const { calls, runCompose } = recorder()
+  const outcome = await boot(run, runCompose, { egressImage: '', requireContainment: true })
+  expect(outcome).toMatchObject({ kind: 'blocked', containmentRefused: NO_EGRESS_IMAGE, egress: { containment: 'uncontained', reason: NO_EGRESS_IMAGE } })
+  expect(outcome.reason).toContain(NO_EGRESS_IMAGE)
+  expect(calls).toEqual([])
+})
+
+test('a boot that must be contained refuses a stack the run cannot contain, and never brings it up (#485)', async () => {
+  const run = isolation()
+  const { calls, runCompose } = recorder({ config: JSON.stringify({ services: { admin: { network_mode: 'host' } } }) })
+  const reason = 'the service admin runs with network_mode host, which no network of the stack can contain'
+  expect(await boot(run, runCompose, { requireContainment: true })).toMatchObject({ kind: 'blocked', containmentRefused: reason, egress: { containment: 'uncontained', reason } })
+  expect(calls.some((call) => call.args.includes('up'))).toBe(false)
+})
+
+test('a boot that must be contained, whose containment fails part way, is taken down and not booted again as it is (#485)', async () => {
+  const stub = isolation()
+  const stubCalls = recorder()
+  const stubReason = "the daemon gave the stub service billing-stub no address on the stack's contained network, so the run's resolver could not answer for it"
+  expect(await boot(stub, stubCalls.runCompose, { requireContainment: true, runDocker: daemon(stub.project, [{ ...STUB_UP, 'billing-stub': undefined }]).runDocker })).toMatchObject({
+    kind: 'blocked',
+    containmentRefused: stubReason,
+  })
+  expect(stubCalls.calls.at(-1)?.args.at(-1)).toBe('down')
+  expect(stubCalls.calls.some((call) => call.args.includes('--wait'))).toBe(false)
+
+  const app = isolation()
+  const appCalls = recorder()
+  const appReason = "the daemon gave the service admin no address on the stack's contained network, so the relay could not carry the port it publishes"
+  expect(await boot(app, appCalls.runCompose, { requireContainment: true, runDocker: daemon(app.project, [STUB_UP, { ...APP_UP, admin: undefined }]).runDocker })).toMatchObject({
+    kind: 'blocked',
+    containmentRefused: appReason,
+  })
+  // Up once contained, then down, and never up again uncontained.
+  expect(appCalls.calls.filter((call) => call.args.includes('--wait'))).toHaveLength(1)
+  expect(appCalls.calls.at(-1)?.args.at(-1)).toBe('down')
+
+  // A half contained stack that cannot be taken down is a blocked boot, as it always was, not a refusal.
+  const stuck = isolation()
+  const stuckOutcome = await boot(stuck, recorder({ down: 1 }).runCompose, { requireContainment: true, runDocker: daemon(stuck.project, [{ ...STUB_UP, 'billing-stub': undefined }]).runDocker })
+  expect(stuckOutcome).toMatchObject({ kind: 'blocked' })
+  expect(stuckOutcome.containmentRefused).toBeUndefined()
+})
+
+test('a boot that must be contained and is, comes up contained as any boot does (#485)', async () => {
+  const run = isolation()
+  const { runCompose } = recorder()
+  const outcome = await boot(run, runCompose, { requireContainment: true })
+  expect(outcome).toMatchObject({ kind: 'up', egress: { containment: 'contained' } })
+  expect(outcome.containmentRefused).toBeUndefined()
+  await stopApp(await profile(), { runCompose, isolation: run })
+})

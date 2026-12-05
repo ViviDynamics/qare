@@ -15,6 +15,7 @@ import {
   redactText,
   runSeed,
   startExplorationServer,
+  stopApp,
   valueRules,
   type BootOpts,
   type FlowPage,
@@ -46,11 +47,17 @@ export interface ExploreDeps {
 export const EXPLORE_APP_FILE = 'app.json'
 export const EXPLORE_ISOLATION_FILE = 'isolation.json'
 export const EXPLORE_BOOT_LOG = 'explore-boot.log'
+/** Written instead of app.json when the base app could not be contained, so it was not booted (#485): `{ reason }`. */
+export const EXPLORE_SKIPPED_FILE = 'skipped.json'
+/** The exit code of a boot that refused to bring up a stack it could not contain (#485): nothing is explored, and nothing failed. */
+export const EXPLORE_NOT_CONTAINED = 3
 
 const USAGE = [
   'qare explore boot --profile <dir> [--repo <dir>] [--out <dir>]',
   "  boot the base revision's app the profile explores (explore: base), seed it, and leave it up;",
   '  writes app.json (where it answers) and isolation.json (the compose project to reap) to --out.',
+  '  The app is booted contained or not at all: a stack it cannot contain is not booted, skipped.json',
+  '  says why, and it exits 3.',
   '  For a target profile (explore: target) it boots nothing, and app.json names the target and its hosts',
   'qare explore serve --app <url> --port <port> [--hosts <host,...>] [--host <addr>] [--ready <file>]',
   '  drive a browser on the app and serve the exploration channel (#87) until stopped;',
@@ -121,8 +128,22 @@ async function exploreBoot(argv: string[], out: Writer, err: Writer, deps: Explo
   const say = async (): Promise<void> => {
     await writeFile(join(outDir, EXPLORE_BOOT_LOG), redactText(log.join('\n'), rules), 'utf8')
   }
-  const boot = await bootApp(booted, { ...deps.boot, isolation, root: repo })
+  // Contained or not at all (#485): the stack runs on the machine that holds
+  // the model key, so where a run would boot it as it is and say so, this
+  // boot refuses. No caller can turn that off.
+  const boot = await bootApp(booted, { ...deps.boot, isolation, root: repo, requireContainment: true })
   log.push(boot.logs)
+  const notContained = boot.containmentRefused ?? (boot.kind === 'up' && boot.egress?.containment !== 'contained' ? 'the boot did not record the stack as contained' : undefined)
+  if (notContained !== undefined) {
+    // Anything a boot that came up uncontained left running goes now, not at teardown.
+    if (boot.kind === 'up') await stopApp(booted, { ...deps.boot, isolation }).catch(() => {})
+    const reason = redactText(notContained, rules)
+    log.push(`not explored: the base app could not be contained, so it was not booted: ${reason}`)
+    await say()
+    await writeFile(join(outDir, EXPLORE_SKIPPED_FILE), `${JSON.stringify({ reason }, null, 2)}\n`, 'utf8')
+    err.write(`the base app could not be contained, so it was not booted beside the planner and is not explored: ${reason}\n`)
+    return EXPLORE_NOT_CONTAINED
+  }
   if (boot.kind === 'blocked') {
     await say()
     err.write(`the base app did not come up for exploration: ${boot.reason ?? 'no reason recorded'}\n`)
@@ -140,8 +161,8 @@ async function exploreBoot(argv: string[], out: Writer, err: Writer, deps: Explo
     err.write(`the health check ${app.health.http} names no http origin, so there is no page to explore\n`)
     return 1
   }
-  await writeFile(join(outDir, EXPLORE_APP_FILE), `${JSON.stringify({ origin, project: isolation.project }, null, 2)}\n`, 'utf8')
-  out.write(`the base app is up and seeded at ${origin} for the planner to explore; compose project ${isolation.project}\n`)
+  await writeFile(join(outDir, EXPLORE_APP_FILE), `${JSON.stringify({ origin, project: isolation.project, contained: true }, null, 2)}\n`, 'utf8')
+  out.write(`the base app is up, contained and seeded at ${origin} for the planner to explore; compose project ${isolation.project}\n`)
   return 0
 }
 
