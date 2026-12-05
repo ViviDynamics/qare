@@ -1061,15 +1061,21 @@ jobs:
           fi
       # The browser and the exploration channel (#87), in a container of
       # their own on the runner's network, with no docker access and nothing
-      # mounted but the directory the ready file lands in. It runs while the
-      # planner explores and is stopped after. A target's page opens where its
-      # URL points, and is snapshotted only on the hosts the target declares.
+      # mounted but the directory the ready file lands in and, for a booted
+      # base app, the base profile, read-only. It runs while the planner
+      # explores and is stopped after. A target's page opens where its URL
+      # points, and is snapshotted only on the hosts the target declares.
+      # Behind a password sign-in (#488), the serve side signs a second
+      # browser in with app.login's role from the profile's fixture, and the
+      # planner explores it: the password stays in this container and never
+      # crosses the channel.
       - name: Serve the app to the planner
         id: serve
         if: (steps.explore.outputs.explore == 'base' || steps.explore.outputs.explore == 'target') && steps.boot.outputs.explored != 'skipped'
         shell: bash
         env:
           IMAGE_REF: ${{ steps.explore-image.outputs.digest }}
+          PROFILE: ${{ inputs.profile }}
         run: |
           set -euo pipefail
           dir="$PWD/.qare-explore"
@@ -1079,11 +1085,18 @@ jobs:
           if [ -n "$hosts" ]; then
             host_args=(--hosts "$hosts")
           fi
+          profile_mount=()
+          profile_args=()
+          if [ "$(jq -r '.contained // false' "$dir/app.json")" = "true" ] && [ -d "${PROFILE:-}" ]; then
+            profile_dir="$(cd "$PROFILE" && pwd)"
+            profile_mount=(-v "$profile_dir:$profile_dir:ro")
+            profile_args=(--profile "$profile_dir")
+          fi
           name="qare-explore-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           rm -f "$dir/serve.json"
           docker run -d --name "$name" --network host -u "$(id -u):$(id -g)" -e HOME=/tmp \
-            -v "$dir:$dir" \
-            "$IMAGE_REF" qare explore serve --app "$app" --port 0 --ready "$dir/serve.json" "${host_args[@]}" > /dev/null
+            -v "$dir:$dir" "${profile_mount[@]}" \
+            "$IMAGE_REF" qare explore serve --app "$app" --port 0 --ready "$dir/serve.json" "${host_args[@]}" "${profile_args[@]}" > /dev/null
           echo "container=$name" >> "$GITHUB_OUTPUT"
           for _ in $(seq 1 120); do
             [ -s "$dir/serve.json" ] && break
@@ -1096,6 +1109,13 @@ jobs:
             exit 1
           fi
           echo "endpoint=$endpoint" >> "$GITHUB_OUTPUT"
+          signed_in="$(jq -r '.signedIn // empty' "$dir/serve.json")"
+          not_signed_in="$(jq -r '.notSignedIn // empty' "$dir/serve.json")"
+          if [ -n "$signed_in" ]; then
+            echo "the planner explores the base app signed in as the login role $signed_in: qare signed in through the app's password form with the profile's fixture, and the password never reaches the planner. It sees a page signed out when it asks" >> "$GITHUB_STEP_SUMMARY"
+          elif [ -n "$not_signed_in" ]; then
+            echo "the planner explores the base app signed out: $not_signed_in" >> "$GITHUB_STEP_SUMMARY"
+          fi
       # The pull request's profile, when the base has none (#431), laid where
       # the base has nothing. It arrives after exploring is decided and the
       # base app is served, because exploring boots the base, and it is read

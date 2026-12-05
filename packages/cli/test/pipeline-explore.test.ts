@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -89,8 +89,9 @@ test('the serve step is handed no docker access, and the boot step is the only e
   expect(serve).not.toContain('docker-access')
   expect(serve).not.toContain('docker.sock')
   expect(serve).not.toContain('DOCKER_HOST')
-  // Nothing of the workspace is mounted beside the browser: only the ready file's directory.
-  expect(serve.match(/-v "[^"]*"/g)).toEqual(['-v "$dir:$dir"'])
+  // Nothing of the workspace is mounted beside the browser but the ready file's
+  // directory and, for a booted base app, its profile, read-only (#488).
+  expect(serve.match(/-v "[^"]*"/g)).toEqual(['-v "$dir:$dir"', '-v "$profile_dir:$profile_dir:ro"'])
   expect(step('Boot the base app for the planner').run).toContain('qare-explore-docker-access')
   // Finding docker writes the access list, booting and reaping the base app use it; nothing else touches it.
   for (const name of EXPLORE_STEPS.filter((candidate) => ![...BASE_STEPS, 'Tear down the explored app'].includes(candidate)))
@@ -152,8 +153,15 @@ test('a target is named for the planner with no docker access and no network, an
 const SERVED = ['http:', '//127.0.0.1:47001'].join('')
 
 function serveWith(app: Record<string, unknown>): string[] {
+  const { args } = served(app)
+  return args.slice(args.indexOf('fixture-image'))
+}
+
+/** The serve step run against a stand-in docker: every argument it ran, and what it put in the summary. */
+function served(app: Record<string, unknown>, ready: Record<string, unknown> = { endpoint: SERVED }, env: Record<string, string> = {}): { args: string[]; summary: string; dir: string } {
   const dir = temporary()
   mkdirSync(join(dir, '.qare-explore'))
+  mkdirSync(join(dir, '.qa'))
   writeFileSync(join(dir, '.qare-explore', 'app.json'), JSON.stringify(app))
   const bin = join(dir, 'bin')
   mkdirSync(bin)
@@ -162,17 +170,33 @@ function serveWith(app: Record<string, unknown>): string[] {
     join(bin, 'docker'),
     [
       '#!/bin/bash',
-      `if [ "$1" = run ]; then printf '%s\\0' "$@" > "$QARE_ARGS_FILE"; printf '{"endpoint":"${SERVED}"}\\n' > "$PWD/.qare-explore/serve.json"; exit 0; fi`,
+      `if [ "$1" = run ]; then printf '%s\\0' "$@" > "$QARE_ARGS_FILE"; printf '%s\\n' '${JSON.stringify(ready)}' > "$PWD/.qare-explore/serve.json"; exit 0; fi`,
       'echo true',
     ].join('\n'),
     { mode: 0o755 },
   )
-  const result = run(dir, step('Serve the app to the planner').run!, { PATH: `${bin}:${process.env.PATH ?? ''}`, IMAGE_REF: 'fixture-image', GITHUB_RUN_ID: '1', GITHUB_RUN_ATTEMPT: '1', QARE_ARGS_FILE: join(dir, 'docker-args') })
+  const result = run(dir, step('Serve the app to the planner').run!, { PATH: `${bin}:${process.env.PATH ?? ''}`, IMAGE_REF: 'fixture-image', GITHUB_RUN_ID: '1', GITHUB_RUN_ATTEMPT: '1', QARE_ARGS_FILE: join(dir, 'docker-args'), ...env })
   expect(result.status, result.stderr).toBe(0)
   expect(result.output).toContain(`endpoint=${SERVED}`)
   const args = readFileSync(join(dir, 'docker-args'), 'utf8').split('\0').filter(Boolean)
-  return args.slice(args.indexOf('fixture-image'))
+  return { args, summary: readFileSync(join(dir, 'summary'), { encoding: 'utf8', flag: 'a+' }), dir }
 }
+
+test('a booted base app is served with its profile mounted read-only, so the serve side can sign in with app.login, and the summary says how it explores (#488)', () => {
+  const base = ['http:', '//localhost:41377'].join('')
+  const signedIn = served({ origin: base, project: 'qare-explore', contained: true }, { endpoint: SERVED, signedIn: 'owner' }, { PROFILE: '.qa' })
+  const profileDir = join(realpathSync(signedIn.dir), '.qa')
+  expect(signedIn.args.slice(signedIn.args.indexOf('fixture-image'))).toEqual([
+    'fixture-image', 'qare', 'explore', 'serve', '--app', base, '--port', '0', '--ready', expect.stringContaining('serve.json'), '--profile', profileDir,
+  ])
+  expect(signedIn.args).toContain(`${profileDir}:${profileDir}:ro`)
+  expect(signedIn.summary).toContain('the planner explores the base app signed in as the login role owner')
+  const signedOut = served({ origin: base, project: 'qare-explore', contained: true }, { endpoint: SERVED, notSignedIn: 'the login fixture fixtures/users.yml gives the role owner no password to sign in with' }, { PROFILE: '.qa' })
+  expect(signedOut.summary).toContain('the planner explores the base app signed out: the login fixture fixtures/users.yml gives the role owner no password')
+  // A target is never handed a profile: it has no app.login, and nothing of the workspace goes beside its browser.
+  const target = served({ origin: base, url: `${base}/`, hosts: ['localhost'] }, { endpoint: SERVED }, { PROFILE: '.qa' })
+  expect(target.args).not.toContain('--profile')
+})
 
 test("the serve step opens a target where its URL points and holds its snapshots to the target's hosts; a base app is served as before (#377, #464)", () => {
   const target = ['https:', '//en.wikipedia.org/'].join('')
