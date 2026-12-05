@@ -1,0 +1,4 @@
+# The account the app signs in (app.mjs). QA-only: it exists nowhere else.
+owner:
+  email: owner@password-app.test
+  password: owner-password-1

@@ -1,0 +1,18 @@
+# An app behind a password sign-in, explored (#488): the plan job boots the
+# base app, the serve step signs a browser in with app.login's role from the
+# fixture, and the planner explores it. qare's CI runs the plan job's own
+# exploration steps against it (scripts/explore-boot.sh), holds the planner
+# to a signed-in page it was shown, and holds the password to never reaching
+# the plan, the prompt or the logs.
+flavour: web
+explore: base
+app:
+  boot: { compose: examples/password-app/compose.yaml, service: web }
+  health: { http: "http://localhost:{{run.app_port}}/up", timeout: 180s }
+  seed: { command: "true" }
+  login: { fixture: fixtures/users.yml, role: owner }
+stubs: []
+visual:
+  widths: [1440]
+  themes: [light]
+suites: []

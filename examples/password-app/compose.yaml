@@ -1,0 +1,7 @@
+# The stack the password sign-in example boots (#488): one app with a
+# password form, and nothing it reaches beyond itself.
+services:
+  web:
+    build: .
+    ports:
+      - "127.0.0.1:${QARE_APP_PORT:-3000}:3000"
