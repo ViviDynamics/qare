@@ -35,7 +35,7 @@ import { assessDelivery } from './mail-auth.js'
 import { extractCode, mailEvidence, runMailCheck, type MailProof, type ReadMail } from './mailbox.js'
 import { connectMcpDriver, connectMcpServer, evaluateToolAssertions, mcpDriverCapabilities, mcpDriverServer, type McpToolResult } from './mcp.js'
 import { ProfileMissingError, clientExecutableName, isCommandBoot, loadProfile, pathOnTarget, validateProfileConfig, type ProfileClient, type ProfileCommand, type ReportFormat, type ProfileMcpServer, type ProfileSuite, type ProfileTarget, type QaProfile } from './profile.js'
-import { BUILTIN_REDACTION_RULES, REDACTED, redactResult, redactText, mailEvidenceRules, redactValue, redactionRules, valueRules, type RedactionRule } from './redact.js'
+import { BUILTIN_REDACTION_RULES, REDACTED, decodeText, redactResult, redactText, mailEvidenceRules, redactValue, redactionRules, valueRules, type RedactionRule } from './redact.js'
 import { BOOT_TAIL_LINES, RESULT_SCHEMA_VERSION, type CriterionBase, type CriterionResult, type RunBase, type RunBaseImage, type RunBootFailure, type RunBootService, type RunEgress, type RunProfileSummary, type RunRepairRecord, type RunResult, type RunVerdict } from './result.js'
 import { shardCriteria, type LanePlan } from './shards.js'
 import { flowOpenUrl } from './app-address.js'
@@ -3218,8 +3218,12 @@ async function runCriterion(
         ? await runContainedCommandCheck(resolved.check, cwd, job.repoPath, cwdRel, timeoutMs, execution, selection, flow.commands!, containment.scratch, join(job.evidenceDir, checkDir), sweepRules)
         : await runCommandCheck(resolved.check, cwd, timeoutMs, execution, selection)
       await mkdir(join(job.evidenceDir, checkDir), { recursive: true })
-      await writeFile(join(job.evidenceDir, checkDir, 'stdout.txt'), redactText(truncationNote(outcome, 'stdout'), sweepRules))
-      await writeFile(join(job.evidenceDir, checkDir, 'stderr.txt'), redactText(truncationNote(outcome, 'stderr'), sweepRules))
+      // Output that is not text is saved as a note in its place (#470): the
+      // sweep before the upload refuses a file it cannot read, and one noisy
+      // check must not cost the run every other criterion's evidence.
+      const who = `the command check at ${checkDir} (${resolved.check.run})`
+      await writeFile(join(job.evidenceDir, checkDir, 'stdout.txt'), redactText(truncationNote(outcome, 'stdout', who), sweepRules))
+      await writeFile(join(job.evidenceDir, checkDir, 'stderr.txt'), redactText(truncationNote(outcome, 'stderr', who), sweepRules))
       if (outcome.selected !== undefined) {
         await writeFile(
           join(job.evidenceDir, checkDir, 'selected.txt'),
@@ -3586,9 +3590,12 @@ async function runFlowCheckJob(
     // other evidence file, and bounded with the end kept.
     const truncatedOut = outcome.stdoutTruncated === true
     const truncatedErr = outcome.stderrTruncated === true
+    // Output that is not text is saved as a note in its place (#470), like a
+    // command check's.
+    const who = `suite ${suite.name} at ${checkDir}`
     const swept = {
-      stdout: redactText(suiteStream(outcome.stdout, truncatedOut), rules),
-      stderr: redactText(suiteStream(outcome.stderr, truncatedErr), rules),
+      stdout: redactText(binaryNote(outcome.stdout, who, 'stdout', truncatedOut ? 'last' : undefined) ?? suiteStream(outcome.stdout, truncatedOut), rules),
+      stderr: redactText(binaryNote(outcome.stderr, who, 'stderr', truncatedErr ? 'last' : undefined) ?? suiteStream(outcome.stderr, truncatedErr), rules),
     }
     await writeFile(join(dir, 'stdout.txt'), swept.stdout)
     await writeFile(join(dir, 'stderr.txt'), swept.stderr)
@@ -4842,8 +4849,23 @@ function suiteOutputTail(stdout: string, stderr: string): string {
   return (out.length === 0 ? '' : `; its output ended: ${out.join(' / ')}`) + (err.length === 0 ? '' : `; stderr ended: ${err.join(' / ')}`)
 }
 
-function truncationNote(outcome: CheckOutcome, stream: 'stdout' | 'stderr'): string {
+function truncationNote(outcome: CheckOutcome, stream: 'stdout' | 'stderr', who: string): string {
   const text = stream === 'stdout' ? outcome.stdout : outcome.stderr
   const truncated = stream === 'stdout' ? outcome.stdoutTruncated : outcome.stderrTruncated
-  return truncated === true ? `${text}\n[truncated at 1 MiB]\n` : text
+  return binaryNote(text, who, stream, truncated === true ? 'first' : undefined) ?? (truncated === true ? `${text}\n[truncated at 1 MiB]\n` : text)
+}
+
+/**
+ * What is saved in place of a captured stream that is not text (#470), or
+ * nothing when the stream is text and is saved as it came: a one-line note
+ * naming the check, the byte count and that the output was binary. The test
+ * is the evidence sweep's own, so a stream this passes is one the sweep can
+ * read. Only the saved file changes: the check's outcome was settled from
+ * what the command did, before this.
+ */
+function binaryNote(text: string, who: string, stream: 'stdout' | 'stderr', kept?: 'first' | 'last'): string | undefined {
+  const bytes = Buffer.from(text, 'utf8')
+  if (decodeText(bytes) !== undefined) return undefined
+  const part = kept === undefined ? '' : ` (the ${kept} 1 MiB of what it wrote)`
+  return `[binary output: ${who} wrote ${bytes.length} bytes${part} to ${stream} that are not text (a NUL byte or invalid UTF-8), so this note stands in their place: evidence holds only text and images, and the check's outcome does not rest on this file]\n`
 }
