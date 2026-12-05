@@ -2,7 +2,7 @@ import { lstat, readdir, readFile, writeFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import type { RunAdvisory } from './advisory.js'
 import { DEFAULT_CODE_PATTERN } from './mailbox.js'
-import { BOOT_TAIL_LINES, loadResult, type RunBootFailure, type RunResult } from './result.js'
+import { BOOT_TAIL_LINES, loadResult, type RunBootFailure, type RunClientArtefact, type RunEgress, type RunResult } from './result.js'
 
 /**
  * Evidence is published on pull requests, so qare redacts it before it leaves
@@ -403,9 +403,38 @@ function redactBootFailure(boot: RunBootFailure, rules: readonly RedactionRule[]
   }
 }
 
+/** A stack's egress record (#382): why it was not contained, and why it could not be read, quote what stopped it. */
+function redactEgress(egress: RunEgress, rules: readonly RedactionRule[]): RunEgress {
+  return {
+    ...egress,
+    ...(egress.reason === undefined ? {} : { reason: redactText(egress.reason, rules) }),
+    ...(egress.unread === undefined ? {} : { unread: redactText(egress.unread, rules) }),
+  }
+}
+
+/** An artefact a run installed (#75): why its install could not be removed quotes the teardown. */
+function redactArtefact(artefact: RunClientArtefact, rules: readonly RedactionRule[]): RunClientArtefact {
+  return artefact.leftover === undefined ? artefact : { ...artefact, leftover: redactText(artefact.leftover, rules) }
+}
+
 export function redactResult(result: RunResult, rules: readonly RedactionRule[] = BUILTIN_REDACTION_RULES): RunResult {
   return {
     ...result,
+    // The client build, both sides' egress and each app's survive judging into
+    // the public comment (#487), so their free text is swept like the rest.
+    ...(result.client === undefined
+      ? {}
+      : {
+          client: {
+            ...result.client,
+            ...(result.client.artefact === undefined ? {} : { artefact: redactArtefact(result.client.artefact, rules) }),
+            ...(result.client.base === undefined ? {} : { base: redactArtefact(result.client.base, rules) }),
+          },
+        }),
+    ...(result.egress === undefined ? {} : { egress: redactEgress(result.egress, rules) }),
+    ...(result.profiles === undefined
+      ? {}
+      : { profiles: result.profiles.map((profile) => (profile.egress === undefined ? profile : { ...profile, egress: redactEgress(profile.egress, rules) })) }),
     // What the advisory review reported is model text about the page (#150).
     ...(result.advisory === undefined ? {} : { advisory: redactAdvisory(result.advisory, rules) }),
     // A target URL can carry credentials in its userinfo or query.
@@ -419,6 +448,7 @@ export function redactResult(result: RunResult, rules: readonly RedactionRule[] 
             ...result.base,
             ...(result.base.reason === undefined ? {} : { reason: redactText(result.base.reason, rules) }),
             ...(result.base.boot === undefined ? {} : { boot: redactBootFailure(result.base.boot, rules) }),
+            ...(result.base.egress === undefined ? {} : { egress: redactEgress(result.base.egress, rules) }),
           },
         }),
     ...(result.boot === undefined ? {} : { boot: redactBootFailure(result.boot, rules) }),

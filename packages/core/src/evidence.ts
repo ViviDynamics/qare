@@ -537,9 +537,12 @@ export function renderComment(result: RunResult, links: EvidenceLinks = { kind: 
     ...bootLines(result.boot, result.base === undefined ? 'The booted stack' : 'At the head, the booted stack', result.base === undefined ? '' : 'head/'),
     ...bootLines(result.base?.boot, 'At the base, the booted stack', 'base/'),
     // What the booted stack reached for (#382): contained or not, and every
-    // name no stub declares, at the head and at the base. A name looked up
-    // by a stack that did not come up refused no run (#407).
-    ...(result.profiles === undefined ? egressLines(result.egress, 'The booted stack', result.verdict === 'refused') : []),
+    // name no stub declares, at the head and at the base, each side named as
+    // the boot lines name it (#487). A name looked up by a stack that did not
+    // come up refused no run (#407).
+    ...(result.profiles === undefined
+      ? egressLines(result.egress, result.base === undefined ? 'The booted stack' : 'At the head, the booted stack', result.verdict === 'refused')
+      : []),
     ...egressLines(result.base?.egress, 'At the base, the booted stack', result.base?.status === 'executed'),
     // Where the run executed and what it ran with (issue #91): a host run and
     // an image run are readable side by side.

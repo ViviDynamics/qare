@@ -418,3 +418,28 @@ test('criterion text is swept with the result, because a public comment shows it
   const redacted = redactResult(result)
   expect(redacted.criteria[0]?.text).toBe(`the token ${REDACTED} is never shown`)
 })
+
+test('what a judged result now carries to the comment is swept too: a leftover install and an unread egress record (#487)', () => {
+  const egress = { containment: 'contained' as const, declared: [], undeclared: [], unread: `could not read /tmp/${GITHUB_TOKEN}/dns.log` }
+  const result: RunResult = {
+    schemaVersion: '1',
+    verdict: 'blocked',
+    criteria: [],
+    client: {
+      driver: 'electron',
+      executable: 'dist/app',
+      comparison: 'base',
+      artefact: { path: 'dist/app.zip', kind: 'zip', source: 'built', leftover: `rm failed: ${GITHUB_TOKEN}` },
+      base: { path: 'dist/app.zip', kind: 'zip', source: 'prebuilt', leftover: `rm failed: ${GITHUB_TOKEN}` },
+    },
+    base: { ref: 'origin/main', status: 'executed', egress },
+    egress: { containment: 'uncontained', reason: `network_mode: host ${GITHUB_TOKEN}` },
+    profiles: [{ name: 'admin', verdict: 'blocked', criteria: [], egress }],
+  }
+  const redacted = redactResult(result)
+  expect(JSON.stringify(redacted)).not.toContain(GITHUB_TOKEN)
+  expect(redacted.client?.artefact?.leftover).toBe(`rm failed: ${REDACTED}`)
+  expect(redacted.egress?.reason).toBe(`network_mode: host ${REDACTED}`)
+  expect(redacted.base?.egress?.unread).toContain(REDACTED)
+  expect(redacted.profiles?.[0]?.egress?.unread).toContain(REDACTED)
+})
