@@ -786,6 +786,10 @@ function planSchemaOver(checkKinds: string[], kinds: string[]) {
                       text: { type: 'string' },
                       path: { type: 'string' },
                       query: { type: 'object' },
+                      role: { type: 'string' },
+                      names: { type: 'array', items: { type: 'string' } },
+                      within: { type: 'object', properties: { role: { type: 'string' }, name: { type: 'string' } } },
+                      position: { type: 'integer' },
                     },
                     required: ['action'],
                   },
@@ -1053,6 +1057,19 @@ function prompt(inputs: PlanInputs, correction?: string): string {
                 'text the app shows on every page, a greeting or a menu, never shows which page the step landed on.',
               ]
             : []),
+          ...(flowActionKinds.includes('assertOrder')
+            ? [
+                'assertOrder asserts where named items of one role sit, judged by the harness from the page\'s accessibility snapshot:',
+                '{"action":"assertOrder","role":"row","names":["first item","second item"]} holds when the names appear in that order, other items',
+                'allowed between them, and with "position":1 beside them when the first name must be item 1 and each next name the item after it.',
+                '"within":{"role":"table","name":"Tasks"} narrows the items to a container the page gives that accessible name; leave it out for a',
+                'container with no name. A name matches an item\'s accessible name, or a list item\'s text, in part, case aside; a table\'s',
+                'header row is not counted among its rows. Use a name only one item answers.',
+                'A criterion about order or position (first, second, last, at the top, sorted, newest first, in title order) is proven by an',
+                'assertOrder: an assertElement or assertText per item shows each one is there in any order, never where it sits. When the',
+                'criterion names a place ("the first row"), give the position too, or a list that kept those two in order behind another passes.',
+              ]
+            : []),
           'A totp action types the second-factor code the harness generates from the profile\'s seeded login.totp secret:',
           '{"action":"totp","element":{"role":"textbox","name":"Verification code"}}. A backupCode action types the profile\'s seeded',
           'backup code the same way. Never write a secret, a code or a recovery value into the plan: the profile seeds them.',
@@ -1182,6 +1199,54 @@ function httpGuidance(): string[] {
     'criterion\'s "proofNote", such as that only a signed-in request shows it; a plan that does neither is refused.',
     '',
   ]
+}
+
+/**
+ * Words that make a criterion about order or position (#498), read outside
+ * its quotes: a quoted title such as "Order new laptop chargers" is the
+ * page's text, not what the criterion asks of it.
+ */
+const ORDER_WORDS = [
+  /\bin (?!order to\b)(?:[\w'-]+ ){0,2}order\b/i,
+  /\b(?:reverse|sort|display|alphabetical|chronological|ascending|descending) order\b/i,
+  /\bsorted\b|\bsorts? (?:by|on)\b/i,
+  /\b(?:ascending|descending|alphabetical(?:ly)?|chronological(?:ly)?)\b/i,
+  /\b(?:newest|oldest|latest|earliest|soonest|highest|lowest|most recent)(?: [\w-]+)? (?:first|last)\b/i,
+  /\b(?:first|second|third|fourth|fifth|last|top|bottom|\d+(?:st|nd|rd|th)|n-?th) (?:row|item|entry|result|line|card|place|position|one)\b/i,
+  /\bat the (?:top|bottom)\b|\bon top\b/i,
+  /\b(?:precedes?|comes? (?:before|after)|followed by)\b/i,
+]
+
+function aboutOrder(text: string): boolean {
+  const unquoted = text.replace(/"[^"]*"|“[^”]*”|`[^`]*`/g, ' ')
+  return ORDER_WORDS.some((words) => words.test(unquoted))
+}
+
+/**
+ * A criterion about order whose flow asserts only that its items are there
+ * (#498): presence holds in any order, so the regression it exists to catch
+ * passes. A nudge, not a refusal: the words are read with a pattern, which
+ * can mistake a criterion, so the answer to it stands either way. A
+ * proofNote saying why no order assertion fits ends it.
+ */
+function presenceOnlyOrderGap(plan: Plan, inputs: PlanInputs): string | undefined {
+  const driver = effectiveDriver(inputs)
+  if (inputs.noBrowser !== undefined || (driver !== undefined && !driver.actions.includes('assertOrder'))) return undefined
+  // The words are read from the criterion as asked, never from the model's copy of it.
+  const ordered = new Set(inputs.criteria.filter((criterion) => aboutOrder(criterion.text)).map((criterion) => criterion.id))
+  const ids: string[] = []
+  for (const criterion of plan.criteria) {
+    if (!('checks' in criterion) || !ordered.has(criterion.id) || criterion.proofNote !== undefined) continue
+    const actions = criterion.checks.flatMap((check) => (check.kind === 'flow' && check.actions !== undefined ? check.actions : []))
+    if (actions.length === 0 || actions.some((action) => action.action === 'assertOrder')) continue
+    if (actions.some((action) => action.action === 'assertElement' || action.action === 'assertText')) ids.push(criterion.id)
+  }
+  if (ids.length === 0) return undefined
+  return (
+    `${ids.length === 1 ? `criterion ${ids[0]} is` : `criteria ${ids.join(', ')} are`} about order or position, but ${ids.length === 1 ? 'its flow asserts' : 'their flows assert'} only that ` +
+    'items are there, which holds in any order; assert where they sit with an assertOrder, with a position when the criterion names a place, ' +
+    'or write in "proofNote" why no order assertion can show it'
+  )
 }
 
 /** A criterion whose text ends in the (http) tag, the proof type its author named (#423). */
@@ -2176,9 +2241,9 @@ async function planTurns(
     }
     // A nudge, not a refusal (#414), and last, so it never spends the one
     // correction a refusing gap needs: on the last attempt the answer stands.
-    const unnamed = attempt === 0 ? unnamedFilteredSuiteGap(plan, inputs) : undefined
-    if (unnamed !== undefined) {
-      correction = `${unnamed}.`
+    const nudges = attempt === 0 ? [unnamedFilteredSuiteGap(plan, inputs), presenceOnlyOrderGap(plan, inputs)].filter((nudge): nudge is string => nudge !== undefined) : []
+    if (nudges.length > 0) {
+      correction = nudges.map((nudge) => `${nudge}.`).join(' ')
       nudged = plan
       continue
     }

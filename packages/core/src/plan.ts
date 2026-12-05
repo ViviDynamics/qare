@@ -641,6 +641,7 @@ export const FLOW_ACTION_KINDS = [
   'assertText',
   'assertElement',
   'assertUrl',
+  'assertOrder',
   'capture',
   'totp',
   'backupCode',
@@ -743,6 +744,35 @@ function parseFlowAction(value: unknown, base: string, extraFlowActions: readonl
         }),
       )
       return { action: 'assertUrl', path, query }
+    }
+    case 'assertOrder': {
+      // Where named items of one role sit (#498): each part held apart, so
+      // the harness reads the order from the snapshot in code.
+      const role = nonEmptyString(value.role, `${base}.role`, 'role of the ordered items')
+      if (!Array.isArray(value.names) || value.names.length === 0)
+        fail(`${base}.names`, 'names lists the accessible names of the items, in the order the page must show them: ["first", "second"]')
+      const names = value.names.map((name, index) => nonEmptyString(name, `${base}.names[${index}]`, 'item name'))
+      const repeated = names.find((name, index) => names.indexOf(name) !== index)
+      if (repeated !== undefined) fail(`${base}.names`, `names lists ${JSON.stringify(repeated)} more than once, and one item holds one place`)
+      let position: number | undefined
+      if (value.position !== undefined) {
+        if (typeof value.position !== 'number' || !Number.isSafeInteger(value.position) || value.position < 1)
+          fail(`${base}.position`, 'position is the place of the first name among the items, a whole number from 1')
+        position = value.position
+      }
+      if (names.length < 2 && position === undefined)
+        fail(`${base}.names`, 'an order needs two names, or a position for one: {"names":["third"],"position":3}')
+      let within: { role: string; name: string } | undefined
+      if (value.within !== undefined) {
+        // A container is found in the snapshot by role and name, which holds no test id.
+        if (!isRecord(value.within) || value.within.testId !== undefined || value.within.role === undefined || value.within.name === undefined)
+          fail(`${base}.within`, 'within names the container by role and accessible name: {"role":"table","name":"Tasks"}')
+        within = {
+          role: nonEmptyString(value.within.role, `${base}.within.role`, 'container role'),
+          name: nonEmptyString(value.within.name, `${base}.within.name`, 'container name'),
+        }
+      }
+      return { action: 'assertOrder', role, names, ...(within === undefined ? {} : { within }), ...(position === undefined ? {} : { position }) }
     }
     case 'capture':
       return { action: 'capture' }
