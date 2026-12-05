@@ -599,7 +599,13 @@ function isImage(bytes: Buffer): boolean {
   )
 }
 
-function decodeText(bytes: Buffer): string | undefined {
+/**
+ * The text a file's bytes read as, or nothing when they are not text: a NUL
+ * byte, or bytes that are not valid UTF-8. The evidence sweep vouches for a
+ * file by this test, and a run holds a check's captured output to the same
+ * one before it saves it (#470), so the two can never disagree.
+ */
+export function decodeText(bytes: Buffer): string | undefined {
   if (bytes.includes(0)) return undefined
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
