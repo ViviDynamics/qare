@@ -357,6 +357,7 @@ export {
   judgedResult,
   judgeExecuted,
   holdUnasked,
+  holdUnaskedBase,
   refusedHostsOf,
   refusedTrafficOf,
   withholdRefusedTraffic,
