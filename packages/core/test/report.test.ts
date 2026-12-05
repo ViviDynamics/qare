@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { RESULT_SCHEMA_VERSION, type CriterionResult, type RunResult } from '../src/result.js'
-import { CHECK_RUN_SUMMARY_LIMIT, renderCheckRun, renderComment, renderReport } from '../src/evidence.js'
+import { CHECK_RUN_SUMMARY_LIMIT, escapeWorkflowData, escapeWorkflowProperty, renderBlockedAnnotation, renderCheckRun, renderComment, renderReport } from '../src/evidence.js'
 
 // The report a reader finds on the run page, the check run and the comment (#472).
 
@@ -146,4 +146,53 @@ test('a criterion the planner could not plan is not blamed on the environment (#
   const body = renderComment(blocked, { kind: 'artifact', url: ARTIFACT })
   expect(body).not.toContain('could not verify (environment): the planner')
   expect(body).toContain('a gap in what this run could check, not a code defect')
+})
+
+// #476: a blocked run stays green, so the publish job says so on the run with
+// one warning annotation that carries the verdict, the counts and the comment.
+test('a blocked verdict gives one warning annotation with the verdict, the counts and the comment (#476)', () => {
+  const line = renderBlockedAnnotation(blocked, COMMENT)
+  expect(line).toBe(`::warning title=QARE verdict::QARE verdict: blocked, 1 proven, 0 failed, 1 unverified. The report is the pull request comment: ${COMMENT}`)
+  // One line, so the runner reads one command.
+  expect(line?.split('\n')).toHaveLength(1)
+})
+
+test('a passed, failed, refused or waived verdict gives no annotation (#476)', () => {
+  for (const verdict of ['passed', 'failed', 'refused', 'waived'] as const)
+    expect(renderBlockedAnnotation({ ...blocked, verdict }, COMMENT)).toBeUndefined()
+})
+
+test('the annotation carries no criterion text or reason, whatever they hold (#476)', () => {
+  const hostile = run('blocked', [
+    { id: 'c-1', text: 'evil\n::error::injected %0A', outcome: 'unverified', reason: 'x\r\n::add-mask::y' },
+    { id: 'c-2', text: '::stop-commands::t', outcome: 'failed', evidence: [], reason: 'boom' },
+  ])
+  const line = renderBlockedAnnotation(hostile, COMMENT) ?? ''
+  expect(line).toBe(`::warning title=QARE verdict::QARE verdict: blocked, 0 proven, 1 failed, 1 unverified. The report is the pull request comment: ${COMMENT}`)
+  for (const word of ['evil', 'injected', 'add-mask', 'stop-commands', 'boom', 'c-1']) expect(line).not.toContain(word)
+})
+
+test('the comment URL is escaped as workflow command data, and one that is not an https URL is left out (#476)', () => {
+  // A % in the URL is escaped, so it never decodes to a line break.
+  const line = renderBlockedAnnotation(blocked, `${COMMENT}%0A::error::x`) ?? ''
+  expect(line.split('\n')).toHaveLength(1)
+  expect(line).toContain(`${COMMENT}%250A::error::x`)
+  expect(line).not.toMatch(/[^5]0A::error/)
+  // A URL with a line break, a space, or no https is not a comment URL at all.
+  for (const odd of [`${COMMENT}\r\n::error::x`, `${COMMENT} y`, 'javascript:alert(1)', EVIL.replace('https:', 'http:')]) {
+    const text = renderBlockedAnnotation(blocked, odd) ?? ''
+    expect(text).toContain('The pull request comment was not posted')
+    expect(text).not.toMatch(/error|javascript|evil|\r/)
+  }
+})
+
+test('a blocked run whose comment was not posted says where the report is instead (#476)', () => {
+  expect(renderBlockedAnnotation(blocked, undefined)).toBe(
+    "::warning title=QARE verdict::QARE verdict: blocked, 1 proven, 0 failed, 1 unverified. The pull request comment was not posted; the report is in this job's summary.",
+  )
+})
+
+test('workflow command data escapes %, CR and LF, and a property also escapes : and , (#476)', () => {
+  expect(escapeWorkflowData('100% a\r\nb')).toBe('100%25 a%0D%0Ab')
+  expect(escapeWorkflowProperty('a: b, c%\n')).toBe('a%3A b%2C c%25%0A')
 })

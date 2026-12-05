@@ -382,6 +382,9 @@ export type { ReplayDifference, ReplayReport, StoredVerdict } from './replay.js'
 export {
   CHECK_RUN_SUMMARY_LIMIT,
   codeSpan,
+  escapeWorkflowData,
+  escapeWorkflowProperty,
+  renderBlockedAnnotation,
   renderComment,
   renderCheckRun,
   renderCriterionTable,
