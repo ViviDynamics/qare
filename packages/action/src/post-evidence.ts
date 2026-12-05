@@ -1,4 +1,4 @@
-import { codeSpan, redactResult, renderCheckRun, renderComment, renderQuestion, renderReport } from '@qare/core'
+import { codeSpan, redactResult, renderBlockedAnnotation, renderCheckRun, renderComment, renderQuestion, renderReport } from '@qare/core'
 import type { BlockedConclusion, CheckRunPayload, DismissedFinding, EvidencePoster, ResolutionQuestion, RunResult } from '@qare/core'
 import { advisoryData } from './advisory-replies.js'
 import { GitHubApiError, GitHubClientError, type GitHubClient } from './github.js'
@@ -90,6 +90,12 @@ export async function postEvidence(
      * even when posting the comment fails, so the run still says what it found.
      */
     writeSummary?: (markdown: string) => Promise<void>
+    /**
+     * Where a blocked verdict's warning annotation goes (#476): one workflow
+     * command line, printed where the runner reads it. Given even when posting
+     * the comment fails, so a blocked run still says so on the run page.
+     */
+    annotate?: (line: string) => void
   } = {},
 ): Promise<void> {
   const screenshots =
@@ -117,6 +123,8 @@ export async function postEvidence(
   try {
     commentUrl = (await poster.postComment(comment)) ?? undefined
   } finally {
+    const annotation = renderBlockedAnnotation(redacted, commentUrl)
+    if (annotation !== undefined) opts.annotate?.(annotation)
     if (opts.writeSummary !== undefined) await opts.writeSummary(`${renderReport(redacted, links, { commentUrl })}\n`)
   }
   // The check run carries the same table (#472), from the same redacted result.
