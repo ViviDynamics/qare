@@ -342,7 +342,7 @@ test('the refusal names the whole vocabulary it was offered, including the chang
     ),
   )
 
-  expect(error.message).toContain('"totp", "backupCode", "magicLink"')
+  expect(error.message).toContain('"totp", "backupCode", "password", "magicLink"')
 })
 
 test('a plan naming an action the driver lacks is refused, naming the action and the driver (#70)', () => {
@@ -494,4 +494,31 @@ test('an element reference may record the explored page it was read from, as a p
     expect(bad(page), String(page)).toThrow(PlanValidationError)
   // A test id is not something a snapshot shows, so it names no page.
   expect(() => parseFlowActions([{ action: 'click', element: { testId: 'save', page: '/' } }], 'flow-377')).toThrow(PlanValidationError)
+})
+
+test('a password flow action parses with its element only: the password never travels in the plan (#488)', () => {
+  const plan = parsePlan({
+    schemaVersion: '1',
+    criteria: [
+      {
+        id: 'c1',
+        text: 'the owner exports their tasks',
+        checks: [
+          {
+            kind: 'flow',
+            name: 'sign in and export',
+            actions: [
+              { action: 'type', element: { role: 'textbox', name: 'Email', at: 'document/main/textbox "Email"', page: '/signin' }, value: 'owner@qa.example' },
+              { action: 'password', element: { role: 'textbox', name: 'Password', at: 'document/main/textbox "Password"', page: '/signin' } },
+            ],
+          },
+        ],
+      },
+    ],
+  })
+  const check = plan.criteria[0]?.checks[0]
+  expect(check?.kind === 'flow' && check.actions?.[1]).toEqual({
+    action: 'password',
+    element: { role: 'textbox', name: 'Password', at: 'document/main/textbox "Password"', page: '/signin' },
+  })
 })

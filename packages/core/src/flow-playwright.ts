@@ -21,7 +21,7 @@ const LOAD_FAILED_MESSAGE =
  */
 export const BROWSER_FLOW_DRIVER: FlowDriverCapabilities = {
   name: 'browser',
-  actions: ['open', 'type', 'click', 'choose', 'waitFor', 'assertText', 'assertElement', 'assertUrl', 'capture', 'totp', 'backupCode'],
+  actions: ['open', 'type', 'click', 'choose', 'waitFor', 'assertText', 'assertElement', 'assertUrl', 'capture', 'totp', 'backupCode', 'password'],
   evidence: ['screenshot', 'trace', 'console', 'recording'],
   checks: ['visual', 'a11y'],
 }

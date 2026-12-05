@@ -34,7 +34,7 @@ import { mailReader, mailSourceOf, type DeclaredMailSource, type MailSource } fr
 import { assessDelivery } from './mail-auth.js'
 import { extractCode, mailEvidence, runMailCheck, type MailProof, type ReadMail } from './mailbox.js'
 import { connectMcpDriver, connectMcpServer, evaluateToolAssertions, mcpDriverCapabilities, mcpDriverServer, type McpToolResult } from './mcp.js'
-import { ProfileMissingError, clientExecutableName, isCommandBoot, loadProfile, pathOnTarget, validateProfileConfig, type ProfileClient, type ProfileCommand, type ReportFormat, type ProfileMcpServer, type ProfileSuite, type ProfileTarget, type QaProfile } from './profile.js'
+import { ProfileMissingError, clientExecutableName, isCommandBoot, loadProfile, loginSecrets, pathOnTarget, validateProfileConfig, type ProfileClient, type ProfileCommand, type ReportFormat, type ProfileMcpServer, type ProfileSuite, type ProfileTarget, type QaProfile } from './profile.js'
 import { BUILTIN_REDACTION_RULES, REDACTED, decodeText, redactResult, redactText, mailEvidenceRules, redactValue, redactionRules, valueRules, type RedactionRule } from './redact.js'
 import { BOOT_TAIL_LINES, RESULT_SCHEMA_VERSION, type CriterionBase, type CriterionResult, type RunBase, type RunBaseImage, type RunBootFailure, type RunBootService, type RunEgress, type RunProfileSummary, type RunRepairRecord, type RunResult, type RunVerdict } from './result.js'
 import { shardCriteria, type LanePlan } from './shards.js'
@@ -561,7 +561,7 @@ function profileNote(profile: QaProfile): ProfileNote {
 /** The rules a single profile's evidence is swept with: its own, and the second-factor secrets it seeds (#52, #64). */
 function profileRules(profile: QaProfile): RedactionRule[] {
   const login = profile.app?.login
-  return [...redactionRules(profile.redact), ...valueRules([login?.totp?.secret, login?.backupCode?.value])]
+  return [...redactionRules(profile.redact), ...valueRules(loginSecrets(login))]
 }
 
 /**
@@ -873,6 +873,9 @@ async function runSide(job: Job, opts: SideOpts = {}, side?: SideContext): Promi
     // itself never crosses into the plan (#64).
     const totp =
       login?.totp === undefined ? undefined : { ...login.totp, ...(login.backupCode === undefined ? {} : { backupCode: login.backupCode.value }) }
+    // The login role's password, from its fixture (#488): typed by a
+    // password action, never carried by the plan.
+    const password = login?.account?.password
     if (side !== undefined) side.ran = true
     const visual = visualContextOf(profile, profile.redact?.masks ?? [], opts.visualSession, side)
     const commands = commandCellContextOf(profile, isolation, values, opts)
@@ -884,6 +887,7 @@ async function runSide(job: Job, opts: SideOpts = {}, side?: SideContext): Promi
       ...(reaching === undefined ? {} : { client: reaching }),
       ...(commands === undefined ? {} : { commands }),
       totp,
+      ...(password === undefined ? {} : { password }),
       mcp: profile.mcp,
       visual,
       a11y: a11yContextOf(profile, visual.comparison, side, job.criteria),
@@ -1163,7 +1167,7 @@ async function runSeveralProfiles(
   const rules: RedactionRule[] = [...BUILTIN_REDACTION_RULES]
   for (const entry of planned) {
     const login = entry.profile?.app?.login
-    rules.push(...redactionRules(entry.profile?.redact), ...valueRules([login?.totp?.secret, login?.backupCode?.value]))
+    rules.push(...redactionRules(entry.profile?.redact), ...valueRules(loginSecrets(login)))
   }
   rules.push(...(side?.extraRules ?? []))
   // A caller-carried isolation belongs to a single-profile run: one isolation
@@ -1428,6 +1432,7 @@ async function runProfileGroup(
     const target = profile.target === undefined ? undefined : targetContext(profile.target)
     const totp =
       login?.totp === undefined ? undefined : { ...login.totp, ...(login.backupCode === undefined ? {} : { backupCode: login.backupCode.value }) }
+    const password = login?.account?.password
     // The masks are the union of every app's, built before any app ran, so
     // one app's screenshots cannot publish another app's secret region (#55).
     if (side !== undefined) side.ran = true
@@ -1440,6 +1445,7 @@ async function runProfileGroup(
       target,
       ...(commands === undefined ? {} : { commands }),
       totp,
+      ...(password === undefined ? {} : { password }),
       mcp: profile.mcp,
       visual,
       a11y: a11yContextOf(profile, visual.comparison, side, group.criteria),
@@ -1511,6 +1517,8 @@ interface FlowContext {
   /** How a run contains a named command (#224); absent when nothing is contained. */
   commands?: CommandCellContext
   totp?: FlowTotpConfig
+  /** The login role's password, from the profile's fixture (#488). */
+  password?: string
   mcp?: ProfileMcpServer[]
   /** Where traces go; beside the evidence directory when the run names none. */
   tracesRoot?: string
@@ -2229,7 +2237,7 @@ async function runBothSides(job: Job, opts: SideOpts, request: BaseSideRequest):
   const profiles = await headProfilesOf(job)
   const headRules = profiles.flatMap(({ profile }) => [
     ...redactionRules(profile.redact),
-    ...valueRules([profile.app?.login?.totp?.secret, profile.app?.login?.backupCode?.value]),
+    ...valueRules(loginSecrets(profile.app?.login)),
   ])
   const base = await runBaseSide(job, opts, request, profiles, headRules)
   // The comparison is what the ledger hears about, once, so the head side
@@ -3035,7 +3043,7 @@ async function runCriterion(
           flow.suites,
           flow.session,
           flow.target,
-          flow.totp,
+          { ...(flow.totp === undefined ? {} : { totp: flow.totp }), ...(flow.password === undefined ? {} : { password: flow.password }) },
           resolvedActions.values,
           resolvedActions.codes,
           values,
@@ -3529,7 +3537,7 @@ async function runFlowCheckJob(
   suites: ProfileSuite[],
   session: FlowSessionFactory | undefined,
   target: FlowTargetContext | undefined,
-  totp: FlowTotpConfig | undefined,
+  seeded: { totp?: FlowTotpConfig; password?: string },
   mailArtefacts: string[],
   mailCodes: string[],
   values: RunValues,
@@ -3708,7 +3716,7 @@ async function runFlowCheckJob(
         return out
       },
       masks,
-      totp,
+      ...seeded,
       generatedCodes,
       codesOnPage: mailCodes.length > 0,
       ...(a11y === undefined ? {} : { a11y: { tags: a11y.context.config.tags, widths: a11y.widths, themes: a11y.themes } }),

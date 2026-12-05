@@ -35,6 +35,7 @@ import {
   BUILTIN_REDACTION_RULES,
   BROWSER_FLOW_DRIVER,
   loadProfile,
+  loginSecrets,
   browserlessFlavour,
   flowDriverFor,
   plannerAddress,
@@ -571,7 +572,7 @@ async function redactionRulesFor(profileDir: string | undefined, out: Writer): P
     // that publishes evidence, judge included: the verifier reads the diff,
     // and the diff carries the profile change that seeds them (#64).
     const login = profile.app?.login
-    return [...redactionRules(profile.redact), ...valueRules([login?.totp?.secret, login?.backupCode?.value])]
+    return [...redactionRules(profile.redact), ...valueRules(loginSecrets(login))]
   } catch (error) {
     if (!(error instanceof ProfileMissingError)) throw error
     out.write(`no usable .qa/ profile at ${profileDir}, so only the built-in redaction rules apply\n`)
@@ -636,7 +637,7 @@ async function redactionRulesForRun(
 
 function profileRules(profile: QaProfile): readonly RedactionRule[] {
   const login = profile.app?.login
-  return [...redactionRules(profile.redact), ...valueRules([login?.totp?.secret, login?.backupCode?.value])]
+  return [...redactionRules(profile.redact), ...valueRules(loginSecrets(login))]
 }
 
 async function rulesOf(profileDir: string, resources?: string): Promise<readonly RedactionRule[]> {
@@ -825,7 +826,7 @@ async function planCommand(argv: string[], out: Writer, err: Writer): Promise<nu
         if (prProfilePath !== undefined)
           out.write(`planning with the pull request's profile at ${profilePath}, read as data: nothing in it runs while planning\n`)
         const login = profile.app?.login
-        const redacted = redactText(diff, valueRules([login?.totp?.secret, login?.backupCode?.value]))
+        const redacted = redactText(diff, valueRules(loginSecrets(login)))
         if (redacted !== diff) out.write("the profile's seeded values are redacted from the diff before planning\n")
         diff = redacted
       } catch (error) {
@@ -868,7 +869,7 @@ async function planCommand(argv: string[], out: Writer, err: Writer): Promise<nu
     // A command crosses to the model, so the seeded values are swept from it
     // here, as they are from the diff (#64); the plan step sweeps the
     // built-in and profile rules itself.
-    const seeded = valueRules([profile?.app?.login?.totp?.secret, profile?.app?.login?.backupCode?.value])
+    const seeded = valueRules(loginSecrets(profile?.app?.login))
     const declaredSuites: PlanSuite[] = (profile?.suites ?? []).map((suite) => ({
       name: suite.name,
       kind: suite.kind,
@@ -1006,7 +1007,7 @@ async function planCommand(argv: string[], out: Writer, err: Writer): Promise<nu
       // the seeded values, before the file is written for the workflow to
       // upload (#93, #52).
       const login = profile?.app?.login
-      const rules = [...redactionRules(profile?.redact), ...valueRules([login?.totp?.secret, login?.backupCode?.value])]
+      const rules = [...redactionRules(profile?.redact), ...valueRules(loginSecrets(login))]
       await writeFile(mcpPath, mcpRecordsFile(mcpRecords, rules), 'utf8')
       out.write(`recorded ${mcpRecords.length} host tool calls; ${mcpPath}\n`)
     }

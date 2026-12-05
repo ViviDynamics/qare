@@ -1009,3 +1009,53 @@ test('an audit taken after a secret was typed conceals its field too, and a driv
   expect(plain.requests.map((request) => request.screenshot !== undefined)).toEqual([true, false])
   expect(await actionsLog(dir)).toContain('a11y screenshot withheld at viewportxlight: a secret was typed into the page, and the driver cannot conceal the element it went into')
 })
+
+// The login role's password (#488): typed from the profile's fixture at run
+// time, so a flow signs in through the app's own form with no password in
+// the plan, and its field is concealed like any secret the flow types.
+const FIXTURE_PASSWORD = 'fixture-only-password-7'
+
+test('a password action types the login role password into its field, concealed, and the log never names it (#488)', async () => {
+  const { page, calls } = fakePage()
+  const conceals: unknown[] = []
+  page.conceals = true
+  page.screenshot = async (path, capture) => {
+    calls.push(`screenshot ${path}`)
+    conceals.push(capture?.conceal)
+  }
+  const dir = await outDir()
+  const result = await runFlowCheck({
+    outDir: dir,
+    page,
+    actions: [
+      { action: 'open', url: APP_URL },
+      { action: 'type', element: { role: 'textbox', name: 'Email' }, value: 'owner@qa.example' },
+      { action: 'password', element: { role: 'textbox', name: 'Password' } },
+      { action: 'click', element: { role: 'button', name: 'Sign in' } },
+      { action: 'capture' },
+    ],
+    password: FIXTURE_PASSWORD,
+    redactLog: (text) => text.split(FIXTURE_PASSWORD).join('[REDACTED]'),
+  })
+  expect(result.outcome).toBe('passed')
+  expect(calls).toContain(`type textbox:Password=${FIXTURE_PASSWORD}`)
+  expect(conceals.at(-1)).toEqual([{ role: 'textbox', name: 'Password' }])
+  const log = await actionsLog(dir)
+  expect(log).toContain("the login role's password from the profile's fixture typed into")
+  expect(log).not.toContain(FIXTURE_PASSWORD)
+})
+
+test('a password action with no password in the fixture is unverified before anything runs (#488)', async () => {
+  const { page, calls } = fakePage()
+  const result = await runFlowCheck({
+    outDir: await outDir(),
+    page,
+    actions: [
+      { action: 'open', url: APP_URL },
+      { action: 'password', element: { role: 'textbox', name: 'Password' } },
+    ],
+  })
+  expect(result.outcome).toBe('unverified')
+  expect(result.reason).toContain('names no password')
+  expect(calls).toEqual([])
+})

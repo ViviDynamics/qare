@@ -9,6 +9,7 @@ import {
   isolatedHealthUrl,
   substituteValues,
   loadProfile,
+  loginSecrets,
   makePlaywrightFlowSession,
   mintRunValues,
   redactionRules,
@@ -123,7 +124,7 @@ async function exploreBoot(argv: string[], out: Writer, err: Writer, deps: Explo
   const booted: QaProfile = { ...profile, app }
   // Written before the boot, so a boot that fails half way is still reaped.
   await writeFile(join(outDir, EXPLORE_ISOLATION_FILE), `${JSON.stringify(isolation, null, 2)}\n`, 'utf8')
-  const rules = [...redactionRules(profile.redact), ...valueRules([app.login?.totp?.secret, app.login?.backupCode?.value])]
+  const rules = [...redactionRules(profile.redact), ...valueRules(loginSecrets(app.login))]
   const log: string[] = []
   const say = async (): Promise<void> => {
     await writeFile(join(outDir, EXPLORE_BOOT_LOG), redactText(log.join('\n'), rules), 'utf8')
