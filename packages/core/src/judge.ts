@@ -1,4 +1,4 @@
-import { mergeVerdicts } from './egress.js'
+import { mergeVerdicts, missingStubReason } from './egress.js'
 import { BUILTIN_REDACTION_RULES, redactResult, type RedactionRule } from './redact.js'
 import { RESULT_SCHEMA_VERSION, type CriterionBase, type CriterionOutcome, type CriterionResult, type ProvenCriterionResult, type RunResult, type RunVerdict } from './result.js'
 import { sumUsage, type ModelUsage } from './metrics.js'
@@ -328,6 +328,13 @@ export function prepareVerifierInputs(input: {
   diff: string
   /** Whether the verifier's model takes images (#439); absent, the environment says. */
   imageInput?: boolean
+  /**
+   * The hosts the run refused traffic to (#496), from `refusedTrafficOf`. A
+   * run refused after its checks ran is judged like any other, and the
+   * verifier is told what was refused, so it can see a criterion about that
+   * traffic whose words name no host.
+   */
+  refusedHosts?: readonly string[]
 }): VerifierInputs {
   const textOf = (id: string): string | undefined => {
     const text = Object.hasOwn(input.texts, id) ? input.texts[id] : undefined
@@ -348,7 +355,19 @@ export function prepareVerifierInputs(input: {
       const evidence = Object.hasOwn(input.evidence, criterion.criterionId) ? input.evidence[criterion.criterionId] : undefined
       return { criterionId: criterion.criterionId, text: textOf(criterion.criterionId) as string, evidence: [...(evidence ?? [])] }
     })
-  return { instructions: verifierInstructions(input.imageInput ?? verifierImageInput()), criteria, claims, diff: input.diff }
+  const refused = input.refusedHosts ?? []
+  const instructions = verifierInstructions(input.imageInput ?? verifierImageInput())
+  return {
+    instructions: refused.length === 0 ? instructions : `${instructions}\n${refusedTrafficLine(refused)}`,
+    criteria,
+    claims,
+    diff: input.diff,
+  }
+}
+
+/** What the verifier of a refused run is told (#496): which traffic was refused, and that no evidence can show it. */
+function refusedTrafficLine(hosts: readonly string[]): string {
+  return `This run was refused: the app reached for hosts no stub declares (${hosts.join(', ')}), and the run let none of that traffic through. No evidence can show the app's traffic to those hosts reaching them: report any criterion about that traffic, and omit kind.`
 }
 
 /**
@@ -537,6 +556,89 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
+ * The hosts a run refused traffic to (#496), each with the refusal that names
+ * it, lower-cased and once each: the names each booted stack looked up that
+ * no stub declares (#382), at the head, at the base and in each app of a
+ * several-app run, then the hosts a check's own refusal names (a target's or
+ * a client's undeclared host, a command's missing stub). Read from what the
+ * harness recorded, never from a model.
+ */
+export function refusedTrafficOf(result: RunResult): Map<string, string> {
+  const refused = new Map<string, string>()
+  const add = (host: string, reason: string): void => {
+    const name = host.trim().toLowerCase()
+    if (name === '' || name === 'unknown' || refused.has(name)) return
+    refused.set(name, reason)
+  }
+  for (const egress of [result.egress, result.base?.egress, ...(result.profiles ?? []).map((profile) => profile.egress)])
+    for (const host of egress?.undeclared ?? []) add(host, missingStubReason(host))
+  for (const criterion of result.criteria) {
+    if (criterion.outcome !== 'unverified') continue
+    const named = /^refused: (missing stub|undeclared host): ([^;]+)/.exec(criterion.reason)
+    if (named === null) continue
+    for (const item of (named[2] as string).split(', ')) {
+      // An item is `<host>:<port> (<protocol>)`, as the run writes it.
+      const address = item.replace(/\s*\([^)]*\)\s*$/, '')
+      const colon = address.lastIndexOf(':')
+      add(colon === -1 ? address : address.slice(0, colon), `refused: ${named[1] as string}: ${item.trim()}`)
+    }
+  }
+  return refused
+}
+
+/** The hosts a run refused traffic to (#496), in the order `refusedTrafficOf` reads them. */
+export function refusedHostsOf(result: RunResult): string[] {
+  return [...refusedTrafficOf(result).keys()]
+}
+
+/**
+ * A proven criterion whose words name a host the run refused (#496) is about
+ * traffic that never left the run, so no check could have shown it: whatever
+ * its checks passed on (a unit test that stubs the call, a grep for the
+ * host), it is unverified, with the refusal named. A host inside a longer
+ * name is not that host.
+ */
+export function withholdRefusedTraffic(
+  criteria: CriterionVerdict[],
+  texts: Record<string, string>,
+  refused: ReadonlyMap<string, string>,
+): CriterionVerdict[] {
+  if (refused.size === 0) return criteria
+  return criteria.map((criterion) => {
+    if (criterion.outcome !== 'proven') return criterion
+    const text = (Object.hasOwn(texts, criterion.criterionId) ? texts[criterion.criterionId] : undefined)?.toLowerCase() ?? ''
+    for (const [host, reason] of refused) {
+      if (!namesHost(text, host)) continue
+      return {
+        ...criterion,
+        outcome: 'unverified' as const,
+        reason: `${reason}; the run refused the traffic this criterion is about, so no check could have shown it`,
+      }
+    }
+    return criterion
+  })
+}
+
+function namesHost(text: string, host: string): boolean {
+  const escaped = host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`(?<![a-z0-9.-])${escaped}(?![a-z0-9-]|\\.[a-z0-9])`).test(text)
+}
+
+/**
+ * Proven only with the verifier's say (#496): a criterion still proven that
+ * the verifier was not asked about is held unverified, saying so. It is the
+ * last step before the verdict whenever a verifier is given, so no early
+ * return or skipped batch can let a proof through that nothing checked.
+ */
+export function holdUnasked(criteria: CriterionVerdict[], asked: ReadonlySet<string>): CriterionVerdict[] {
+  return criteria.map((criterion) =>
+    criterion.outcome === 'proven' && !asked.has(criterion.criterionId)
+      ? { ...criterion, outcome: 'unverified' as const, reason: 'the verifier was not asked about it, so nothing checked the proof' }
+      : criterion,
+  )
+}
+
+/**
  * The judged result: the executed result with judge's criteria and verdict
  * folded in. Evidence is carried from the run, and a reason the run already
  * gave a failed criterion survives being judged again.
@@ -701,10 +803,13 @@ export interface JudgeExecutedOptions {
 /**
  * Judge an executed result: the one path from result.json to the judged
  * verdict, shared by `qare judge` and `qare check` so they can never disagree.
- * Waivers are honoured, a proven criterion is put to the verifier when one is
- * given, and a refused run stays refused, with no model call: it executed
- * nothing. Returns the redacted judged result and the criteria the verifier
- * changed.
+ * Waivers are honoured, and every proven criterion is put to the verifier
+ * when one is given, whatever the verdict (#496): a refused run stays
+ * refused, and its proven criteria are judged like any other run's. One
+ * refused before it executed has none, so no model call is made. A criterion
+ * whose words name a host the run refused is never published proven: its
+ * proof is withheld, naming the refusal. Returns the redacted judged result
+ * and the criteria the verifier changed.
  */
 export async function judgeExecuted(
   executed: RunResult,
@@ -716,27 +821,38 @@ export async function judgeExecuted(
   const judged = judgeRun({ base: toBaseSideResults(executed), head: toSideResults(executed), waived })
   const regressed = new Set(judged.regressions.map((regression) => regression.criterionId))
   const evidenceById = new Map(executed.criteria.map((criterion) => [criterion.id, evidenceOf(criterion)]))
-  let criteria = judged.criteria
+  // Every refusal is judged (#496). A run refused before it executed has no
+  // proven criterion, so the verifier is asked nothing and no model call is
+  // made; a run refused after its checks ran (an undeclared host read from
+  // the egress record once they are done, #382) carries executed outcomes,
+  // and they go to the verifier like any other run's. What the run refused
+  // first takes away the proof of a criterion about that very traffic.
+  const refused = refusedTrafficOf(executed)
+  const withheld = withholdRefusedTraffic(judged.criteria, opts.texts, refused)
+  let criteria = withheld
   let judgeUsage: ModelUsage | undefined
-  if (opts.verifier !== undefined && executed.verdict !== 'refused') {
-    const verified = await runVerifier(
-      opts.verifier,
-      prepareVerifierInputs({
-        criteria: judged.criteria,
-        texts: opts.texts,
-        // The bounded end of a long suite stream stands in for the stream (#275).
-        evidence: Object.fromEntries([...evidenceById].map(([id, evidence]) => [id, verifierEvidence(evidence)])),
-        diff: opts.diff,
-      }),
-      {},
-      opts.log,
-    )
-    criteria = verified.verdicts
+  if (opts.verifier !== undefined) {
+    const inputs = prepareVerifierInputs({
+      criteria: withheld,
+      texts: opts.texts,
+      // The bounded end of a long suite stream stands in for the stream (#275).
+      evidence: Object.fromEntries([...evidenceById].map(([id, evidence]) => [id, verifierEvidence(evidence)])),
+      diff: opts.diff,
+      refusedHosts: [...refused.keys()],
+    })
+    const verified = await runVerifier(opts.verifier, inputs, {}, opts.log)
+    // The one gate every proven criterion passes on its way to the verdict
+    // when a verifier is given: proven only if the verifier was asked about
+    // it. Anything that ever puts a criterion proven after this point, or
+    // skips the asking, has to come through here (#493 extends it to the
+    // base side's outcomes).
+    criteria = holdUnasked(verified.verdicts, new Set(inputs.claims.map((claim) => claim.criterionId)))
     judgeUsage = verified.usage
   }
-  const changed = criteria.filter((criterion, index) => criterion.outcome !== judged.criteria[index]?.outcome)
-  // A refused run executed nothing, so there is nothing to judge: recomputing
-  // it from all-unverified criteria would read it back as blocked.
+  const changed = criteria.filter((criterion, index) => criterion.outcome !== withheld[index]?.outcome)
+  // A refusal is no criterion's to undo: it came from what the run reached
+  // for, or where it landed, and recomputing it from the criteria would read
+  // it back as blocked, or as a pass.
   const verdict = executed.verdict === 'refused' ? 'refused' : verdictOf(criteria, judged.regressions, waived)
   const judgedRun = judgedResult(executed, verdict, criteria, evidenceById, regressed)
   // Each criterion's words and the plan's spend ride the judged result
