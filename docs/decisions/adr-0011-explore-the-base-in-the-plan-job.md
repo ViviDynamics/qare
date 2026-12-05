@@ -45,9 +45,13 @@ was. On, the plan job runs four extra steps around the plan step:
    build cache is not read either.
 2. **Serve.** `qare explore serve` in the web image, on the runner's network,
    with no docker access and nothing mounted but the directory its ready file
-   lands in: the browser and the exploration server. Navigation is held to the
-   booted app's origin, so a prompt injected through the diff cannot point the
-   browser at the runner's metadata service or another port.
+   lands in and, since #488, the base profile, read-only: the browser and the
+   exploration server. Navigation is held to the booted app's origin, so a
+   prompt injected through the diff cannot point the browser at the runner's
+   metadata service or another port. With `app.login`, it signs a second
+   browser in through the app's password form with the fixture's QA-only
+   account, which is the repository's own committed test data and no secret
+   of the pipeline's; the password never crosses the channel.
 3. **Plan.** The plan step gains `--network host` and `--explore <endpoint>`,
    and nothing else. Inside it, a bridge on loopback speaks MCP to nare
    (`--mcp-config`, with `--tools` naming only the channel's tools) and makes

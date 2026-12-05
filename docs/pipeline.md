@@ -1191,6 +1191,65 @@ base side's compose file reaches for something a pull request can write (an
 image tag your pull request CI pushes, say), do not turn exploration on. The
 reasoning is in [ADR-0011](decisions/adr-0011-explore-the-base-in-the-plan-job.md).
 
+#### Behind a password sign-in
+
+With `app.login`, exploration reaches the pages behind the app's password
+sign-in (#488). The serve step reads the login role's email and password
+from the profile's fixture, opens a second browser, and signs it in through
+the app's own form: the form holding the page's only password field, on the
+app's root or on the page its "Sign in" or "Log in" link opens. The planner
+explores that browser, so the pages only a signed-in user reaches are the
+ones it is shown. The first browser stays signed out, and the planner opens
+a page in it with `navigate` and `"signedOut": true`, which is how it sees
+the sign-in form a flow types into. `observe` says which browser a page is
+in.
+
+The fixture is a YAML mapping keyed by role, as `qare init` writes it. The
+identifier is the entry's `email` (or `username`, or `login`):
+
+```yaml
+# .qa/fixtures/users.yml
+owner:
+  email: owner@taskboard.test
+  password: owner-password-1
+```
+
+A planned flow still starts signed out, in a browser of its own. A flow that
+acts on a signed-in page signs in first, through the elements a signed-out
+snapshot of the form showed, and types the password with a `password`
+action, which execute fills from the same fixture:
+
+```json
+{
+  "kind": "flow",
+  "name": "the owner exports their tasks",
+  "actions": [
+    { "action": "open", "url": "/signin" },
+    { "action": "type", "element": { "role": "textbox", "name": "Email", "page": "/signin", "at": "document/main/form/textbox \"Email\"" }, "value": "owner@taskboard.test" },
+    { "action": "password", "element": { "role": "textbox", "name": "Password", "page": "/signin", "at": "document/main/form/textbox \"Password\"" } },
+    { "action": "click", "element": { "role": "button", "name": "Sign in", "page": "/signin", "at": "document/main/form/button \"Sign in\"" } },
+    { "action": "open", "url": "/exports" },
+    { "action": "click", "element": { "role": "button", "name": "Export my tasks", "page": "/exports", "at": "document/main/button \"Export my tasks\"" } }
+  ]
+}
+```
+
+The password never reaches the model. It is not in a tool result: the serve
+step sweeps every answer of it, in case a page echoes it back. It is swept
+from `QA.md` and the diff before the planner reads them, as the second
+factor's secret is, so a `QA.md` that gives it for a flow to type still
+works: the planner is told to use the `password` action instead. It is not
+in the plan, the boot log, the serve log or the evidence. The serve step
+reads it from the base profile, mounted read-only into its container, which
+holds no secret of the pipeline's and no docker access.
+
+When the serve step cannot sign in (the fixture gives the role no password,
+the page has no password field it can find, or the form is still there once
+submitted), the planner explores signed out, as before, and the plan job's
+summary says why. A second factor is not typed while exploring: a profile
+with `app.login.totp` is shown whatever page the app shows after the
+password.
+
 ### Planning against a running target
 
 A target profile (one with a `target` section instead of `app`) boots
