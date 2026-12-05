@@ -1,4 +1,4 @@
-import { codeSpan, redactResult, renderCheckRun, renderComment, renderQuestion } from '@qare/core'
+import { codeSpan, redactResult, renderCheckRun, renderComment, renderQuestion, renderReport } from '@qare/core'
 import type { BlockedConclusion, CheckRunPayload, DismissedFinding, EvidencePoster, ResolutionQuestion, RunResult } from '@qare/core'
 import { advisoryData } from './advisory-replies.js'
 import { GitHubApiError, GitHubClientError, type GitHubClient } from './github.js'
@@ -34,7 +34,7 @@ export class GitHubEvidencePoster implements EvidencePoster {
     if (author.trim() === '') throw new GitHubClientError('the comment author is a GitHub login')
   }
 
-  async postComment(body: string): Promise<void> {
+  async postComment(body: string): Promise<string | undefined> {
     // The comment is updated in place as the pull request moves, so it says
     // which commit it describes.
     const marked = `${EVIDENCE_MARKER}\n${body}\n\n<sub>qare checked ${this.headSha}</sub>`
@@ -43,8 +43,7 @@ export class GitHubEvidencePoster implements EvidencePoster {
       .pop()
     if (existing !== undefined) {
       try {
-        await this.client.updateIssueComment(existing.id, marked)
-        return
+        return await this.client.updateIssueComment(existing.id, marked)
       } catch (error) {
         // Deleted since it was listed: post a fresh one. Anything else, a
         // rate limit or a permission problem, fails rather than leaving a
@@ -52,7 +51,7 @@ export class GitHubEvidencePoster implements EvidencePoster {
         if (!(error instanceof GitHubApiError && error.status === 404)) throw error
       }
     }
-    await this.client.postIssueComment(this.pr, marked)
+    return await this.client.postIssueComment(this.pr, marked)
   }
 
   async createCheckRun(payload: CheckRunPayload): Promise<void> {
@@ -85,6 +84,12 @@ export async function postEvidence(
     dismissed?: DismissedFinding[]
     blockedConclusion?: BlockedConclusion
     plannerDiffExcluded?: PlannerDiffExcluded
+    /**
+     * Where the report goes on the run page (#472): the verdict and the
+     * criterion table, with a link to the comment once it is posted. Written
+     * even when posting the comment fails, so the run still says what it found.
+     */
+    writeSummary?: (markdown: string) => Promise<void>
   } = {},
 ): Promise<void> {
   const screenshots =
@@ -100,15 +105,24 @@ export async function postEvidence(
     },
   }
   const redacted = redactResult(presentation)
+  const links = { kind: 'artifact', url: opts.artifactUrl, screenshots } as const
   const comment =
-    renderComment(redacted, { kind: 'artifact', url: opts.artifactUrl, screenshots }) +
+    renderComment(redacted, links) +
     renderPlannerDiffSection(opts.plannerDiffExcluded) +
     renderQuestionSection(opts.questions ?? []) +
     // The advisory findings again, as data (#150): a reply names one by id,
     // and qare reads it back from this comment to dismiss or promote it.
     advisoryData(redacted, screenshots)
-  await poster.postComment(comment)
-  await poster.createCheckRun(renderCheckRun(result, opts.blockedConclusion === undefined ? {} : { blocked: opts.blockedConclusion }))
+  let commentUrl: string | undefined
+  try {
+    commentUrl = (await poster.postComment(comment)) ?? undefined
+  } finally {
+    if (opts.writeSummary !== undefined) await opts.writeSummary(`${renderReport(redacted, links, { commentUrl })}\n`)
+  }
+  // The check run carries the same table (#472), from the same redacted result.
+  await poster.createCheckRun(
+    renderCheckRun(redacted, { links, commentUrl, ...(opts.blockedConclusion === undefined ? {} : { blocked: opts.blockedConclusion }) }),
+  )
 }
 
 /**
@@ -140,14 +154,19 @@ function renderPlannerDiffSection(excluded: PlannerDiffExcluded | undefined): st
   const shown = excluded.paths.slice(0, EXCLUDED_PATHS_SHOWN)
   const rest = excluded.paths.length - shown.length
   const count = `${excluded.paths.length} path${excluded.paths.length === 1 ? '' : 's'}`
+  // Collapsed by default (#472): the pathspecs are long, and the report is above.
   const lines = [
     '',
     '',
     '## Planner diff',
     '',
+    '<details>',
+    `<summary>The planner did not see ${count} of this change; execute and judge read the whole diff.</summary>`,
+    '',
     `The planner's copy of the diff left out these pathspecs: ${excluded.patterns.map(codeSpan).join(' ')}. They matched ${count} of this change, which the planner did not see; execute and judge read the whole diff.`,
   ]
   if (shown.length > 0) lines.push('', shown.map(codeSpan).join(', ') + (rest > 0 ? `, and ${rest} more.` : ''))
+  lines.push('', '</details>')
   return lines.join('\n')
 }
 

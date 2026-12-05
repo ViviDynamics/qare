@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, test } from 'vitest'
@@ -40,15 +40,43 @@ test('posts one marked comment and a check run on the head commit', async () => 
   const [comment] = fake.issues.get(12)?.comments ?? []
   expect(comment?.startsWith(`${EVIDENCE_MARKER}\n## QARE run: failed`)).toBe(true)
   expect(comment).toContain(`qare checked ${SHA}`)
-  expect(fake.checkRuns).toEqual([
-    {
-      name: CHECK_RUN_NAME,
-      head_sha: SHA,
-      status: 'completed',
-      conclusion: 'failure',
-      output: { title: 'QARE', summary: 'verdict failed: 1 proven, 1 failed, 0 unverified' },
-    },
-  ])
+  expect(fake.checkRuns).toHaveLength(1)
+  const [run] = fake.checkRuns as Array<{ name: string; head_sha: string; status: string; conclusion: string; output: { title: string; summary: string } }>
+  expect(run).toMatchObject({ name: CHECK_RUN_NAME, head_sha: SHA, status: 'completed', conclusion: 'failure' })
+  expect(run?.output.title).toBe('QARE')
+  expect(run?.output.summary.split('\n')[0]).toBe('verdict failed: 1 proven, 1 failed, 0 unverified')
+})
+
+// #472: the check run and the run's summary carry the comment's table, and
+// both link to the comment that holds the whole report.
+test('the check run and the publish summary carry the verdict, the table and a link to the comment (#472)', async () => {
+  const summaries: string[] = []
+  await postEvidence(new GitHubEvidencePoster(client, 12, SHA), failed, {
+    artifactUrl: ARTIFACT,
+    writeSummary: async (markdown) => { summaries.push(markdown) },
+  })
+  const comment = fake.commentRecords.at(-1)
+  const commentUrl = ['https:', `//github.com/octocat/qare/pull/12#issuecomment-${comment?.id}`].join('')
+  expect(summaries).toHaveLength(1)
+  const summary = summaries[0] ?? ''
+  expect(summary.split('\n')[0]).toBe('## QARE verdict: failed')
+  expect(summary).toContain('| criterion | outcome | reason | evidence |')
+  expect(summary).toContain(`| \`export-csv\` | failed |  | [1 file](<${ARTIFACT}>) in \`checks/export-csv/0/\` |`)
+  expect(summary).toContain(`[the pull request comment](<${commentUrl}>)`)
+  const run = (fake.checkRuns as Array<{ output: { summary: string } }>)[0]
+  const rows = (text: string): string[] => text.split('\n').filter((line) => line.startsWith('| '))
+  expect(rows(run?.output.summary ?? '')).toEqual(rows(summary))
+  expect(run?.output.summary).toContain(`[the pull request comment](<${commentUrl}>)`)
+})
+
+test('the check run is rendered from the redacted result, like the comment', async () => {
+  const token = ['ghp_', 'abcdefghijklmnopqrstuvwxyz0123456789'].join('')
+  await postEvidence(new GitHubEvidencePoster(client, 12, SHA), {
+    ...failed,
+    criteria: [{ id: 'export-csv', outcome: 'failed', evidence: [], reason: `the export printed ${token}` }],
+  })
+  expect(JSON.stringify(fake.checkRuns)).not.toContain(token)
+  expect(fake.issues.get(12)?.comments[0]).not.toContain(token)
 })
 
 // Rule 4: a posted comment links to nothing that was not uploaded. The
@@ -57,8 +85,9 @@ test('the posted comment links only to the uploaded artifact', async () => {
   await postEvidence(new GitHubEvidencePoster(client, 12, SHA), failed, { artifactUrl: ARTIFACT })
 
   const comment = fake.issues.get(12)?.comments[0] ?? ''
-  expect(comment).toContain('`checks/export-csv/0/stdout.txt`')
-  expect(comment.match(/\]\(<([^>]+)>\)/g)).toEqual([`](<${ARTIFACT}>)`])
+  // One link per criterion (#472), naming where in the artifact its files are.
+  expect(comment).toContain(`[1 file](<${ARTIFACT}>) in \`checks/export-csv/0/\``)
+  expect(new Set(comment.match(/\]\(<([^>]+)>\)/g))).toEqual(new Set([`](<${ARTIFACT}>)`]))
 })
 
 test('a second run updates the comment in place rather than adding another', async () => {
@@ -164,6 +193,61 @@ test('qare-action post-evidence posts from a judged result file', async () => {
   expect(fake.checkRuns).toHaveLength(1)
 })
 
+test('qare-action post-evidence --report-summary writes the report for the run summary (#472)', async () => {
+  process.env.QARE_TEST_TOKEN = FAKE_TOKEN
+  try {
+    const dir = await mkdtemp(join(tmpdir(), 'qare-summary-'))
+    const summary = join(dir, 'report-summary.md')
+    const code = await main(
+      [
+        'post-evidence', '--result', await resultFile(failed), '--pr', '12', '--sha', SHA,
+        '--artifact-url', ARTIFACT, '--report-summary', summary, '--repository', 'octocat/qare', '--api-root', fake.url,
+        '--token-env', 'QARE_TEST_TOKEN',
+      ],
+      capture().writer,
+      capture().writer,
+    )
+    expect(code).toBe(0)
+    const written = await readFile(summary, 'utf8')
+    expect(written.split('\n')[0]).toBe('## QARE verdict: failed')
+    expect(written).toContain('| criterion | outcome | reason | evidence |')
+  } finally {
+    delete process.env.QARE_TEST_TOKEN
+  }
+})
+
+test('a report summary that cannot be written is said, and the check run is still posted', async () => {
+  process.env.QARE_TEST_TOKEN = FAKE_TOKEN
+  try {
+    const out = capture()
+    const code = await main(
+      [
+        'post-evidence', '--result', await resultFile(failed), '--pr', '12', '--sha', SHA,
+        '--report-summary', join(tmpdir(), 'qare-no-such-dir', 'nested', 'report-summary.md'),
+        '--repository', 'octocat/qare', '--api-root', fake.url, '--token-env', 'QARE_TEST_TOKEN',
+      ],
+      out.writer,
+      capture().writer,
+    )
+    expect(code).toBe(0)
+    expect(out.lines.join('')).toContain('the report summary was not written')
+    expect(fake.checkRuns).toHaveLength(1)
+  } finally {
+    delete process.env.QARE_TEST_TOKEN
+  }
+})
+
+test('a comment that fails to post still leaves the report in the run summary, without a link to a comment', async () => {
+  fake.commentRecords.push({ id: 1, issue: 12, body: `${EVIDENCE_MARKER}\nearlier run`, failEditWith: 500 })
+  const summaries: string[] = []
+  await expect(
+    postEvidence(new GitHubEvidencePoster(client, 12, SHA), failed, { writeSummary: async (markdown) => { summaries.push(markdown) } }),
+  ).rejects.toThrow(/responded 500/)
+  expect(summaries).toHaveLength(1)
+  expect(summaries[0]).toContain('## QARE verdict: failed')
+  expect(summaries[0]).not.toContain('the pull request comment')
+})
+
 // A workflow expression for an artifact that was never uploaded is empty.
 test('an empty --artifact-url means no link, and a non-https one is refused', async () => {
   process.env.QARE_TEST_TOKEN = FAKE_TOKEN
@@ -228,7 +312,8 @@ test('post-evidence without --evidence pushes nothing', async () => {
     delete process.env.QARE_TEST_TOKEN
   }
   expect(fake.refs.get('refs/heads/qa-assets')).toBeUndefined()
-  expect(fake.issues.get(12)?.comments[0]).toContain('`checks/export-csv/1/final.png`')
+  expect(fake.issues.get(12)?.comments[0]).toContain('in `checks/export-csv/1/`')
+  expect(fake.issues.get(12)?.comments[0]).not.toContain('raw/qa-assets')
 })
 
 test('a secret in a reason is redacted before the comment is posted (#52)', async () => {
@@ -284,13 +369,13 @@ test('screenshots are pushed to qa-assets and linked from the comment; the rest 
   })
 
   const comment = fake.issues.get(12)?.comments[0] ?? ''
-  expect(comment).toContain(`[\`final.png\`](<${screenshotUrl}>)`)
-  // The non-screenshot file is named, and the artifact it lives in is linked.
-  expect(comment).toContain('`checks/export-csv/1/stdout.txt`')
+  // The row links the artifact once, and the pushed screenshot beside it.
+  const files = (WITH_SCREENSHOT.criteria[0]?.evidence ?? []).length
+  expect(comment).toContain(`[${files} file${files === 1 ? '' : 's'}](<${ARTIFACT}>) in \`checks/export-csv/1/\`, [\`final.png\`](<${screenshotUrl}>)`)
   expect(comment).not.toContain('`checks/export-csv/1/final.png`')
   const links = comment.match(/\]\(<([^>]+)>\)/g) ?? []
   const linkOf = (url: string): string => '](<' + url + '>)'
-  expect(links).toEqual([linkOf(screenshotUrl), linkOf(ARTIFACT)])
+  expect(links).toEqual([linkOf(ARTIFACT), linkOf(screenshotUrl), linkOf(ARTIFACT)])
   expect(fake.refs.get('refs/heads/qa-assets')).toBeDefined()
 })
 
@@ -344,7 +429,7 @@ test('a png listed but not on disk is named, never pushed and never linked', asy
 
   expect(fake.refs.get('refs/heads/qa-assets')).toBeUndefined()
   const comment = fake.issues.get(12)?.comments[0] ?? ''
-  expect(comment).toContain('`checks/export-csv/1/final.png`')
+  expect(comment).toContain(`](<${ARTIFACT}>) in \`checks/export-csv/1/\``)
   expect(comment).not.toContain('raw/qa-assets')
 })
 
@@ -509,6 +594,9 @@ test('the evidence comment lists what the planner diff left out, and says the fu
     expect(await main(['post-evidence', '--result', await resultFile(failed), '--planner-diff-excluded', excluded, ...base], capture().writer, capture().writer)).toBe(0)
     const comment = fake.issues.get(12)?.comments[0] ?? ''
     expect(comment).toContain('## Planner diff')
+    // Collapsed by default (#472): the pathspecs are there for whoever opens it.
+    expect(comment).toMatch(/## Planner diff\n\n<details>\n<summary>The planner did not see 2 paths of this change; execute and judge read the whole diff\.<\/summary>\n\n/)
+    expect(comment).toMatch(/\n<\/details>$/m)
     expect(comment).toContain('`*/pnpm-lock.yaml`')
     expect(comment).toContain('`packages/cli/test/a.test.ts`')
     expect(comment).toContain('2 paths')

@@ -112,8 +112,22 @@ models' input and output tokens, saying "not recorded" for a step whose spend
 was not recorded. Each row shows the criterion's text, on one line and
 redacted like every other piece of run text, beside its id. A criterion the
 verifier left unverified because the evidence did not show it was met is
-labelled thin evidence, a gap in the check, not an environment failure. The
-standing report's metrics section states how many of the recorded criterion
+labelled thin evidence, a gap in the check, not an environment failure.
+
+Where the report is shown (#472). The pull request comment, the "QARE
+verdict" check run and the publish job's summary carry one criterion table,
+rendered once in core: each criterion's text (then its id), its outcome, its
+reason in plain words, and one link to its evidence, the run's uploaded
+artifact, with a screenshot pushed to `qa-assets` beside it. A criterion the
+planner could not plan, or whose planned check could not run, shows its reason
+as it is, never as an environment failure. The check run's summary is the
+verdict line, then the table, cut by whole rows below GitHub's 65535-character
+limit with a note that links to the comment. The plan job's summary names
+each criterion with the kind of check planned for it or why it is unplannable,
+and the execute job's gives the outcome counts and the table before judging.
+All of it is redacted like the comment, its text is code spans, and none of it
+changes a job's or the check's conclusion (docs/pipeline.md, "Where the report
+is"). The standing report's metrics section states how many of the recorded criterion
 outcomes were proven or failed, as a rate, and each job's median wall clock
 over the latest ten runs beside the ten before (#381), read from the `jobs`
 publish adds to the run's metrics record.

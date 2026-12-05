@@ -410,7 +410,7 @@ jobs:
           fi
       # The base commit: the pull request contributes data only, and the head
       # arrives below as an object, never as a working tree.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           fetch-depth: 0
@@ -420,15 +420,16 @@ jobs:
       # this workflow, the base commit for qare itself. The qare it runs is
       # that version's published image (#381), pulled below.
       - name: Check out qare at the pinned revision
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ViviDynamics/qare
           ref: ${{ inputs.qare-ref }}
           path: .qare-pipeline
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .qare-pipeline/.nvmrc
+          package-manager-cache: false
       - name: Mint the App token for this job
         id: app
         shell: bash
@@ -592,13 +593,19 @@ jobs:
           # report closed by a one-line fix) has nothing to check, the same
           # neutral outcome as closing no issue at all. One that states them in
           # a form qare cannot read stops the job (#456), with why in the
-          # summary and as an annotation, not only in the log.
-          if ! qare issue-criteria --out criteria.json "${issues[@]}" 2> issue-criteria.err | tee -a "$GITHUB_STEP_SUMMARY"; then
+          # summary and as an annotation, not only in the log. What it prints
+          # names the file it wrote by its full runner path, so the log keeps
+          # that and the summary says it in words below (#472).
+          if ! qare issue-criteria --out criteria.json "${issues[@]}" > issue-criteria.out 2> issue-criteria.err; then
+            cat issue-criteria.out
             cat issue-criteria.err >> "$GITHUB_STEP_SUMMARY"
             echo "::error::$(head -c 2000 issue-criteria.err | tr '\n' ' ')"
             exit 1
           fi
+          cat issue-criteria.out
           if [ ! -f criteria.json ]; then
+            # Why there is nothing to check, in the command's words.
+            cat issue-criteria.out >> "$GITHUB_STEP_SUMMARY"
             echo "criteria=none" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -668,11 +675,28 @@ jobs:
           sed -E '/^\+.*(secret[[:space:]]*:|value[[:space:]]*:)/ s/.*/+ [redacted]/' change-planner.diff > change-planner.scrubbed
           mv change-planner.scrubbed change-planner.diff
           echo "criteria=present" >> "$GITHUB_OUTPUT"
+          # Where the criteria came from and what the planner reads, in words
+          # (#472): the issues by number, and no runner path or byte count.
+          refs=()
+          while read -r number; do refs+=("#$number"); done < linked.txt
+          if [ "${#refs[@]}" -eq 1 ]; then
+            from="issue ${refs[0]}, which this pull request closes"
+          else
+            last="${refs[${#refs[@]}-1]}"
+            rest="$(printf '%s, ' "${refs[@]:0:${#refs[@]}-1}")"
+            from="issues ${rest%, } and $last, which this pull request closes"
+          fi
+          count="$(jq 'length' criteria.json)"
+          touched="$(grep -c . diff-paths.txt || true)"
+          left="$(grep -c . excluded-paths.txt || true)"
           {
-            echo "criteria read from: $(tr '\n' ' ' < linked.txt)"
-            echo "diff bytes: $(wc -c < change.diff)"
-            echo "planner diff bytes: $(wc -c < change-planner.diff)"
-            echo "paths left out of the planner diff: $(grep -c . excluded-paths.txt || true)"
+            echo "$count acceptance criteria read from $from."
+            echo ""
+            if [ "$left" -eq 0 ]; then
+              echo "The change touches $touched files, and the planner reads all of them."
+            else
+              echo "The change touches $touched files. The planner's copy of the diff leaves out $left of them (lockfiles, generated files and the paths the workflow names); execute and judge read the whole diff, and the pull request comment lists what was left out."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
       # The profile the planner reads (#431). The plan job holds the model key
       # and checks out the base, so it reads the base's profile. The pull
@@ -743,7 +767,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload the pull request's profile, as data
         if: steps.plan-profile.outputs.plan-profile == 'head'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: qa-pr-profile
           path: .qare-pr-profile/
@@ -781,7 +805,7 @@ jobs:
           fi
       - name: Upload the QA inputs
         if: steps.inputs.outputs.criteria == 'present'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: qa-inputs
           path: |
@@ -835,7 +859,7 @@ jobs:
       # (#88), so nothing here builds qare from source. No token is left in
       # .git/config: the planner's container is handed this workspace, and
       # the job that holds the model key must hold no GitHub token.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.base.sha }}
@@ -867,7 +891,7 @@ jobs:
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
           echo "digest=$immutable" >> "$GITHUB_OUTPUT"
       - name: Download the QA inputs
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: qa-inputs
           path: .
@@ -1054,7 +1078,7 @@ jobs:
       # by the plan step alone, as data.
       - name: Download the pull request's profile, as data
         if: needs.collect.outputs.plan-profile == 'head'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: qa-pr-profile
           path: ${{ inputs.profile }}
@@ -1180,10 +1204,37 @@ jobs:
           if [ "$(jq -r '.exploreSkipped // false' plan.json 2>/dev/null || true)" = "true" ]; then
             echo "exploration did not run: the profile asks to explore, but the base revision has no profile, so nothing was explored; it starts with the first pull request after the profile lands on the base" >> "$GITHUB_STEP_SUMMARY"
           fi
-          # Where planning time went (#418): each batch's criteria, how long
-          # its turns took and how many model turns they were, and the
-          # slowest. Batches planned at once overlap, so the times add up
-          # to more than the step took.
+      # The plan in words on the run page (#472): each criterion, the kind of
+      # check planned for it or why it is unplannable, and where planning
+      # time went (#418). A step of its own, so it holds no model key, and
+      # the image's qare renders it with no network. An image from before
+      # job-summary would print its usage instead, so it is asked first, and
+      # the older time table stands in. It describes the plan and never
+      # changes how the job ends.
+      - name: Write the plan to the job summary
+        if: always()
+        shell: bash
+        env:
+          IMAGE_REF: ${{ steps.image.outputs.digest }}
+        run: |
+          set -uo pipefail
+          [ -f plan.json ] || exit 0
+          # The same flow action kinds the plan step handed the planner, so
+          # the plan loads as it was written.
+          kinds=$(grep '^+.*FLOW_ACTION_KINDS' change.diff 2>/dev/null | grep -oE "'[A-Za-z][A-Za-z0-9]{0,30}'" | tr -d "'" | sort -u | head -12 | paste -sd, - || true)
+          flow_actions=()
+          if [ -n "$kinds" ]; then
+            flow_actions=(--flow-actions "$kinds")
+          fi
+          if docker run --rm --network none --entrypoint grep "$IMAGE_REF" -q -F job-summary /opt/qare/lib/packages/cli/dist/index.js 2>/dev/null; then
+            if docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp --network none \
+                -v "$PWD:$PWD" -w "$PWD" "$IMAGE_REF" qare job-summary plan --plan plan.json "${flow_actions[@]}" > plan-summary.md 2> plan-summary.err; then
+              { echo ""; cat plan-summary.md; } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "::warning::the plan summary could not be written: $(head -c 500 plan-summary.err | tr '\n' ' ')"
+          fi
+          # An older image: batches named by criterion id, as before.
           if jq -e '(.timing // []) | length > 0' plan.json > /dev/null 2>&1; then
             {
               echo ""
@@ -1193,6 +1244,7 @@ jobs:
               jq -r '.timing | max_by(.durationMs) | "slowest: \(.criteria | join(", ")), \(.durationMs / 100 | round / 10) s over \(.turns) model turns"' plan.json
             } >> "$GITHUB_STEP_SUMMARY"
           fi
+          exit 0
       # The explored app goes with the job that booted it: the serve
       # container is stopped and the compose project the boot named is
       # reaped, whatever the plan did. A teardown that fails is said and
@@ -1223,7 +1275,7 @@ jobs:
           fi
       - name: Upload the exploration logs
         if: always() && (steps.explore.outputs.explore == 'base' || steps.explore.outputs.explore == 'target')
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           # What the base app's boot and seed printed, swept by the profile's
           # redaction rules, and what the exploration server said.
@@ -1233,13 +1285,13 @@ jobs:
             .qare-explore/serve.log
           if-no-files-found: ignore
       - name: Upload plan.json
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: plan.json
           path: plan.json
           if-no-files-found: error
       - name: Upload mcp calls
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           # The planner's look through the profile's registered host MCP
           # servers (#93), as the plan step served it. Written only when a
@@ -1385,7 +1437,7 @@ jobs:
             if [ "$cluster" = true ]; then echo '- finding network: the cluster API is reachable'; fi
             if [ "$remote" = true ]; then echo '- finding docker: a remote daemon is reachable; verify exclusive ownership'; fi
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 2
@@ -1460,12 +1512,12 @@ jobs:
           fi
       - name: Download the client artefacts
         if: inputs.artefacts != ''
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ inputs.artefacts }}
           path: qare-artefacts
       - name: Download plan.json
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: plan.json
           path: .
@@ -1477,7 +1529,7 @@ jobs:
       # and neither did the one that wrote the cache.
       - name: Restore the build cache
         if: inputs.build-cache == 'true'
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/qare-build-cache
           key: qare-build-cache-${{ runner.os }}-${{ github.run_id }}
@@ -1711,8 +1763,7 @@ jobs:
               echo "exit 3 but no evidence/result.json: not a refusal qare recorded" >&2
               exit 1
             fi
-            reason="$(jq -r '[.criteria[] | select(.outcome == "unverified") | .reason][0] // empty' evidence/result.json 2>/dev/null || true)"
-            echo "qare refused this run: ${reason:-it recorded no reason}; judge will report it, and file stub issues when a stub is what is missing" >> "$GITHUB_STEP_SUMMARY"
+            # The report step below says why, per criterion (#472).
             exit 0
           fi
           # 2 is blocked: nothing was disproven, but something was left
@@ -1733,7 +1784,8 @@ jobs:
                 or startswith("the planned command cannot run")
                 or startswith("check could not start")] | all)
           ' evidence/result.json > /dev/null; then
-            echo "verdict blocked: every criterion left unverified is planner-unplannable, names a command that cannot run without a shell, or names a check that could not start; judge reports them, and nothing was disproven" >> "$GITHUB_STEP_SUMMARY"
+            # The report step below names each criterion and its reason
+            # (#472), never the rule that chose this exit.
             exit 0
           fi
           exit "$code"
@@ -1820,18 +1872,47 @@ jobs:
       - name: Upload evidence (raw results + result.json)
         id: evidence
         if: always() && steps.redact.outcome == 'success'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: execute-evidence
           path: evidence/
           if-no-files-found: ignore
+      # What the run found, on the run page (#472): the outcome counts and
+      # each criterion with its words and its reason, read from the redacted
+      # result after it was uploaded, so the table links the artifact. The
+      # image's qare renders it with no network; an image from before
+      # job-summary is asked first and the counts stand in. It describes the
+      # run and never changes how the job ends.
+      - name: Write the run's report to the job summary
+        if: always() && steps.redact.outcome == 'success'
+        shell: bash
+        env:
+          IMAGE_REF: ${{ steps.image.outputs.digest }}
+          EVIDENCE_URL: ${{ steps.evidence.outputs.artifact-url }}
+        run: |
+          set -uo pipefail
+          if [ ! -f evidence/result.json ]; then
+            echo "the run recorded no result.json, so there is no report to show" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if docker run --rm --network none --entrypoint grep "$IMAGE_REF" -q -F job-summary /opt/qare/lib/packages/cli/dist/index.js 2>/dev/null; then
+            if docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp --network none \
+                -v "$PWD:$PWD" -w "$PWD" "$IMAGE_REF" qare job-summary run --result evidence/result.json --artifact-url "${EVIDENCE_URL:-}" > run-summary.md 2> run-summary.err; then
+              cat run-summary.md >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "::warning::the run's report could not be written: $(head -c 500 run-summary.err | tr '\n' ' ')"
+          fi
+          jq -r '"Run, before the judge reviews it: verdict \(.verdict), \([.criteria[] | select(.outcome == "proven")] | length) proven, \([.criteria[] | select(.outcome == "failed")] | length) failed, \([.criteria[] | select(.outcome == "unverified")] | length) unverified. Each criterion and its reason are in the publish job summary and the pull request comment."' evidence/result.json >> "$GITHUB_STEP_SUMMARY" 2>/dev/null \
+            || echo "the run's result.json could not be read, so there is no report to show" >> "$GITHUB_STEP_SUMMARY"
+          exit 0
       # The profile is pull-request data (rule 7): execute reads it as YAML,
       # and judge reads it from this artifact rather than from a checkout of
       # the pull request's tree. A run refused for want of a profile has none
       # to upload, and judge skips the verifier for it anyway.
       - name: Upload the profile the run used
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: qa-profile
           path: ${{ inputs.profile }}
@@ -1862,7 +1943,7 @@ jobs:
           set -euo pipefail
           directory="$(mktemp -d "$RUNNER_TEMP/qare-judge.XXXXXX")"
           printf 'path=%s\n' "$directory" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.base.sha }}
@@ -1894,17 +1975,17 @@ jobs:
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
           echo "digest=$immutable" >> "$GITHUB_OUTPUT"
       - name: Download the QA inputs
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: qa-inputs
           path: qa-inputs
       - name: Download plan.json
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: plan.json
           path: qa-plan
       - name: Download execute evidence
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: execute-evidence
           path: evidence
@@ -1920,7 +2001,7 @@ jobs:
           printf 'verdict=%s\n' "$verdict" >> "$GITHUB_OUTPUT"
       - name: Download the profile the run used
         if: steps.executed.outputs.verdict != 'refused'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: qa-profile
           path: profile
@@ -2062,7 +2143,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
       - name: Upload judge artifacts (comment.md, checkrun.json, judged-result.json, metrics.json)
         if: always() && steps.workspace.outputs.path != ''
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: judge-artifacts
           path: |
@@ -2088,21 +2169,22 @@ jobs:
     outputs:
       posted: ${{ steps.posted.outputs.posted }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.base.sha }}
       - name: Check out the pinned qare's scripts
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ViviDynamics/qare
           ref: ${{ inputs.qare-ref }}
           path: .qare-pipeline
           sparse-checkout: scripts
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .qare-pipeline/.nvmrc
+          package-manager-cache: false
       - name: Mint the App token for this job
         id: app
         shell: bash
@@ -2156,19 +2238,19 @@ jobs:
             exit 1
           fi
       - name: Download judge-artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: judge-artifacts
           path: judged
       - name: Download execute evidence
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: execute-evidence
           path: evidence
       # collect's record of what the planner's diff left out (#380), which the
       # evidence comment lists.
       - name: Download the QA inputs
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: qa-inputs
           path: qa-inputs
@@ -2328,6 +2410,14 @@ jobs:
               ;;
             *) echo "::error::blocked-check is neutral or failure, not '$BLOCKED_CHECK'"; exit 1 ;;
           esac
+          # The report for this job's summary (#472), written by the image's
+          # qare beside the comment it posts. An image from before the flag
+          # would refuse it, so it is asked first.
+          summary=()
+          if docker run --rm --network none --entrypoint grep "$IMAGE_REF" \
+              -q report-summary /opt/qare/lib/packages/action/dist/index.js 2>/dev/null; then
+            summary=(--report-summary report-summary.md)
+          fi
           docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
             -e GITHUB_TOKEN \
             -e QARE_APP_TOKEN \
@@ -2340,10 +2430,29 @@ jobs:
             "$IMAGE_REF" /opt/qare/lib/packages/action/dist/index.js post-evidence \
             --result judged/judged-result.json \
             --pr "$PR_NUMBER" --sha "$HEAD_SHA" --artifact-url "$EVIDENCE_URL" \
-            --evidence evidence --metrics judged/metrics.json "${dismissed[@]}" "${excluded[@]}" "${blocked[@]}"
+            --evidence evidence --metrics judged/metrics.json "${dismissed[@]}" "${excluded[@]}" "${blocked[@]}" "${summary[@]}"
           # The verdict is on the pull request: the report job must not
           # replace it, whatever fails after this (#203).
           echo "posted=true" >> "$GITHUB_OUTPUT"
+      # The verdict on the run page (#472): the report post-evidence wrote,
+      # headed by the verdict, with one row per criterion and a link to the
+      # comment. post-evidence writes it even when the comment fails to post.
+      # An image from before it leaves the verdict line and where to look.
+      # It describes the run and never changes how the job ends.
+      - name: Write the verdict to the job summary
+        if: always() && github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          set -uo pipefail
+          if [ -s report-summary.md ]; then
+            cat report-summary.md >> "$GITHUB_STEP_SUMMARY"
+          elif [ -f judged/judged-result.json ]; then
+            jq -r '"## QARE verdict: \(.verdict)\n\nCriteria: \([.criteria[] | select(.outcome == "proven")] | length) proven, \([.criteria[] | select(.outcome == "failed")] | length) failed, \([.criteria[] | select(.outcome == "unverified")] | length) unverified. Each criterion is in the pull request comment and the \"QARE verdict\" check run."' judged/judged-result.json >> "$GITHUB_STEP_SUMMARY" 2>/dev/null \
+              || echo "judged-result.json could not be read, so there is no verdict to show" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "judge recorded no judged-result.json, so there is no verdict to show" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit 0
       - name: Revoke the App token this job minted
         if: always() && steps.app.outputs.token != ''
         shell: bash
@@ -2388,14 +2497,15 @@ jobs:
       # job reads the run through the API and needs nothing of the caller's
       # tree, so qare is the whole workspace.
       - name: Check out qare at the pinned revision
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ViviDynamics/qare
           ref: ${{ inputs.qare-ref }}
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
+          package-manager-cache: false
       # The App's private key is used here and nowhere else in this job (#305):
       # a script of the pinned qare that imports node's own modules alone,
       # run on the runner before any dependency is installed, any artifact
@@ -2521,14 +2631,15 @@ jobs:
       # The pinned qare, like every job holding the token (rule 7), and the
       # whole workspace: nothing of the pull request is checked out or run.
       - name: Check out qare at the pinned revision
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ViviDynamics/qare
           ref: ${{ inputs.qare-ref }}
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
+          package-manager-cache: false
       # The App's private key is used here and nowhere else in this job (#305):
       # a script of the pinned qare that imports node's own modules alone,
       # run on the runner before any dependency is installed, any artifact
@@ -2616,20 +2727,21 @@ jobs:
       issues: write
       pull-requests: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       # The pinned qare, beside the pushed tree whose stub diff it reads.
       - name: Check out qare at the pinned revision
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ViviDynamics/qare
           ref: ${{ inputs.qare-ref }}
           path: .qare-pipeline
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .qare-pipeline/.nvmrc
+          package-manager-cache: false
       # The App's private key is used here and nowhere else in this job (#305):
       # a script of the pinned qare that imports node's own modules alone,
       # run on the runner before any dependency is installed, any artifact
@@ -2781,13 +2893,13 @@ jobs:
           fi
       # The revision the run was started for. Its tree supplies the ledger
       # and nothing here runs it. No token is left in .git/config.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # The pinned qare, like every job that holds the token (rule 7): its
       # version names the image the lane runs.
       - name: Check out qare at the pinned revision
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ViviDynamics/qare
           ref: ${{ inputs.qare-ref }}
@@ -2911,7 +3023,7 @@ jobs:
           echo "criteria=present" >> "$GITHUB_OUTPUT"
       - name: Upload the plan
         if: steps.inputs.outputs.criteria == 'present'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: main-inputs
           path: plan.json
@@ -3037,7 +3149,7 @@ jobs:
             if [ "$cluster" = true ]; then echo '- finding network: the cluster API is reachable'; fi
             if [ "$remote" = true ]; then echo '- finding docker: a remote daemon is reachable; verify exclusive ownership'; fi
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Read the profile's flavour
@@ -3089,7 +3201,7 @@ jobs:
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
           echo "digest=$immutable" >> "$GITHUB_OUTPUT"
       - name: Download the plan
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: main-inputs
           path: .
@@ -3099,7 +3211,7 @@ jobs:
       # pull request may read and none may write.
       - name: Restore the build cache
         if: inputs.build-cache == 'true'
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/qare-build-cache
           key: qare-build-cache-${{ runner.os }}-${{ github.run_id }}
@@ -3363,7 +3475,7 @@ jobs:
       - name: Upload evidence (raw results + result.json)
         id: evidence
         if: always() && steps.redact.outcome == 'success'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: main-evidence
           path: evidence/
@@ -3378,7 +3490,7 @@ jobs:
           github.event_name != 'pull_request' &&
           github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
           hashFiles(format('{0}/qare-build-cache-new/**', runner.temp)) != ''
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/qare-build-cache-new
           key: qare-build-cache-${{ runner.os }}-${{ github.run_id }}
@@ -3403,7 +3515,7 @@ jobs:
           set -euo pipefail
           directory="$(mktemp -d "$RUNNER_TEMP/qare-judge.XXXXXX")"
           printf 'path=%s\n' "$directory" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
@@ -3435,12 +3547,12 @@ jobs:
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
           echo "digest=$immutable" >> "$GITHUB_OUTPUT"
       - name: Download the plan
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: main-inputs
           path: qa-inputs
       - name: Download the evidence
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: main-evidence
           path: evidence
@@ -3543,7 +3655,7 @@ jobs:
           printf 'verdict=%s\nready=true\n' "$verdict" >> "$GITHUB_OUTPUT"
       - name: Upload main judged result (judged-result.json)
         if: always() && steps.workspace.outputs.path != ''
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: main-judge-artifacts
           path: |
@@ -3560,21 +3672,22 @@ jobs:
       issues: write
       pull-requests: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
       - name: Check out the pinned qare's scripts
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ViviDynamics/qare
           ref: ${{ inputs.qare-ref }}
           path: .qare-pipeline
           sparse-checkout: scripts
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .qare-pipeline/.nvmrc
+          package-manager-cache: false
       - name: Mint the App token for this job
         id: app
         shell: bash
@@ -3628,7 +3741,7 @@ jobs:
             exit 1
           fi
       - name: Download main-judge-artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: main-judge-artifacts
           path: judged
@@ -3704,7 +3817,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload main publishing report
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: main-publish-artifacts
           path: main-findings.txt

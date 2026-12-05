@@ -60,6 +60,8 @@ import {
   questionIdFor,
   renderCheckRun,
   renderComment,
+  renderPlanSummary,
+  renderRunSummary,
   readinessInventory,
   replayRun,
   resolveContradictions,
@@ -151,6 +153,7 @@ export async function main(
   if (argv[0] === 'profiles') return profilesCommand(argv.slice(1), out, err)
   if (argv[0] === 'doctor') return doctorCommand(argv.slice(1), out, err)
   if (argv[0] === 'redact') return redactCommand(argv.slice(1), out, err)
+  if (argv[0] === 'job-summary') return jobSummaryCommand(argv.slice(1), out, err)
   if (argv[0] === 'sweep') return sweepCommand(argv.slice(1), out, err)
   if (argv[0] === 'metrics') return metricsCommand(argv.slice(1), out, err)
   if (argv[0] === 'reap') return reapCommand(out, err, argv.slice(1), boot)
@@ -159,7 +162,7 @@ export async function main(
   // the image it is in, never by a person, so the usage below does not list it.
   if (argv[0] === 'cell') return runCellCommand(argv.slice(1), { out: (line) => out.write(`${line}\n`), err: (line) => err.write(`${line}\n`) })
   out.write(
-    `qare ${VERSION}\nusage: qare --version | qare check "<criterion>"... [--file <path>] [--profile <dir>] [--repo <dir>] [--evidence <dir>] [--nare <binary> | --runner none] | qare linked-issues --body <path> | qare issue-criteria --out <file> <issue.md>... | qare plan (--issue <path> | --criteria <path>) --diff <path> [--allow-no-criteria] [--out <file>] [--suites a,b] [--nare <binary>] [--profile <dir> | --pr-profile <dir>] | qare run (--job <path|-> | --plan <path> --id <id> --repo <dir> --base <ref> --head <ref> [--profile <dir>] --evidence <dir> | --criteria <ids> --id <id> --repo <dir> --base <ref> --head <ref> --profile <dir> --evidence <dir> [--ledger <dir>]) [--base-repo <dir>] [--workers <n>] [--build-cache-from <dir>] [--build-cache-to <dir>] | qare judge --result <path> (--plan <path> (--diff <path> | --no-diff) [--nare <binary>] | --runner none) [--outDir <dir>] [--profile <dir>] [--dismissed <path>] [--no-advisory] | qare ledger <list|show|diff|status|plan|contradict|resolve|decide|export|import|publish|migrate> [--ledger <dir>] | qare select [--ledger <dir>] (--diff <path> | --paths a,b) [--budget <ms>] [--smoke <suite>] [--out <file>] | qare ingest --sources <manifest.json> --out <dir> --nare <binary> [--ledger <dir>] [--profile <dir>] | qare init [path] [--target <url>] [--health <path>] [--service <name>] [--model <name>] [--file-issues <owner/name>] | qare readiness [path] [--out <file>] | qare profiles [path] [--diff <path> | --paths a,b) [--out <file>] | qare doctor [--profile <dir>] [--nare <binary>] [--json] | qare redact --evidence <dir> [--profile <dir>] | qare sweep [--ledger <dir>] [--json] [--out <file>] | qare metrics <record|note> | qare reap [project...] | qare replay <dir>\n`,
+    `qare ${VERSION}\nusage: qare --version | qare check "<criterion>"... [--file <path>] [--profile <dir>] [--repo <dir>] [--evidence <dir>] [--nare <binary> | --runner none] | qare linked-issues --body <path> | qare issue-criteria --out <file> <issue.md>... | qare plan (--issue <path> | --criteria <path>) --diff <path> [--allow-no-criteria] [--out <file>] [--suites a,b] [--nare <binary>] [--profile <dir> | --pr-profile <dir>] | qare run (--job <path|-> | --plan <path> --id <id> --repo <dir> --base <ref> --head <ref> [--profile <dir>] --evidence <dir> | --criteria <ids> --id <id> --repo <dir> --base <ref> --head <ref> --profile <dir> --evidence <dir> [--ledger <dir>]) [--base-repo <dir>] [--workers <n>] [--build-cache-from <dir>] [--build-cache-to <dir>] | qare judge --result <path> (--plan <path> (--diff <path> | --no-diff) [--nare <binary>] | --runner none) [--outDir <dir>] [--profile <dir>] [--dismissed <path>] [--no-advisory] | qare ledger <list|show|diff|status|plan|contradict|resolve|decide|export|import|publish|migrate> [--ledger <dir>] | qare select [--ledger <dir>] (--diff <path> | --paths a,b) [--budget <ms>] [--smoke <suite>] [--out <file>] | qare ingest --sources <manifest.json> --out <dir> --nare <binary> [--ledger <dir>] [--profile <dir>] | qare init [path] [--target <url>] [--health <path>] [--service <name>] [--model <name>] [--file-issues <owner/name>] | qare readiness [path] [--out <file>] | qare profiles [path] [--diff <path> | --paths a,b) [--out <file>] | qare doctor [--profile <dir>] [--nare <binary>] [--json] | qare redact --evidence <dir> [--profile <dir>] | qare job-summary <plan --plan <path> [--flow-actions a,b] | run --result <path> [--artifact-url <url>]> | qare sweep [--ledger <dir>] [--json] [--out <file>] | qare metrics <record|note> | qare reap [project...] | qare replay <dir>\n`,
   )
   return 0
 }
@@ -482,6 +485,48 @@ async function redactCommand(argv: string[], out: Writer, err: Writer): Promise<
       `${report.changed.length} of ${report.files.length} files redacted; ${report.images.length} images published as captured\n`,
     )
     return 0
+  } catch (error) {
+    err.write(`${formatError(error)}\n`)
+    return 4
+  }
+}
+
+/**
+ * `qare job-summary <plan|run>` (#472): the markdown the plan and execute
+ * jobs append to their run summaries. `plan` names each criterion by its
+ * words, with the kind of check planned for it or why it is unplannable;
+ * `run` gives the outcome counts and each criterion with its reason, as the
+ * run recorded them before the judge. It reads files and prints; it never
+ * decides an outcome. Anything it cannot read prints nothing on standard
+ * output, so a step that appends it never appends half a summary.
+ */
+async function jobSummaryCommand(argv: string[], out: Writer, err: Writer): Promise<number> {
+  try {
+    const [kind, ...rest] = argv
+    if (kind === 'plan') {
+      for (const arg of rest.filter((entry) => entry.startsWith('-')))
+        if (arg !== '--plan' && arg !== '--flow-actions') throw new Error(`qare job-summary plan does not take ${arg}`)
+      const planPath = flag(rest, '--plan')
+      if (planPath === undefined) throw new Error('qare job-summary plan requires --plan <path>')
+      const plan = loadPlan(await readFile(resolve(planPath), 'utf8'), flowActionKinds(flag(rest, '--flow-actions')))
+      out.write(renderPlanSummary(plan))
+      return 0
+    }
+    if (kind === 'run') {
+      for (const arg of rest.filter((entry) => entry.startsWith('-')))
+        if (arg !== '--result' && arg !== '--artifact-url') throw new Error(`qare job-summary run does not take ${arg}`)
+      const resultPath = flag(rest, '--result')
+      if (resultPath === undefined) throw new Error('qare job-summary run requires --result <path>')
+      // An empty value is what a workflow expression gives when nothing was
+      // uploaded: no link, never a link to nothing.
+      const artifactUrl = flag(rest, '--artifact-url') || undefined
+      if (artifactUrl !== undefined && !/^https:\/\/[^\s<>()]+$/.test(artifactUrl))
+        throw new Error(`--artifact-url must be an https URL (got ${JSON.stringify(artifactUrl)})`)
+      const result = loadResult(await readFile(resolve(resultPath), 'utf8'))
+      out.write(renderRunSummary(result, artifactUrl))
+      return 0
+    }
+    throw new Error('qare job-summary takes plan or run; usage: qare job-summary <plan --plan <path> | run --result <path> [--artifact-url <url>]>')
   } catch (error) {
     err.write(`${formatError(error)}\n`)
     return 4
