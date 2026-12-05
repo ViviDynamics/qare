@@ -408,7 +408,9 @@ export interface ReviewJudgedOptions extends Omit<UxReviewInputs, 'screens'> {
 /**
  * Review a judged result. The verdict and the criteria are already decided
  * and are returned as they came: the one thing this adds is the `advisory`
- * key. A refused run executed nothing, so it has nothing to look at. A result
+ * key. A refused run is not reviewed: no change merges on it, and one refused
+ * before it executed has nothing to look at (its verifier still answers for
+ * any criterion it proved, #496). A result
  * that is not reviewed carries no `advisory` key, so findings of an earlier
  * judging never ride into a run nobody reviewed.
  */
