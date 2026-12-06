@@ -125,6 +125,13 @@ export interface PlanInputs {
    */
   login?: { role: string; identifier?: string }
   /**
+   * Where mail checks read (#494): `catcher` when the profile boots its app and
+   * reads a Mailpit catcher, which sits in the run's own stack, so no person
+   * receives what the app sends and a mail check may wait at a QA user's
+   * address. Absent, the address minted for the run is the only one.
+   */
+  mail?: { catcher: true }
+  /**
    * The host's registered MCP servers (#93), as the plan step's model session
    * reaches them: one tool server the harness serves, where each registered
    * server answers MCP at `<endpoint>/<name>` (#399), listing what it
@@ -1290,8 +1297,18 @@ function prompt(inputs: PlanInputs, correction?: string): string {
               ]
             : []),
         ]),
-    'A mail check waits for one message at an address. Use {{run.mail_address}}, the address minted for this run, wherever',
-    'the app is asked to send and as the address the mail check waits at, never the address of a person or a shared inbox.',
+    ...(inputs.mail?.catcher === true
+      ? [
+          'A mail check waits for one message at an address. The mail source is a catcher in the stack this run boots, so no person receives',
+          'what the app sends. Use {{run.mail_address}}, the address minted for this run, wherever the app can be asked to send to an address,',
+          'and wait there. When the app sends only to a user\'s own address, wait at that QA user\'s address instead' +
+            (qaUserAddresses(inputs).length === 0 ? ', which the profile gives none of here.' : `, one of: ${qaUserAddresses(inputs).join(', ')}.`),
+          'A mail check waits at no other address.',
+        ]
+      : [
+          'A mail check waits for one message at an address. Use {{run.mail_address}}, the address minted for this run, wherever',
+          'the app is asked to send and as the address the mail check waits at, never the address of a person or a shared inbox.',
+        ]),
     'Put the check that makes the app send before the mail check, in the same criterion: only a message that arrives after',
     'the criterion started is read.',
     'When a criterion is about how the message was delivered, a mail check may assert it: "authentication":{"require":["spf","dkim","dmarc"],',
@@ -1628,6 +1645,45 @@ function replacedTextGap(plan: Plan, inputs: PlanInputs): string | undefined {
         `criterion ${criterion.id} says ${JSON.stringify(old)} is replaced, and no flow of it asserts ${JSON.stringify(old)} absent with an assertAbsent: ` +
         'assert the new text there and the old one absent where the criterion says, or write in "proofNote" why the flow cannot'
       )
+    }
+  }
+  return undefined
+}
+
+/** An address a run value or nothing else fills: the address minted for the run (#494). */
+const MINTED_ADDRESS = '{{run.mail_address}}'
+
+/**
+ * The QA users' addresses a mail check may wait at when the catcher is the
+ * run's own (#494): the login fixture's identifier, when it is an address, and
+ * every address the QA.md the planner reads gives, lower-cased, in the order
+ * first met. QA.md is read after redaction, so a swept address is not offered.
+ */
+function qaUserAddresses(inputs: PlanInputs): string[] {
+  const found = [
+    ...(inputs.login?.identifier?.includes('@') === true ? [inputs.login.identifier] : []),
+    ...(inputs.qaMd === undefined ? [] : (inputs.qaMd.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) ?? [])),
+  ]
+  return [...new Set(found.map((address) => address.toLowerCase()))]
+}
+
+/**
+ * A mail check that waits at a fixed address the run did not mint and no QA
+ * user holds (#494). Against an inbox or a shared source a fixed address can
+ * be a person's or another run's, so only the minted one stands; against the
+ * run's own catcher, a QA user's address stands too.
+ */
+function mailAddressGap(plan: Plan, inputs: PlanInputs): string | undefined {
+  const allowed = inputs.mail?.catcher === true ? qaUserAddresses(inputs) : []
+  for (const criterion of plan.criteria) {
+    if (!('checks' in criterion)) continue
+    for (const check of criterion.checks) {
+      if (check.kind !== 'mail' || check.address.includes(MINTED_ADDRESS)) continue
+      if (allowed.includes(check.address.trim().toLowerCase())) continue
+      const where = `criterion ${criterion.id} mail check "${check.name}" waits at ${check.address}`
+      return inputs.mail?.catcher === true
+        ? `${where}, which is neither the minted address nor a QA user's (${allowed.join(', ') || 'the profile gives none'}): wait at ${MINTED_ADDRESS}, or at the QA user's address the app sends to`
+        : `${where}, and only the address minted for this run, ${MINTED_ADDRESS}, may be waited at: the mail source is not one this run alone reads, so another address can be a person's or another run's`
     }
   }
   return undefined
@@ -2705,6 +2761,11 @@ async function planTurns(
     const httpTag = httpTagGap(plan, inputs)
     if (httpTag !== undefined) {
       correction = `${httpTag}.`
+      continue
+    }
+    const mailAddress = mailAddressGap(plan, inputs)
+    if (mailAddress !== undefined) {
+      correction = `${mailAddress}.`
       continue
     }
     const filterGap = suiteFilterGap(plan, inputs)

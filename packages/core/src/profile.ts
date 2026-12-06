@@ -559,6 +559,16 @@ export interface ProfileMail {
   domain?: string
 }
 
+/**
+ * Whether the profile reads its mail from a catcher in the stack the run
+ * boots (#494): a Mailpit source beside an app the run boots. Its mail reaches
+ * no person and no other run, so a mail check may wait at a QA user's address.
+ * A target's catcher, an inbox and `mail.inbox` are not the run's own.
+ */
+export function mailCatcherInStack(profile: QaProfile): boolean {
+  return profile.app !== undefined && profile.mail?.source?.kind === 'mailpit'
+}
+
 const SUITE_KINDS: ProfileSuiteKind[] = ['command', 'flow', 'visual']
 
 export class ProfileValidationError extends Error {

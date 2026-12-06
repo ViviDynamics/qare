@@ -1005,6 +1005,20 @@ runs never read each other's mail, whatever source they share. A dedicated
 subdomain for test mail keeps it apart from mail people read, and a person's
 mailbox is never a mail source.
 
+A mail check a model plans waits at the minted address (#494), and the plan
+step corrects, then refuses, one that waits at any other fixed address, with
+one exception: when the profile boots its app and reads a Mailpit catcher
+(`mail.source.kind: mailpit` beside `app`), the catcher sits in the run's own
+stack, so what the app sends reaches no person and no other run, and a check
+may also wait at a QA user's address. Most apps mail only the signed-in user,
+so the minted address there never receives anything. A QA user's address is
+the login fixture's identifier when it is an address, or one the QA.md the
+planner reads gives (after redaction, so a swept address is never offered),
+and the planner is told them. An inbox source, `mail.inbox`, a target's
+catcher and a profile with no mail section keep the minted address as the only
+one, since their mail can be a person's or another run's. A hand-written job
+is not held to this: the rule binds what a model plans.
+
 When a run finishes it deletes the mail at the address it minted, so an address
 is never found again with stale mail behind it, and writes what it deleted to
 `mail-cleanup.json` in the evidence. Only the minted address is cleaned: a
