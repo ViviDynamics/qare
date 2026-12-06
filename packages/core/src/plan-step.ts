@@ -12,6 +12,7 @@ import { existsSync, readdirSync, statSync } from 'node:fs'
 import { relative, resolve } from 'node:path'
 import { redactText, redactionRules, type ProfileRedaction, type RedactionRule } from './redact.js'
 import { suiteFilterViolation } from './suite-filter.js'
+import { EVERY_PAGE, qaMdPages } from './qa-md-pages.js'
 import { HTTP_METHODS, MAX_HTTP_BODY_BYTES, MAX_HTTP_HEADERS } from './http-check.js'
 
 export interface PlanCriterionInput {
@@ -1575,27 +1576,6 @@ function clickedControlGap(plan: Plan, inputs: PlanInputs): string | undefined {
     }
   }
   return undefined
-}
-
-/** A criterion about every page of a kind (#503): "every signed-in page", "each page", "all pages". */
-const EVERY_PAGE = /\b(?:every|each|all)\b(?:\s+[\w'-]+){0,3}?\s+pages?\b/i
-
-/**
- * The pages QA.md lists (#503): the bullet lines that start with a backticked
- * path, under a heading that names pages, or anywhere when no heading does.
- */
-function qaMdPages(qaMd: string): string[] {
-  const lines = qaMd.split('\n')
-  const bullet = /^\s*[-*]\s+`(\/[^`\s]*)`/
-  const sections: { pages: boolean; paths: string[] }[] = [{ pages: false, paths: [] }]
-  for (const line of lines) {
-    if (/^#{1,6}\s/.test(line)) sections.push({ pages: /\bpages?\b/i.test(line), paths: [] })
-    const path = bullet.exec(line)?.[1]
-    if (path !== undefined) sections.at(-1)!.paths.push(path.split('?')[0]!)
-  }
-  const named = sections.filter((section) => section.pages)
-  const paths = (named.length > 0 ? named : sections).flatMap((section) => section.paths)
-  return [...new Set(paths)]
 }
 
 /** Whether a path a flow reached is the page QA.md lists, a placeholder segment (`<id>`, `{id}`, `:id`) matching any one. */

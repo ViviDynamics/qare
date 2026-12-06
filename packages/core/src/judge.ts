@@ -2,6 +2,7 @@ import { mergeVerdicts, missingStubReason } from './egress.js'
 import { BUILTIN_REDACTION_RULES, redactResult, type RedactionRule } from './redact.js'
 import { RESULT_SCHEMA_VERSION, type CriterionBase, type CriterionOutcome, type CriterionResult, type ProvenCriterionResult, type RunResult, type RunVerdict } from './result.js'
 import { sumUsage, type ModelUsage } from './metrics.js'
+import { EVERY_PAGE } from './qa-md-pages.js'
 import type { PlanProfileSource } from './plan.js'
 import { MAX_OUTPUT_TOKENS_ENV, modelCallFailure, outputBudget, stopDetail, stoppedRunFailure, type AgentBudget, type AgentRunRequest, type AgentRunner, type ModelFailure } from './runner.js'
 
@@ -362,6 +363,12 @@ export function prepareVerifierInputs(input: {
    * text for cannot be asked about, and is not.
    */
   base?: Record<string, string[]>
+  /**
+   * The pages QA.md lists (#516), from `qaMdPages`, so a criterion about
+   * every page is held to what the plan step holds it to. Absent, the
+   * verifier is told the reading without the list.
+   */
+  pages?: readonly string[]
 }): VerifierInputs {
   const textOf = (id: string): string | undefined => {
     const text = Object.hasOwn(input.texts, id) ? input.texts[id] : undefined
@@ -398,12 +405,29 @@ export function prepareVerifierInputs(input: {
   const lines = [verifierInstructions(input.imageInput ?? verifierImageInput())]
   if (claims.some((claim) => claim.side === 'base')) lines.push(BASE_CLAIM_LINE)
   if (refused.length > 0) lines.push(refusedTrafficLine(refused))
+  if (claims.some((claim) => EVERY_PAGE.test(claim.text))) lines.push(everyPageLine(input.pages))
   return {
     instructions: lines.join('\n'),
     criteria,
     claims,
     diff: input.diff,
   }
+}
+
+/**
+ * What the verifier is told a criterion about every page is held to (#516),
+ * when one is among the claims: what the plan step holds it to (#503, #512),
+ * the pages QA.md lists, one instance of a placeholder page standing for it
+ * and a query string not making another page. Without it the verifier read
+ * "every page" as every instance, which no finite flow can show.
+ */
+function everyPageLine(pages: readonly string[] | undefined): string {
+  const listed = pages === undefined || pages.length === 0 ? 'the pages QA.md lists' : `the pages QA.md lists, ${pages.join(', ')}`
+  return (
+    `A criterion about every page of a kind is held to ${listed}. A page with a placeholder segment (such as /tasks/<id>) is shown by any one page of it, ` +
+    'and a page with a query string (such as /tasks?status=open) is the same page as without it. A flow whose action log reaches each of those pages and holds the criterion there ' +
+    'is not too thin for the pages it covers: do not report it for other instances or query strings of those pages. Report it, as for any criterion, for anything else the evidence does not show.'
+  )
 }
 
 /** What the verifier of a refused run is told (#496): which traffic was refused, and that no evidence can show it. */
@@ -895,6 +919,8 @@ export interface JudgeExecutedOptions {
   diff: string
   /** The verifier's model; absent to judge from the evidence alone. */
   verifier?: AgentRunner
+  /** The pages QA.md lists (#516), which a criterion about every page is held to. */
+  pages?: readonly string[]
   rules?: readonly RedactionRule[]
   /** What the planning model spent on the plan (#373), carried onto the judged result. */
   planUsage?: ModelUsage
@@ -968,6 +994,7 @@ export async function judgeExecuted(
       base: Object.fromEntries([...baseProven].filter(([id]) => !baseHeld.has(id)).map(([id, evidence]) => [id, verifierEvidence(evidence)])),
       diff: opts.diff,
       refusedHosts: [...refused.keys()],
+      ...(opts.pages === undefined ? {} : { pages: opts.pages }),
     })
     const verified = await runVerifier(opts.verifier, inputs, {}, opts.log)
     // The one gate every proven criterion passes on its way to the verdict

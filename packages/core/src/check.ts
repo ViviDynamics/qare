@@ -10,6 +10,7 @@ import type { ReadMail } from './mailbox.js'
 import { startMcpToolServer, startRegisteredMcpSources, mcpRecordsFile, type McpCallRecord, type McpSource, type McpToolServer } from './mcp.js'
 import { PLAN_SCHEMA_VERSION, type Plan } from './plan.js'
 import { NO_DIFF, planFailureDetail, planFailureReason, planRun } from './plan-step.js'
+import { qaMdPages } from './qa-md-pages.js'
 import { ProfileMissingError, loadProfile, loginSecrets, type QaProfile } from './profile.js'
 import { redactText, redactionRules, valueRules } from './redact.js'
 import type { RunResult } from './result.js'
@@ -141,6 +142,7 @@ export async function checkCriteria(opts: CheckOptions): Promise<CheckOutcome> {
     diff: NO_DIFF,
     rules,
     log: (line) => notes.push(redactText(line, rules)),
+    ...(profile?.instructions === undefined ? {} : { pages: qaMdPages(redactText(profile.instructions, rules)) }),
     ...(plan.usage === undefined ? {} : { planUsage: plan.usage }),
     ...(opts.verifier === 'none' ? {} : { verifier: opts.verifier(opts.evidenceDir) }),
   })
