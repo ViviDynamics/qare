@@ -650,6 +650,18 @@ function plannerLogin(profile: QaProfile | undefined): { login?: { role: string;
   return { login: { role: login.role, ...(shown ? { identifier } : {}) } }
 }
 
+/**
+ * The API credential an http check may ask for (#492): the login role, and
+ * the header the token travels in when the fixture names one. The token
+ * never crosses to the planner.
+ */
+function plannerCredential(profile: QaProfile | undefined): { credential?: { role: string; header?: string } } {
+  const login = profile?.app?.login
+  if (login?.account?.apiToken === undefined) return {}
+  const header = login.account.apiHeader
+  return { credential: { role: login.role, ...(header === undefined ? {} : { header }) } }
+}
+
 function profileRules(profile: QaProfile): readonly RedactionRule[] {
   const login = profile.app?.login
   return [...redactionRules(profile.redact), ...valueRules(loginSecrets(login))]
@@ -979,6 +991,9 @@ async function planCommand(argv: string[], out: Writer, err: Writer): Promise<nu
         // with a password action instead.
         ...(profile?.instructions ? { qaMd: redactText(profile.instructions, seeded) } : {}),
         ...plannerLogin(profile),
+        // The login role's API credential (#492): the role and its header
+        // cross, never the token, which the run adds to an http check itself.
+        ...plannerCredential(profile),
         // A catcher in the run's own stack reaches no person (#494), so a mail
         // check may wait at a QA user's address there.
         ...(profile !== undefined && mailCatcherInStack(profile) ? { mail: { catcher: true as const } } : {}),

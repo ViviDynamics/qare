@@ -1249,6 +1249,7 @@ action, which execute fills from the same fixture:
 }
 ```
 
+
 The password never reaches the model. It is not in a tool result: the serve
 step sweeps every answer of it, in case a page echoes it back. It is swept
 from `QA.md` and the diff before the planner reads them, as the second
@@ -1264,6 +1265,31 @@ submitted), the planner explores signed out, as before, and the plan job's
 summary says why. A second factor is not typed while exploring: a profile
 with `app.login.totp` is shown whatever page the app shows after the
 password.
+
+#### An API behind a token
+
+A request to an API that takes a token is an http check that asks for the
+login role's credential (#492). Give the role an `api_token` in the same
+fixture entry; it is sent as `Authorization: Bearer <token>`, or as itself in
+the header `api_header` names:
+
+```yaml
+# .qa/fixtures/users.yml
+owner:
+  email: owner@taskboard.test
+  password: owner-password-1
+  api_token: tb_qa_owner_token      # api_header: X-Api-Key sends it in that header instead
+```
+
+The check names `"credential": "login"` and never the token, which the run
+reads from the fixture at execute and sweeps from QA.md, the diff, every
+prompt and every evidence file, as it does the password:
+
+```json
+{ "kind": "http", "name": "an impossible date is refused", "method": "POST", "path": "/api/tasks",
+  "headers": { "content-type": "application/json" }, "body": "{\"title\":\"Pay rent\",\"due_on\":\"2026-02-30\"}",
+  "credential": "login", "expect": { "status": 422 } }
+```
 
 ### Planning against a running target
 

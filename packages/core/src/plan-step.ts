@@ -125,6 +125,13 @@ export interface PlanInputs {
    */
   login?: { role: string; identifier?: string }
   /**
+   * The login role's API credential (#492), when its fixture gives one: the
+   * role, and the header it travels in when it is not a bearer token in
+   * `authorization`. Given, an http check may ask for it with
+   * `"credential": "login"`; its value never reaches the prompt.
+   */
+  credential?: { role: string; header?: string }
+  /**
    * Where mail checks read (#494): `catcher` when the profile boots its app and
    * reads a Mailpit catcher, which sits in the run's own stack, so no person
    * receives what the app sends and a mail check may wait at a QA user's
@@ -921,7 +928,7 @@ export function planOutputSchema(
 }
 
 /** What only an http check carries (#378). */
-const HTTP_CHECK_FIELDS = ['method', 'path', 'headers', 'expect']
+const HTTP_CHECK_FIELDS = ['method', 'path', 'headers', 'expect', 'credential']
 
 /**
  * Whether the planner may plan an http check (#378): only where there is an
@@ -1011,6 +1018,7 @@ function planSchemaOver(checkKinds: string[], kinds: string[]) {
                 method: { type: 'string', enum: [...HTTP_METHODS] },
                 path: { type: 'string' },
                 headers: { type: 'object' },
+                credential: { type: 'string', enum: ['login'] },
                 expect: {
                   type: 'object',
                   properties: {
@@ -1149,7 +1157,7 @@ function prompt(inputs: PlanInputs, correction?: string): string {
         ]
       : []),
     '',
-    ...(httpOffered(inputs) ? httpGuidance() : []),
+    ...(httpOffered(inputs) ? httpGuidance(inputs.credential) : []),
     ...(unserved.includes('visual')
       ? []
       : [
@@ -1415,7 +1423,7 @@ function coverage(plan: Plan, inputs: PlanInputs): string | undefined {
  * the suite guidance: a request shows what the running app answers, a named
  * test shows what the code does inside, and a grep shows only text.
  */
-function httpGuidance(): string[] {
+function httpGuidance(credential: PlanInputs['credential']): string[] {
   return [
     'An http check sends one request to the app under test and judges the answer in code, with no browser. Its path is a path on',
     'the app, such as /orders?draft=1, which the run sends to the app it booted or to the target, and never a URL or another host.',
@@ -1426,8 +1434,20 @@ function httpGuidance(): string[] {
     'contains, matches or exists). Only these matchers decide; nothing else about the answer is judged.',
     'Plan an http check for a criterion about what an API or a backend endpoint of the running app answers: a status, a header, a',
     'JSON value. Prefer it to a command and to a grep of the source for that behaviour. A named test from a suite stays the check for',
-    'behaviour inside the code that no request shows. The run adds no credential to a request and none may be written into one:',
-    'a criterion that only a signed-in request can show is planned with a declared suite or command, or marked unplannable.',
+    'behaviour inside the code that no request shows.',
+    // #492: the credential comes from the profile's fixture, asked for by name, never written.
+    ...(credential === undefined
+      ? [
+          'The run adds no credential to a request and none may be written into one:',
+          'a criterion that only a signed-in request can show is planned with a declared suite or command, or marked unplannable.',
+        ]
+      : [
+          `An http check may carry the API credential of the profile's login role, ${credential.role}: write "credential":"login" and the run adds it`,
+          `${credential.header === undefined ? 'as a bearer token in the authorization header' : `in the ${credential.header} header`}, read from the profile's fixture. Its value is not yours to know:`,
+          `never write a token or ${credential.header === undefined ? 'an authorization' : `a ${credential.header}`} header yourself. A criterion about what an endpoint answers to a`,
+          'request with a token (a signed-in request, the role\'s token) is planned as an http check with "credential":"login";',
+          'leave credential out only for a request the criterion says is sent with no token or a wrong one.',
+        ]),
     // #423: across four runs the planner gave (http) criteria a whole test file and never a request.
     'A criterion that ends in (http) names an http check as its proof: plan one that sends the request the criterion describes and',
     'expects the status, headers or JSON it names. If no http check can show it, plan the check that can and write why in the',
@@ -1707,6 +1727,46 @@ function httpTagGap(plan: Plan, inputs: PlanInputs): string | undefined {
     return (
       `criterion ${criterion.id} is tagged (http), but none of its checks is an http check and its proofNote does not say why; ` +
       'plan an http check that sends the request it describes, or keep the checks and write in "proofNote" why no request shows it'
+    )
+  }
+  return undefined
+}
+
+/**
+ * An http check that asks for the login credential where the profile's
+ * fixture gives none (#492): refused here, where the planner can still
+ * choose another check, rather than left unverified once the run is paid for.
+ */
+function credentialGap(plan: Plan, inputs: PlanInputs): string | undefined {
+  if (inputs.credential !== undefined) return undefined
+  for (const criterion of plan.criteria) {
+    if (!('checks' in criterion)) continue
+    for (const check of criterion.checks)
+      if (check.kind === 'http' && check.credential !== undefined)
+        return `criterion ${criterion.id} http check "${check.name}" asks for the login credential, and the profile's login fixture gives its role no api_token, so no request can carry one`
+  }
+  return undefined
+}
+
+/** Words that say a request would need a credential (#492), read in a proofNote or an unplannable reason. */
+const NEEDS_CREDENTIAL = /\b(?:credentials?|tokens?|bearer|signed[- ]in request|authori[sz]ation|authenticated request)\b/i
+
+/**
+ * A criterion whose proofNote or unplannable reason says a request would
+ * need a credential, while the profile offers one (#492): asked once to plan
+ * the http check that carries it. A nudge, since the words are read with a
+ * pattern: the second answer stands.
+ */
+function credentialNoteGap(plan: Plan, inputs: PlanInputs): string | undefined {
+  if (inputs.credential === undefined || !httpOffered(inputs)) return undefined
+  for (const criterion of plan.criteria) {
+    const carries = 'checks' in criterion && criterion.checks.some((check) => check.kind === 'http' && check.credential !== undefined)
+    if (carries) continue
+    const said = 'unplannable' in criterion ? criterion.unplannable : criterion.proofNote
+    if (said === undefined || !NEEDS_CREDENTIAL.test(said)) continue
+    return (
+      `criterion ${criterion.id} says a request would need a credential, and the profile gives one: plan an http check with "credential": "login" for the request it describes, ` +
+      `which the run sends with the API credential of the login role, ${inputs.credential.role}; if no request shows the criterion even so, say why in its proofNote`
     )
   }
   return undefined
@@ -2758,6 +2818,11 @@ async function planTurns(
       correction = `${http}. Plan the criterion with a command or a declared suite, or mark it unplannable.`
       continue
     }
+    const credential = credentialGap(plan, inputs)
+    if (credential !== undefined) {
+      correction = `${credential}. Drop "credential", or plan the criterion with a declared suite or a command, or mark it unplannable.`
+      continue
+    }
     const httpTag = httpTagGap(plan, inputs)
     if (httpTag !== undefined) {
       correction = `${httpTag}.`
@@ -2834,7 +2899,7 @@ async function planTurns(
     }
     // A nudge, not a refusal (#414), and last, so it never spends the one
     // correction a refusing gap needs: on the last attempt the answer stands.
-    const nudges = attempt === 0 ? [unnamedFilteredSuiteGap(plan, inputs), presenceOnlyOrderGap(plan, inputs), removedLabelGap(plan, inputs), filterPathGap(plan, inputs), clickedControlGap(plan, inputs), everyPageGap(plan, inputs), replacedTextGap(plan, inputs)].filter((nudge): nudge is string => nudge !== undefined) : []
+    const nudges = attempt === 0 ? [unnamedFilteredSuiteGap(plan, inputs), presenceOnlyOrderGap(plan, inputs), removedLabelGap(plan, inputs), filterPathGap(plan, inputs), clickedControlGap(plan, inputs), everyPageGap(plan, inputs), replacedTextGap(plan, inputs), credentialNoteGap(plan, inputs)].filter((nudge): nudge is string => nudge !== undefined) : []
     if (nudges.length > 0) {
       correction = nudges.map((nudge) => `${nudge}.`).join(' ')
       nudged = plan

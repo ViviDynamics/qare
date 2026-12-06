@@ -117,3 +117,14 @@ test('a locked plan keeps every field of an http check, so a changed matcher is 
   expect(fingerprintPlan(plan(HTTP))).not.toBe(fingerprintPlan(plan({ ...HTTP, expect: { ...HTTP.expect, status: 400 } })))
   expect(fingerprintPlan(plan(HTTP))).not.toBe(fingerprintPlan(plan({ ...HTTP, path: '/orders/2' })))
 })
+
+// #492: an http check asks for the login role's API credential by name; the
+// plan never holds its value, and never writes the header it travels in.
+test('an http check may ask for the login credential by name, and only by that name', () => {
+  expect(plan({ ...HTTP, credential: 'login' }).criteria[0]).toMatchObject({ checks: [{ credential: 'login' }] })
+  for (const credential of ['admin', '', 'Bearer x', true]) expect(planError({ ...HTTP, credential }).field).toBe('criteria[0].checks[0].credential')
+  // The credential travels as the authorization header: a plan that writes one too is asking for two.
+  expect(planError({ ...HTTP, credential: 'login', headers: { Authorization: 'Bearer x' } }).field).toBe('criteria[0].checks[0].headers.Authorization')
+  // Without the credential a plan may still send a header of its own, such as a wrong token for a 401.
+  expect(() => plan({ ...HTTP, headers: { authorization: 'Bearer wrong' } })).not.toThrow()
+})
