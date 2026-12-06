@@ -24,6 +24,6 @@ release.
   default) and gives the same plan at any concurrency.
 
 ## Tasks
-- [ ] 1. The prompt says what an inferred check must show and when a criterion is unplannable: plan-shared-check.test.ts
-- [ ] 2. A criterion leaning wholly on another's check is planned again once, then refused: plan-shared-check.test.ts
-- [ ] 3. SPEC says so
+- [x] 1. The prompt says what an inferred check must show and when a criterion is unplannable: plan-shared-check.test.ts
+- [x] 2. A criterion leaning wholly on another's check is planned again once, then refused: plan-shared-check.test.ts
+- [x] 3. SPEC says so
