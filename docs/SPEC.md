@@ -1106,6 +1106,11 @@ the second factor's secret is, QA.md and the diff included before the planner
 reads them, so a plan that signs in through the app's form never carries it,
 and a flow whose fixture names no password for the role is `unverified`
 before anything runs. The field it goes into is concealed in every capture.
+What the planner reads holds only the redaction marker, `[redacted]`, where
+the password was, so a plan that sends the marker (#517), typed or chosen in
+a flow, in an http check's path, headers or body, in a command or in a tool's
+arguments, is corrected once and then refused like any other plan gap; a
+`type` action is pointed at the `password` action when the fixture gives one.
 
 An http check carries the login role's API credential the same way (#492).
 The fixture entry may give the role an `api_token`, sent as a bearer token in
