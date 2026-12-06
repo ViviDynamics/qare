@@ -36,10 +36,10 @@ ending proven is shown by the proving ground's next scored release.
   it is not an option that takes a value (a `-x` or `--name` without `=`).
 
 ## Tasks
-- [ ] 1. parsePlan accepts `renamedFrom` on a role-and-name element and refuses it on a test id, empty, or equal to `name`: plan.test.ts
-- [ ] 2. exploredGaps holds a renamed element to the snapshot under its old label and to the diff: plan-explored.test.ts
-- [ ] 3. At the base, element actions use the old label and assertions keep the new one: flow-renamed.test.ts and a two-sided run test
-- [ ] 4. A flow naming a label the diff only removes is asked about once: plan-explored.test.ts
-- [ ] 5. A standalone suite filter that matches no path is asked about once: plan-suite-filter.test.ts
-- [ ] 6. A filtered suite that exits non-zero and ran no test is unverified: run suite test
-- [ ] 7. Prompt, SPEC and pipeline docs say all of the above
+- [x] 1. parsePlan accepts `renamedFrom` on a role-and-name element and refuses it on a test id, empty, or equal to `name`: plan.test.ts
+- [x] 2. exploredGaps holds a renamed element to the snapshot under its old label and to the diff: plan-explored.test.ts
+- [x] 3. At the base, element actions use the old label and assertions keep the new one: flow-renamed.test.ts and a two-sided run test
+- [x] 4. A flow naming a label the diff only removes is asked about once: plan-explored.test.ts
+- [x] 5. A standalone suite filter that matches no path is asked about once: plan-suite-filter.test.ts
+- [x] 6. A filtered suite that exits non-zero and ran no test is unverified: run suite test
+- [x] 7. Prompt, SPEC and pipeline docs say all of the above

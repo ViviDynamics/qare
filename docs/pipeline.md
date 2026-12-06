@@ -1164,6 +1164,11 @@ turning exploration off without a word.
    names carries the page it was read from (`"page": "/settings"`) and its
    path in that page's snapshot (`"at"`), and a plan naming an element the
    planner was never shown is corrected once and then marked unplannable.
+   The app explored is the base, so a control the change renames is named by
+   its new label with the label the snapshot showed beside it
+   (`"renamedFrom": "Sign out"`); the plan step holds the old label to the
+   snapshot and both labels to the diff, the head runs the new label, and
+   the base clicks or types into the control by its old one (#504).
 4. It removes the browser and takes the app down, and uploads what the boot,
    the seed and the server printed as the `exploration-logs` artifact,
    swept by the profile's redaction rules.
