@@ -1362,6 +1362,11 @@ function prompt(inputs: PlanInputs, correction?: string): string {
           'Where a flow cannot do all of that, write in the criterion\'s "proofNote" what it leaves out.',
         ]),
     'Mark a check "inferred": true when the criterion did not state how it should be proven.',
+    // #497: an inferred suite run of another criterion's test was planned for a lock-screen criterion nothing declared could show.
+    "An inferred check must show this criterion's own subject: a check that shows another criterion's behaviour, such as the test",
+    'another criterion already runs, shows nothing about this one.',
+    'A criterion about a device, a client or a service the profile does not declare (a phone, a lock screen, a push notification, another app)',
+    'has no check here: mark it unplannable and name what is missing.',
     `Answer with schemaVersion "${PLAN_SCHEMA_VERSION}".`,
     '',
     inputs.diff === undefined ? NO_DIFF : `The change under test:\n${inputs.diff}`,
@@ -2402,10 +2407,114 @@ export async function planRun(runner: AgentRunner, inputs: PlanInputs): Promise<
     throw new PlanStepError(`none of the ${batches.length} batches could be planned, the first because ${first.message}`, usage, lost, first.detail)
   }
   // One batch: its plan stands as the model's answer parsed, as it always did.
-  if (batches.length === 1 && only !== undefined) return { ...only, ...(usage === undefined ? {} : { usage }), timing }
+  const merged: Plan =
+    batches.length === 1 && only !== undefined
+      ? only
+      : { schemaVersion: PLAN_SCHEMA_VERSION, criteria: inputs.criteria.map((criterion) => planned.get(criterion.id)!) }
+  // A criterion leaning wholly on another's check is asked about again (#497),
+  // once the whole plan is there to read: one criterion a batch is the default.
+  const replanned = await replanLeaning(runner, inputs, merged, budget, exploration, mcp, now)
+  usage = sumUsage(usage, replanned.usage)
+  timing.push(...replanned.timing)
+  return { ...replanned.plan, ...(usage === undefined ? {} : { usage }), timing }
+}
+
+/**
+ * What identifies a check across criteria (#497): a suite with its filter, a
+ * command as written, a request. Action flows and the other kinds have none:
+ * two flows rarely match token for token, and sharing one is a fair way to
+ * show two criteria.
+ */
+function checkIdentity(check: Extract<Plan['criteria'][number], { checks: unknown }>['checks'][number]): string | undefined {
+  if (check.kind === 'flow' && check.suite !== undefined) return `suite ${check.suite}${check.filter === undefined ? '' : ` with filter ${check.filter}`}`
+  if (check.kind === 'command') return `command ${check.command.trim().split(/\s+/).join(' ')}`
+  if (check.kind === 'http') return `request ${check.method} ${check.path}`
+  return undefined
+}
+
+/**
+ * The criteria whose every check is inferred and is one another criterion of
+ * the plan uses (#497): such a check was planned to show that other
+ * criterion's subject, and shows nothing about this one. When two criteria
+ * lean wholly on each other's check, the later is named.
+ */
+function leaningCriteria(plan: Plan): { id: string; reason: string }[] {
+  const shared = (identity: string, except: string): string[] =>
+    plan.criteria.filter((other) => other.id !== except && 'checks' in other && other.checks.some((check) => checkIdentity(check) === identity)).map((other) => other.id)
+  // A candidate leans wholly on checks others use: every check inferred, and each one shared.
+  const candidates = new Map<string, { identity: string; by: string[] }[]>()
+  for (const criterion of plan.criteria) {
+    if (!('checks' in criterion) || criterion.checks.length === 0) continue
+    const identities = criterion.checks.map((check) => (check.inferred === true ? checkIdentity(check) : undefined))
+    if (identities.some((identity) => identity === undefined)) continue
+    const used = identities.map((identity) => ({ identity: identity!, by: shared(identity!, criterion.id) }))
+    if (used.some(({ by }) => by.length === 0)) continue
+    candidates.set(criterion.id, used)
+  }
+  const place = (id: string): number => plan.criteria.findIndex((criterion) => criterion.id === id)
+  const leaning: { id: string; reason: string }[] = []
+  for (const [id, used] of candidates) {
+    // The first of several criteria that lean only on each other keeps the
+    // check: every one of its owners is a later candidate. Any other owner
+    // (a criterion that states the check, or an earlier one) means this
+    // criterion borrowed it.
+    const borrowed = used.map(({ identity, by }) => ({ identity, owner: by.find((other) => !candidates.has(other) || place(other) < place(id)) }))
+    if (borrowed.every(({ owner }) => owner === undefined)) continue
+    leaning.push({
+      id,
+      reason: borrowed
+        .map(({ identity, owner }) => `criterion ${id} leans only on ${identity}, inferred, which criterion ${owner ?? used.find((entry) => entry.identity === identity)!.by[0]} uses to show its own subject`)
+        .join('; '),
+    })
+  }
+  return leaning
+}
+
+/**
+ * Each criterion leaning wholly on another's check, planned again alone with
+ * the reason (#497). An answer that still leans on it is refused, and the
+ * criterion is unplannable naming why; a turn that fails keeps it so too. The
+ * turns are paid for and timed like any batch.
+ */
+async function replanLeaning(
+  runner: AgentRunner,
+  inputs: PlanInputs,
+  plan: Plan,
+  budget: AgentBudget,
+  exploration: AgentToolChannel | undefined,
+  mcp: AgentMcpChannel | undefined,
+  now: () => number,
+): Promise<{ plan: Plan; usage?: ModelUsage; timing: PlanBatchTiming[] }> {
+  const leaning = leaningCriteria(plan)
+  let usage: ModelUsage | undefined
+  const timing: PlanBatchTiming[] = []
+  const replaced = new Map<string, Plan['criteria'][number]>()
+  for (const { id, reason } of leaning) {
+    const asked = inputs.criteria.find((criterion) => criterion.id === id)
+    if (asked === undefined) continue
+    const correction =
+      `${reason}. An inferred check must show this criterion's own subject, and that check shows the other criterion's: ` +
+      'plan a check that shows this criterion, or mark it unplannable naming what nothing declared can show'
+    const others = plan.criteria.filter((criterion) => criterion.id !== id)
+    const started = now()
+    const outcome = await planBatch(runner, { ...inputs, criteria: [asked] }, budget, exploration, mcp, { correction, others })
+    usage = sumUsage(usage, outcome.usage)
+    timing.push({ criteria: [id], outcome: outcome.plan === undefined ? 'failed' : 'planned', durationMs: Math.max(0, now() - started), turns: outcome.turns })
+    const answered = outcome.plan?.criteria.find((criterion) => criterion.id === id)
+    const unplanned = (why: string): Plan['criteria'][number] => ({
+      id: asked.id,
+      text: asked.text,
+      ...(plan.criteria.find((criterion) => criterion.id === id)?.profile === undefined ? {} : { profile: plan.criteria.find((criterion) => criterion.id === id)!.profile! }),
+      unplannable: why,
+    })
+    if (answered === undefined) {
+      replaced.set(id, unplanned(`its only check is another criterion's, after one correction: ${reason}; and planning it again failed (${planFailureReason(outcome.error)})`))
+      continue
+    }
+    replaced.set(id, answered)
+  }
   return {
-    schemaVersion: PLAN_SCHEMA_VERSION,
-    criteria: inputs.criteria.map((criterion) => planned.get(criterion.id)!),
+    plan: { ...plan, criteria: plan.criteria.map((criterion) => replaced.get(criterion.id) ?? criterion) },
     ...(usage === undefined ? {} : { usage }),
     timing,
   }
@@ -2447,20 +2556,61 @@ async function planBatch(
   budget: AgentBudget,
   exploration: AgentToolChannel | undefined,
   mcp: AgentMcpChannel | undefined,
+  seed?: LeaningSeed,
 ): Promise<PlanBatchOutcome> {
   let usage: ModelUsage | undefined
   let turns = 0
   try {
-    const plan = await planTurns(runner, inputs, budget, exploration, mcp, (spent, taken) => {
-      usage = sumUsage(usage, spent)
-      turns += taken ?? 1
-    })
-    return { plan, turns, ...(usage === undefined ? {} : { usage }) }
+    const plan = await planTurns(
+      runner,
+      inputs,
+      budget,
+      exploration,
+      mcp,
+      (spent, taken) => {
+        usage = sumUsage(usage, spent)
+        turns += taken ?? 1
+      },
+      seed,
+    )
+    return { plan: seed === undefined ? plan : stillLeaning(plan, seed), turns, ...(usage === undefined ? {} : { usage }) }
   } catch (error) {
     if (error instanceof PlanStepError) {
       if (usage !== undefined) error.usage = usage
     } else if (!(error instanceof NareRunnerError)) throw error
     return { error, turns, ...(usage === undefined ? {} : { usage }) }
+  }
+}
+
+/** Why a criterion is planned again (#497): the reason, and the rest of the plan its answer is held against. */
+interface LeaningSeed {
+  correction: string
+  others: Plan['criteria']
+}
+
+/**
+ * The answer to a criterion planned again because it leaned on another's
+ * check (#497), with that criterion marked unplannable when it still does:
+ * it was told once, so this is the refusal.
+ */
+function stillLeaning(plan: Plan, seed: LeaningSeed): Plan {
+  // Held against the rest of the plan, in the plan's own order, so it is the
+  // same rule the merged plan was read by.
+  const leaning = leaningCriteria({ ...plan, criteria: [...seed.others, ...plan.criteria] }).filter((entry) => plan.criteria.some((criterion) => criterion.id === entry.id))
+  if (leaning.length === 0) return plan
+  const reasons = new Map(leaning.map(({ id, reason }) => [id, reason]))
+  return {
+    ...plan,
+    criteria: plan.criteria.map((criterion) => {
+      const reason = reasons.get(criterion.id)
+      if (reason === undefined) return criterion
+      return {
+        id: criterion.id,
+        text: criterion.text,
+        ...(criterion.profile === undefined ? {} : { profile: criterion.profile }),
+        unplannable: `its only check is another criterion's, after one correction: ${reason}`,
+      }
+    }),
   }
 }
 
@@ -2471,8 +2621,11 @@ async function planTurns(
   exploration: AgentToolChannel | undefined,
   mcp: AgentMcpChannel | undefined,
   spend: (usage: ModelUsage | undefined, turns: number | undefined) => void,
+  seed?: LeaningSeed,
 ): Promise<Plan> {
-  let correction: string | undefined
+  // A criterion asked about again because it leaned on another's check
+  // (#497) starts with the reason as its correction.
+  let correction: string | undefined = seed?.correction
   // A plan that passed every refusing check, held while the planner is nudged
   // to name a filtered suite (#414): the nudge may improve it, never lose it.
   let nudged: Plan | undefined
