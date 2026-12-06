@@ -1,16 +1,16 @@
 import { NareRunnerError, modelCallFailure, outputBudget, stopDetail, stoppedRunFailure, type AgentBudget, type AgentMcpChannel, type AgentRunner, type AgentToolChannel } from './runner.js'
-import { DRIVER_CHECK_KINDS, undeclaredCheckKinds, type FlowDriverCapabilities } from './flow.js'
+import { DRIVER_CHECK_KINDS, undeclaredCheckKinds, type FlowDriverCapabilities, type FlowElement } from './flow.js'
 import { EXPLORATION_TOOLS, isExplorableUrl, type ExplorationTool } from './explore.js'
 import { EXPLORATION_BRIDGE_ALIAS, type ExploredPage } from './explore-bridge.js'
 import { identityOfPath, withTerminalName } from './locator.js'
 import { nareNameProblem, nareToolName } from './mcp.js'
 import type { ProfileCommand } from './profile.js'
 import { sumUsage, type ModelUsage } from './metrics.js'
-import { FLOW_ACTION_KINDS, PLAN_SCHEMA_VERSION, parsePlan, type FlowActionStep, type Plan, type PlanBatchTiming } from './plan.js'
+import { FLOW_ACTION_KINDS, PLAN_SCHEMA_VERSION, parsePlan, type FlowActionStep, type Plan, type PlanBatchTiming, type PlanCheck } from './plan.js'
 import { placeholderValue, shellCharacter, tokenFillsTemplate } from './run.js'
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { relative, resolve } from 'node:path'
-import { redactText, redactionRules, type ProfileRedaction, type RedactionRule } from './redact.js'
+import { REDACTED, redactText, redactionRules, type ProfileRedaction, type RedactionRule } from './redact.js'
 import { suiteFilterViolation } from './suite-filter.js'
 import { HTTP_METHODS, MAX_HTTP_BODY_BYTES, MAX_HTTP_HEADERS } from './http-check.js'
 
@@ -1293,6 +1293,7 @@ function prompt(inputs: PlanInputs, correction?: string): string {
           'A totp action types the second-factor code the harness generates from the profile\'s seeded login.totp secret:',
           '{"action":"totp","element":{"role":"textbox","name":"Verification code"}}. A backupCode action types the profile\'s seeded',
           'backup code the same way. Never write a secret, a code or a recovery value into the plan: the profile seeds them.',
+          `${REDACTED} in what you read is a value swept out before you saw it, never the value itself: a plan that sends it is refused.`,
           ...(inputs.login === undefined
             ? []
             : [
@@ -1768,6 +1769,72 @@ function httpTagGap(plan: Plan, inputs: PlanInputs): string | undefined {
       `criterion ${criterion.id} is tagged (http), but none of its checks is an http check and its proofNote does not say why; ` +
       'plan an http check that sends the request it describes, or keep the checks and write in "proofNote" why no request shows it'
     )
+  }
+  return undefined
+}
+
+/** The redaction marker, in any case: what a swept value reads as wherever the planner was shown it (#517). */
+function carriesMarker(value: string): boolean {
+  return value.toLowerCase().includes(REDACTED)
+}
+
+/** Where a planned check sends a value that carries the redaction marker (#517), and which kind of place it is. */
+function markerSent(check: PlanCheck): { where: string; typed?: FlowElement } | undefined {
+  switch (check.kind) {
+    case 'flow':
+    case 'a11y':
+      for (const action of check.actions ?? []) {
+        if (action.action === 'type' && carriesMarker(action.value)) return { where: `types ${JSON.stringify(action.value)} into ${elementLabel(action.element)}`, typed: action.element }
+        if (action.action === 'choose' && carriesMarker(action.value)) return { where: `chooses ${JSON.stringify(action.value)} in ${elementLabel(action.element)}` }
+        if (action.action === 'open' && carriesMarker(action.url)) return { where: `opens ${JSON.stringify(action.url)}` }
+      }
+      return undefined
+    case 'http': {
+      if (carriesMarker(check.path)) return { where: `sends the path ${JSON.stringify(check.path)}` }
+      const header = Object.entries(check.headers ?? {}).find(([, value]) => carriesMarker(value))
+      if (header !== undefined) return { where: `sends the header ${header[0]} as ${JSON.stringify(header[1])}` }
+      if (check.body !== undefined && carriesMarker(check.body)) return { where: 'sends a body that carries it' }
+      return undefined
+    }
+    case 'command':
+      return carriesMarker(check.command) ? { where: `runs ${JSON.stringify(check.command)}` } : undefined
+    case 'tool': {
+      const argument = Object.entries(check.args ?? {}).find(([, value]) => carriesMarker(value))
+      return argument === undefined ? undefined : { where: `passes the argument ${argument[0]} as ${JSON.stringify(argument[1])}` }
+    }
+    default:
+      return undefined
+  }
+}
+
+function elementLabel(element: FlowElement): string {
+  return 'testId' in element ? `the element with test id ${JSON.stringify(element.testId)}` : `the ${element.role} ${JSON.stringify(element.name)}`
+}
+
+/** The element as a plan names it, without the driver's annotations. */
+function plainElement(element: FlowElement): FlowElement {
+  return 'testId' in element ? { testId: element.testId } : { role: element.role, name: element.name }
+}
+
+/**
+ * A planned value sent to the app, or handed to a program, that carries the
+ * redaction marker (#517). The planner reads QA.md and the diff with secrets
+ * swept, so the marker is all it has seen of a password or a token; sending
+ * it signs nobody in and proves nothing. Refused like any other plan gap: a
+ * type action is pointed at the `password` action when the profile's login
+ * fixture gives one, anything else at a value the planner was shown.
+ */
+function markerGap(plan: Plan, inputs: PlanInputs): string | undefined {
+  for (const criterion of plan.criteria) {
+    if (!('checks' in criterion)) continue
+    for (const check of criterion.checks) {
+      const sent = markerSent(check)
+      if (sent === undefined) continue
+      const what = `criterion ${criterion.id} ${check.kind} check "${check.name}" ${sent.where}, and ${REDACTED} is the redaction marker, what a swept secret reads as, not a value the app would accept`
+      if (sent.typed !== undefined && inputs.login !== undefined)
+        return `${what}: type the login role's password with a password action, {"action":"password","element":${JSON.stringify(plainElement(sent.typed))}}, which the harness fills from the profile's fixture`
+      return `${what}: send only values you were shown, or mark the criterion unplannable`
+    }
   }
   return undefined
 }
@@ -2866,6 +2933,11 @@ async function planTurns(
     const httpTag = httpTagGap(plan, inputs)
     if (httpTag !== undefined) {
       correction = `${httpTag}.`
+      continue
+    }
+    const marker = markerGap(plan, inputs)
+    if (marker !== undefined) {
+      correction = `${marker}.`
       continue
     }
     const mailAddress = mailAddressGap(plan, inputs)
