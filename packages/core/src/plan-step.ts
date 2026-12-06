@@ -2452,7 +2452,7 @@ function plannedPaths(command: string, commands: Record<string, ProfileCommand>)
 }
 
 /** How a planned path is written, when that is not its canonical form (#532). */
-function pathFormProblem(path: string, repoPath: string | undefined): { said: string; canonical?: string } | undefined {
+function pathFormProblem(path: string, repoPath: string | undefined): { said: string; canonical?: string; linked?: true } | undefined {
   if (path.startsWith('/')) {
     const under = repoPath === undefined ? undefined : relative(repoPath, path)
     const inside = under !== undefined && !under.startsWith('..') && !isAbsolute(under)
@@ -2477,7 +2477,7 @@ function pathFormProblem(path: string, repoPath: string | undefined): { said: st
   const under = relative(root, real)
   if (under.startsWith('..') || isAbsolute(under))
     return { said: 'leads out of the repository through a symbolic link, and a check reads only files inside it' }
-  if (under !== canonical) return { said: `reaches ${JSON.stringify(under)} through a symbolic link`, canonical: under }
+  if (under !== canonical) return { said: `reaches ${JSON.stringify(under)} through a symbolic link`, canonical: under, linked: true }
   return undefined
 }
 
@@ -2520,7 +2520,7 @@ function pathFormGap(plan: Plan, inputs: PlanInputs): string | undefined {
         })
         return (
           `${where}, so the check would not read as what it runs: write it as ${JSON.stringify(problem.canonical)}, ` +
-          'from the repository root with no "." or ".." segment and no doubled or trailing "/"' +
+          (problem.linked === true ? "the file's own path in the repository" : 'from the repository root with no "." or ".." segment and no doubled or trailing "/"') +
           (declared === undefined ? '' : `; written so, the command is the declared command ${declared[0]} (${declared[1].run}), and the run holds it to that declaration`)
         )
       }
