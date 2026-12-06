@@ -2,6 +2,7 @@ import { NareRunnerError, modelCallFailure, outputBudget, stopDetail, stoppedRun
 import { DRIVER_CHECK_KINDS, undeclaredCheckKinds, type FlowDriverCapabilities } from './flow.js'
 import { EXPLORATION_TOOLS, isExplorableUrl, type ExplorationTool } from './explore.js'
 import { EXPLORATION_BRIDGE_ALIAS, type ExploredPage } from './explore-bridge.js'
+import { withTerminalName } from './locator.js'
 import { nareNameProblem, nareToolName } from './mcp.js'
 import type { ProfileCommand } from './profile.js'
 import { sumUsage, type ModelUsage } from './metrics.js'
@@ -517,6 +518,13 @@ function explorationPrompt(allowlist: readonly string[], held: boolean, signedIn
           'snapshot it. An element whose page was never snapshotted, or whose path is not in that page\'s snapshot, is refused, and so is',
           'a test id, which a snapshot does not show. When no page you were shown has an element a criterion\'s flow needs, the app',
           'does not show it here: mark that criterion unplannable, naming what is missing, rather than naming an element you were not shown.',
+          // #504: the explored app can be the base, and a flow that names a control by the base's label fails at the head.
+          'The app you explore may be the base revision, from before the change under test, and the flow runs against the change. When the',
+          'change renames a control a flow needs (a removed line of the diff holds its old label, an added line its new one), name it as the',
+          'change shows it: "name" the new label, "at" the snapshot path with only the control\'s own name set to the new label, and "renamedFrom"',
+          'the label the snapshot showed: {"role":"button","name":"Log out","at":"document/banner/button \\"Log out\\"","page":"/tasks","renamedFrom":"Sign out"}.',
+          'Code holds "renamedFrom" to the snapshot and both labels to the diff. Never name a control by a label the change takes away. Where the',
+          'base still shows the old label, the base side clicks or types into the control by it, and an assertion always asserts the new label.',
         ]
       : []),
     ...(signedInAs === undefined
@@ -544,21 +552,61 @@ function exploredGaps(plan: Plan, inputs: PlanInputs): { id: string; gap: string
   if (explored === undefined) return []
   const pages = new Map(explored().map((page) => [page.page, new Set(page.paths)]))
   const named = [...pages.keys()].join(', ')
+  const changed = inputs.diff === undefined ? undefined : changedLines(inputs.diff)
   const gaps: { id: string; gap: string }[] = []
   for (const criterion of plan.criteria) {
     if (!('checks' in criterion)) continue
-    const gap = criterionGap(criterion, pages, named)
+    const gap = criterionGap(criterion, pages, named, changed)
     if (gap !== undefined) gaps.push({ id: criterion.id, gap })
   }
   return gaps
 }
 
-function criterionGap(criterion: Plan['criteria'][number] & { checks: unknown[] }, pages: Map<string, Set<string>>, named: string): string | undefined {
+/** The lines a diff removes and the lines it adds, without the file headers (#504). */
+export function changedLines(diff: string): { removed: string[]; added: string[] } {
+  const removed: string[] = []
+  const added: string[] = []
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('---') || line.startsWith('+++')) continue
+    if (line.startsWith('-')) removed.push(line.slice(1))
+    else if (line.startsWith('+')) added.push(line.slice(1))
+  }
+  return { removed, added }
+}
+
+/**
+ * Whether a line holds a label as the source would write it (#504): as it
+ * reads, escaped for markup, or escaped inside a JSON or script string, and
+ * as a whole run of words, so "Save" is not found in "Saved".
+ */
+export function holdsLabel(line: string, label: string): boolean {
+  const markup = label.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  const variants = new Set([
+    label,
+    markup,
+    markup.replace(/"/g, '&quot;').replace(/'/g, '&#39;'),
+    markup.replace(/"/g, '&quot;').replace(/'/g, '&#x27;'),
+    markup.replace(/"/g, '&quot;').replace(/'/g, '&apos;'),
+    JSON.stringify(label).slice(1, -1),
+  ])
+  for (const variant of variants) {
+    const escaped = variant.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    if (new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, 'u').test(line)) return true
+  }
+  return false
+}
+
+function criterionGap(
+  criterion: Plan['criteria'][number] & { checks: unknown[] },
+  pages: Map<string, Set<string>>,
+  named: string,
+  changed: { removed: string[]; added: string[] } | undefined,
+): string | undefined {
   for (const check of criterion.checks as { name?: string; actions?: unknown }[]) {
     const actions = check.actions
     if (!Array.isArray(actions)) continue
     for (const action of actions as { action?: unknown; element?: unknown }[]) {
-      const element = action?.element as { role?: string; name?: string; testId?: string; at?: string; page?: string } | undefined
+      const element = action?.element as { role?: string; name?: string; testId?: string; at?: string; page?: string; renamedFrom?: string } | undefined
       if (element === undefined || element === null) continue
       const where = `criterion "${criterion.id}" check "${check.name}" ${String(action.action)}`
       if (element.testId !== undefined)
@@ -571,10 +619,42 @@ function criterionGap(criterion: Plan['criteria'][number] & { checks: unknown[] 
       const paths = pages.get(element.page)
       if (paths === undefined)
         return `${label} is said to be on ${element.page}, and that page was never snapshotted (pages snapshotted: ${named})`
+      if (element.renamedFrom !== undefined) {
+        const renamed = renameGap(label, element as { at: string; page: string; name: string; renamedFrom: string }, paths, changed)
+        if (renamed !== undefined) return renamed
+        continue
+      }
       if (!paths.has(element.at))
         return `${label} is not in the snapshot of ${element.page}: no node sits at ${element.at}. Name an element that snapshot showed, at the path it showed it`
     }
   }
+  return undefined
+}
+
+/**
+ * A control named by the label the change gives it (#504): the snapshot must
+ * have shown it under its old label at the same place, and the diff must
+ * take the old label out and put the new one in. Code holds both, so a
+ * renamed control is never a guess at a label nobody was shown.
+ */
+function renameGap(
+  label: string,
+  element: { at: string; page: string; name: string; renamedFrom: string },
+  paths: Set<string>,
+  changed: { removed: string[]; added: string[] } | undefined,
+): string | undefined {
+  const old = JSON.stringify(element.renamedFrom)
+  const was = withTerminalName(element.at, element.renamedFrom)
+  if (!paths.has(was))
+    return (
+      `${label} is not in the snapshot of ${element.page} under its old label ${old}: no node sits at ${was}. ` +
+      'Give "at" as the snapshot showed the control with only its own name set to the new label, and "renamedFrom" as the label it showed'
+    )
+  if (changed === undefined) return `${label} is said to be renamed from ${old}, and there is no change under test to rename it`
+  if (!changed.removed.some((line) => holdsLabel(line, element.renamedFrom)))
+    return `${label} is said to be renamed from ${old}, and the change removes no line that holds ${old}: name the control as the snapshot showed it, or mark the criterion unplannable`
+  if (!changed.added.some((line) => holdsLabel(line, element.name)))
+    return `${label} is said to be renamed from ${old}, and the change adds no line that holds ${JSON.stringify(element.name)}: name the control by the label the change writes, or mark the criterion unplannable`
   return undefined
 }
 
@@ -780,6 +860,7 @@ function planSchemaOver(checkKinds: string[], kinds: string[]) {
                           testId: { type: 'string' },
                           at: { type: 'string' },
                           page: { type: 'string' },
+                          renamedFrom: { type: 'string' },
                         },
                       },
                       value: { type: 'string' },

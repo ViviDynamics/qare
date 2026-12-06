@@ -22,7 +22,12 @@ import { totpCode, totpWindow, windowRemaining } from './totp.js'
  * driver that declares the same set; the driver resolves element references
  * against the page, and nothing here names a selector.
  */
-export type FlowElement = { role: string; name: string; at?: string; page?: string } | { testId: string }
+/**
+ * A role-and-name reference may also say the label the explored snapshot
+ * showed before the change renamed it (#504): `name` and `at` are what the
+ * head shows, and `renamedFrom` is how the base side reaches the same control.
+ */
+export type FlowElement = { role: string; name: string; at?: string; page?: string; renamedFrom?: string } | { testId: string }
 
 export type FlowAction =
   | { action: 'open'; url: string }

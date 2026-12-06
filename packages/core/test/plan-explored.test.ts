@@ -134,3 +134,73 @@ test('a grounded answer held back for a nudge is kept over a second answer that 
   expect(runner.requests).toHaveLength(2)
   expect(plan.criteria[0]).toMatchObject({ id: 'c1', checks: [{ kind: 'flow', actions: [{ action: 'open' }, { action: 'click', element: SEEN }, { action: 'assertText' }] }] })
 })
+
+// #504: the explored app runs the base, and the change renames its header button.
+const SIGN_OUT_AT = 'document/banner/navigation "Main"/button "Sign out"'
+const HEADER: ExploredPage[] = [{ page: '/tasks', paths: ['document', 'document/banner', 'document/banner/navigation "Main"', SIGN_OUT_AT] }]
+const RENAME_DIFF = [
+  'diff --git a/src/app.js b/src/app.js',
+  '--- a/src/app.js',
+  '+++ b/src/app.js',
+  '@@ -70,3 +70,3 @@',
+  '-        <form method="post" action="/signout"><button type="submit">Sign out</button></form>',
+  '+        <form method="post" action="/signout"><button type="submit">Log out</button></form>',
+].join('\n')
+const LOG_OUT = { role: 'button', name: 'Log out', at: 'document/banner/navigation "Main"/button "Log out"', page: '/tasks', renamedFrom: 'Sign out' }
+
+/** null plans a one-off check, with no change under test. */
+function renamedInputs(diff: string | null = RENAME_DIFF): PlanInputs {
+  const { diff: _diff, ...rest } = inputs(HEADER)
+  void _diff
+  return { ...rest, criteria: [{ id: 'c1', text: 'logging out from the header of /tasks returns to the sign-in page' }], ...(diff === null ? {} : { diff }) }
+}
+
+function logOutPlan(element: Record<string, unknown>): string {
+  return JSON.stringify({
+    schemaVersion: '1',
+    criteria: [
+      {
+        id: 'c1',
+        text: 'logging out from the header of /tasks returns to the sign-in page',
+        checks: [{ kind: 'flow', name: 'log out', actions: [{ action: 'open', url: '/tasks' }, { action: 'click', element }, { action: 'assertUrl', path: '/signin' }] }],
+      },
+    ],
+  })
+}
+
+test('a control the change renames is named by its new label, held to the snapshot under its old one and to the diff (#504)', async () => {
+  const runner = new FakeAgentRunner([completed(logOutPlan(LOG_OUT))])
+  const plan = await planRun(runner, renamedInputs())
+  expect(runner.requests).toHaveLength(1)
+  expect(plan.criteria[0]?.checks?.[0]).toMatchObject({ actions: [{ action: 'open' }, { action: 'click', element: LOG_OUT }, { action: 'assertUrl' }] })
+  // The planner is told how to name a renamed control.
+  expect(runner.requests[0]?.prompt).toContain('"renamedFrom"')
+})
+
+test('a label also escaped in the diff, as markup or JSON writes it, backs the rename (#504)', async () => {
+  const diff = ['diff --git a/l.json b/l.json', '-  "signout": "Don\\"t stay"', '+  "signout": "Leave &amp; forget"'].join('\n')
+  const element = { role: 'button', name: 'Leave & forget', at: 'document/banner/navigation "Main"/button "Leave & forget"', page: '/tasks', renamedFrom: 'Don"t stay' }
+  const explored: ExploredPage[] = [{ page: '/tasks', paths: [...HEADER[0]!.paths, 'document/banner/navigation "Main"/button "Don\\"t stay"'] }]
+  const runner = new FakeAgentRunner([completed(logOutPlan(element))])
+  await planRun(runner, { ...renamedInputs(diff), exploration: { ...inputs().exploration!, explored: () => explored } })
+  expect(runner.requests).toHaveLength(1)
+})
+
+test('a rename the snapshot or the diff does not back is corrected once, naming why, then its criterion is unplannable (#504)', async () => {
+  const unrelated = ['diff --git a/src/app.js b/src/app.js', '-  title: "Tasks"', '+  title: "Your tasks"'].join('\n')
+  for (const [element, diff, said] of [
+    [{ ...LOG_OUT, renamedFrom: 'Leave' }, RENAME_DIFF, 'is not in the snapshot of /tasks under its old label "Leave"'],
+    [LOG_OUT, unrelated, 'the change removes no line that holds "Sign out"'],
+    [LOG_OUT, ['diff --git a/src/app.js b/src/app.js', '-  <button>Sign out</button>', '+  <button>Leave</button>'].join('\n'), 'the change adds no line that holds "Log out"'],
+    [LOG_OUT, null, 'there is no change under test to rename it'],
+  ] as const) {
+    const corrected = new FakeAgentRunner([completed(logOutPlan(element)), completed(logOutPlan(LOG_OUT))])
+    await planRun(corrected, renamedInputs(diff))
+    expect(corrected.requests, said).toHaveLength(2)
+    expect(corrected.requests[1]?.prompt, said).toContain(said)
+
+    const refused = new FakeAgentRunner([completed(logOutPlan(element)), completed(logOutPlan(element))])
+    const plan = await planRun(refused, renamedInputs(diff))
+    expect((plan.criteria[0] as { unplannable?: string }).unplannable, said).toContain(said)
+  }
+})
