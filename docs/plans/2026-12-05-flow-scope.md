@@ -13,8 +13,8 @@ names.
   planner opened the link's target instead of clicking it. Code holds such an element to
   the diff (an added line holds its label) and to the snapshot of its page (no node
   there has that role and name, else it is not new).
-- `assertAbsent`, judged in code from the accessibility snapshot: no node with the
-  element's role and name, or no node whose name or text holds the text. It must come
+- `assertAbsent`, judged in code from the accessibility snapshot: no node (of a named
+  role, or of any) whose name, text or value holds the text. It must come
   after a positive assertion on the same page (since the last open or action), so an
   absence is never read off a page that has not rendered yet. The browser and Electron
   drivers declare it, as for `assertOrder`.
@@ -35,9 +35,10 @@ proven is shown by its next scored release.
   angle brackets, braces or after a colon (`<id>`, `{id}`, `:id`) matches any segment.
 - A flow reaches a page by an `open` of its path or an `assertUrl` of it.
 - An absence text matches a node whose name, text or value holds it, case and spacing
-  aside; an absence element matches a node with its role and a name equal to it, case
-  and spacing aside. A present node is waited out for the assertion timeout, as an
-  order is, then fails the assertion.
+  aside, of the named role when the assertion names one. It names no element: an
+  element reference would have to be one the explored session was shown, and the text
+  a criterion says is gone is all it needs. A present node is waited out for the
+  assertion timeout, as an order is, then fails the assertion.
 
 ## Tasks
 - [x] 1. QA.md is capped at 16000 characters: plan-step.test.ts
