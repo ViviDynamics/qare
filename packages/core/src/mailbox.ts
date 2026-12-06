@@ -146,20 +146,33 @@ export async function runMailCheck(
   const after = new Date(opened).toISOString()
   const deadline = startedAt + timeoutMs
   let polls = 0
+  // Polls the mailbox answered (#495): a poll the wait's own deadline cut off
+  // after the mailbox had answered is a wait that ran out, not a mailbox that
+  // could not be read.
+  let answered = 0
+  const ranOut = (cutOff: boolean): MailOutcome => ({
+    status: 'unverified',
+    reason:
+      `no message arrived at ${check.address} within ${timeoutMs}ms matching the check${check.subject === undefined ? '' : ` (subject ${JSON.stringify(check.subject)})`}; ` +
+      `the wait was ${Date.now() - startedAt}ms across ${polls} polls${cutOff ? ', the last cut off by the deadline' : ''}`,
+  })
   for (;;) {
     polls += 1
     let messages: MailMessage[]
+    // The signal bounds a poll as well as the waiting between polls, so a
+    // sink that accepts and never answers cannot stall the run past the
+    // check's timeout; the abort rejection lands as unverified below.
+    const signal = AbortSignal.timeout(Math.max(1, deadline - Date.now()))
     try {
-      // The signal bounds a poll as well as the waiting between polls, so a
-      // sink that accepts and never answers cannot stall the run past the
-      // check's timeout; the abort rejection lands as unverified below.
-      messages = await readMail(check.address, after, AbortSignal.timeout(Math.max(1, deadline - Date.now())))
+      messages = await readMail(check.address, after, signal)
     } catch (error) {
+      if (signal.aborted && answered > 0) return ranOut(true)
       return {
         status: 'unverified',
         reason: `the mailbox ${inbox ?? `for ${check.address}`} could not be read: ${error instanceof Error ? error.message : String(error)}`,
       }
     }
+    answered += 1
     const fresh = messages
       .filter((message) => {
         const received = Date.parse(message.received_at)
@@ -170,12 +183,7 @@ export async function runMailCheck(
     if (message !== undefined) {
       return { status: 'passed', message, waitMs: Date.now() - startedAt, polls }
     }
-    if (Date.now() >= deadline) {
-      return {
-        status: 'unverified',
-        reason: `no message arrived at ${check.address} within ${timeoutMs}ms matching the check${check.subject === undefined ? '' : ` (subject ${JSON.stringify(check.subject)})`}; the wait was ${Date.now() - startedAt}ms across ${polls} polls`,
-      }
-    }
+    if (Date.now() >= deadline) return ranOut(false)
     await new Promise((resolve) => setTimeout(resolve, pollIntervalMs))
   }
 }
