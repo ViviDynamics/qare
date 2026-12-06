@@ -13,6 +13,7 @@ import { ProfileValidationError, runJob, validateProfileConfig, type Job, type Q
 // other non-zero exit still fails. Nothing here needs git, so the file runs
 // in the image the check runs in; that the outcome is never cached is held
 // in command-run.test.ts, beside the other cache tests.
+// (Touched by the #529 verification draft so a unit-test check may name it.)
 
 const HEALTH_URL = ['http:', '//localhost:3000/up'].join('')
 const TARGET = { url: ['http:', '//staging.example.test'].join(''), health: { http: '/health', timeout: '1s' } }
