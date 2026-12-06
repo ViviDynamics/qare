@@ -90,6 +90,10 @@ test('the check runs the named file from the build and prints vitest’s report 
   const ran = check(repo, 'packages/demo/test/sum.test.ts', 'adds')
   expect(ran.code, ran.stderr).toBe(0)
   const report = JSON.parse(ran.stdout)
+  // The selection opens the report (#527), then vitest's own report as it wrote it.
+  expect(Object.keys(report)[0]).toBe('qare')
+  expect(report.qare).toMatchObject({ file: 'packages/demo/test/sum.test.ts', pattern: 'adds', ran: 3, selected: [{ name: 'sum adds two numbers', status: 'passed' }] })
+  expect(report.qare.why).toContain('The whole file runs on purpose')
   expect(report.numTotalTests).toBe(3)
   expect(report.testResults).toHaveLength(1)
   expect(report.testResults[0].name).toMatch(/packages\/demo\/test\/sum\.test\.ts$/)
@@ -121,6 +125,12 @@ test('the run counts the pattern’s selection from the report: some is proven, 
   const some = await run('adds')
   expect(some.status, some.reason).toBe('passed')
   expect(some.selected).toEqual(['sum adds two numbers'])
+  // What the check says it selected is what the run counted (#527), for a pattern and for plain text alike.
+  for (const pattern of ['adds', 'sum.(of|keeps).*', 'adds(']) {
+    const stated = check(repo, 'packages/demo/test/sum.test.ts', pattern)
+    const counted = await run(pattern)
+    expect(JSON.parse(stated.stdout).qare.selected.map((test: { name: string }) => test.name), pattern).toEqual(counted.selected ?? [])
+  }
   const none = await run('multiplies')
   expect(none.status).toBe('unverified')
   expect(none.reason).toContain('selected none of the 3 tests')
