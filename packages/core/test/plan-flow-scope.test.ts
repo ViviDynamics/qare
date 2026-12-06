@@ -90,3 +90,11 @@ test('a criterion that says one text replaces another whose flows never assert t
     expect(nudged, said).toContain('"Sign out" is replaced')
   }
 })
+
+test('the verifier is told what a flow that falls short of its criterion leaves unshown (#503)', async () => {
+  const { prepareVerifierInputs } = await import('../src/index.js')
+  const { instructions } = prepareVerifierInputs({ criteria: [], texts: {}, evidence: {}, diff: '', imageInput: false })
+  expect(instructions).toContain('opening the page a control leads to does not show that clicking the control works')
+  expect(instructions).toContain('a criterion about every page of a kind')
+  expect(instructions).toContain('unless an assertAbsent held the old text gone')
+})

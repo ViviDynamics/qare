@@ -40,10 +40,10 @@ proven is shown by its next scored release.
   order is, then fails the assertion.
 
 ## Tasks
-- [ ] 1. QA.md is capped at 16000 characters: plan-step.test.ts
-- [ ] 2. `added` elements parse and are held to the diff and the snapshot: plan.test.ts, plan-explored.test.ts
-- [ ] 3. `assertAbsent` parses, is ordered after a positive assertion, and is judged from the snapshot: plan.test.ts, flow-assert-absent.test.ts
-- [ ] 4. The clicked-control nudge: plan-flow-scope.test.ts
-- [ ] 5. The every-page nudge: plan-flow-scope.test.ts
-- [ ] 6. The replacement nudge: plan-flow-scope.test.ts
-- [ ] 7. Verifier guidance, prompt text, SPEC and docs
+- [x] 1. QA.md is capped at 16000 characters: plan-step.test.ts
+- [x] 2. `added` elements parse and are held to the diff and the snapshot: plan.test.ts, plan-explored.test.ts
+- [x] 3. `assertAbsent` parses, is ordered after a positive assertion, and is judged from the snapshot: plan.test.ts, flow-assert-absent.test.ts
+- [x] 4. The clicked-control nudge: plan-flow-scope.test.ts
+- [x] 5. The every-page nudge: plan-flow-scope.test.ts
+- [x] 6. The replacement nudge: plan-flow-scope.test.ts
+- [x] 7. Verifier guidance, prompt text, SPEC and docs
