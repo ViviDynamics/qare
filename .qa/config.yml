@@ -31,11 +31,14 @@ commands:
   # counted in code from the vitest-json report it prints (#157), so a pattern
   # that selects none or all of the tests the file ran proves nothing. With no
   # build, a build of other sources, or a failure a missing program caused, it
-  # prints why instead of a report, which the run reads as unverified.
+  # prints why and exits 77, its notRunExit (#529): the run reads that as a
+  # check that ran nothing, unverified, and the pipeline warns of it on a
+  # green job.
   unit-test:
     run: node -- .qa/checks/unit-test.mjs {{file}} {{test}}
     filter: test
     report: vitest-json
+    notRunExit: 77
     about: "Runs one vitest file of a package of the checkout, {{file}} as packages/<package>/test/<name>.test.ts, from the build of this pull request's workspace (contained: no network, a read-only checkout), and prints vitest's JSON report. {{test}} is one token matched as a regular expression against each test's full name (its describe titles and its title, joined by spaces): write a space as . and end the pattern with .*, since one that ends in a dot and a word, such as build.handed.over, reads as a file name and is refused: the run counts the tests it selects, and proves the check only when it selects at least one and fewer than all the tests the file ran. Name the file and the tests that exercise the criterion, a test the change adds or edits first. Give the check timeoutMs 180000."
   source:
     run: grep -n -- {{pattern}} {{path}}

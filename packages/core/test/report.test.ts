@@ -148,6 +148,18 @@ test('a criterion the planner could not plan is not blamed on the environment (#
   expect(body).toContain('a gap in what this run could check, not a code defect')
 })
 
+test('a criterion whose check ran nothing keeps its reason as it is, and is not blamed on the environment (#529)', () => {
+  const reason = 'the check ran nothing: it exited 77, which its declared command names as running nothing, and said: unit-test: no test ran, so this proves nothing: no build'
+  const result = run('blocked', [{ id: 'c-1', text: 'The unit test passes', outcome: 'unverified', reason }])
+  for (const body of [renderComment(result, { kind: 'artifact', url: ARTIFACT }), renderReport(result, { kind: 'artifact', url: ARTIFACT })]) {
+    expect(body).toContain(`\`${reason}\``)
+    expect(body).not.toContain('(environment)')
+  }
+  expect(renderComment(result, { kind: 'artifact', url: ARTIFACT })).toContain(
+    'Criteria whose check ran nothing say why in their reason: the check found nothing to run here, so nothing was disproven, and that is not a code defect.',
+  )
+})
+
 // #476: a blocked run stays green, so the publish job says so on the run with
 // one warning annotation that carries the verdict, the counts and the comment.
 test('a blocked verdict gives one warning annotation with the verdict, the counts and the comment (#476)', () => {

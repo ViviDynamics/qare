@@ -274,6 +274,42 @@ Only blocked moves: passed is still a success, failed a failure, and refused
 and waived stay neutral. The opt-in needs a qare whose image knows it; an
 older image stops the publish step by name rather than posting neutral.
 
+### A check that ran nothing
+
+```yaml
+# .qa/config.yml
+commands:
+  unit:
+    run: "python3 -m pytest -q {{path}}"
+    about: runs one test file of the project
+    notRunExit: 5   # pytest's exit when it collects no test
+```
+
+A command can find nothing to run: no build handed over, no test collected,
+a program the image does not carry. `notRunExit` names the exit by which the
+command says so, a whole number from 3 to 125 (77 is the usual code for a
+skipped test). A check that fills the command in its declared form and exits
+with that code is `unverified`, never failed, with a reason that starts
+"the check ran nothing" and quotes the first line the command printed. Any
+other non-zero exit still fails the check, and a command that declares no
+`notRunExit` fails on every non-zero exit as before.
+
+The run is blocked, so the check run is neutral unless `blocked-check:
+failure` says otherwise. execute stays green when every unverified criterion
+is one of these or one the planner could not plan, and it prints one warning
+annotation per criterion whose check ran nothing, naming the criterion and
+its reason:
+
+> criterion c-1a2b: the check ran nothing: it exited 77, which its declared
+> command names as running nothing, and said: unit-test: no test ran, so this
+> proves nothing: no build of the workspace at qare-artefacts/workspace.tar.gz
+
+The reason is the run's text, swept by the same redaction as the evidence
+and escaped so it stays one annotation. A blocked run with any other
+unverified criterion (a check that could not reach the app, a stack that did
+not come up) is a fault, and execute stays red. qare's own `unit-test`
+command declares `notRunExit: 77`.
+
 ## Secrets
 
 Each is passed by name. Only the model key is needed for a run:
@@ -1443,7 +1479,10 @@ and builds the pull request's workspace and uploads it as one tar with a
 manifest of the sources it was built from, and the profile's contained
 `unit-test` command unpacks it in the command cell, holds it to the
 checkout's files and runs one vitest file. The executing job still installs
-nothing and reaches nothing outside the run.
+nothing and reaches nothing outside the run. When there is no build, or the
+file needs a program the image does not carry, the command runs no test and
+exits 77, its `notRunExit`: the criterion is unverified and execute warns of
+it on a green job (see "A check that ran nothing").
 
 ## Profiles whose application sends mail
 

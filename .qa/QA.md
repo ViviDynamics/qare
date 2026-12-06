@@ -37,21 +37,23 @@ command: no network and a read-only checkout.
   criterion, not the file's common word.
 - Give the check `timeoutMs` 180000: unpacking the build takes seconds.
 - What cannot run here: a test that spawns git, jq, docker, npm or pnpm,
-  which the image does not carry. Such a file comes back unverified, never
-  failed, but it decides nothing and leaves the run red as an environment
-  fault, so never name one: name another file that covers the behaviour, or
-  mark the criterion unplannable naming the file and the program it needs.
+  which the image does not carry. Such a file runs nothing: the command
+  exits 77, the criterion comes back unverified, never failed, and the run
+  warns of it. It decides nothing, so never name one: name another file that
+  covers the behaviour, or mark the criterion unplannable naming the file and
+  the program it needs.
   Files known to: in core `base-checkout`, `base-side`, `cache`,
   `client-run`, `command-run`, `ledger`, `readiness` and
   `qa-pack-workspace` (the build job's pack, which reads git); in cli
   `ledger-command`, `pipeline-defaults`, `pipeline-explore`,
   `pipeline-main-lane`, `pipeline-pr-profile`, `pipeline-publishing`,
+  `pipeline-ran-nothing`,
   `pipeline-runner-safety`, `pipeline-summaries`, `run-cache`,
   `run-quarantine`, `sweep-workflow` and `workflow-boundaries`; in action
   `requeue`. The node --test files under `plugin/` and `examples/test/` are
   not vitest files and do not run here either.
 - When the run has no build (a pull request whose workspace does not
-  build), the command says so and the criterion is unverified.
+  build), the command says so, exits 77, and the criterion is unverified.
 
 Executable mail self-checks (#290): these criteria describe qare's source,
 not the Wikipedia application. Never substitute a Wikipedia password-reset

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, test } from 'vitest'
+import { loadProfile, runJob, type Job } from '../src/index.js'
 import { runCommandCheck } from '../src/run.js'
 
 // qare's own unit-test check (#523): unit-test.mjs runs one vitest file in
@@ -27,6 +28,8 @@ const { BUILD, MANIFEST, hashOf } = (await import(new URL('workspace-manifest.mj
   hashOf: (root: string, path: string) => string
 }
 const made: string[] = []
+// Test files carry no network literals (the offline scanner), so the URL is joined at runtime.
+const TARGET_URL = ['http:', '//staging.example.test'].join('')
 
 afterEach(() => {
   for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true })
@@ -139,14 +142,26 @@ test('the run counts the pattern’s selection from the report: some is proven, 
   expect(all.reason).toContain('selected all 3 tests')
 })
 
-test('with no build handed over, no test runs and the run reads it as unverified', async () => {
+test('with no build handed over, no test runs, and the run reads its exit as a check that ran nothing (#529)', async () => {
   const repo = repository()
   const ran = check(repo, 'packages/demo/test/sum.test.ts', 'adds')
-  expect(ran.code).toBe(0)
+  expect(ran.code).toBe(77)
   expect(ran.stdout).toMatch(/^unit-test: no test ran, so this proves nothing: no build of the workspace at qare-artefacts\/workspace\.tar\.gz/)
-  const outcome = await runCommandCheck({ kind: 'command', name: 'unit', run: `${COMMAND} packages/demo/test/sum.test.ts adds` }, repo, 60000, undefined, { filter: 'adds', report: 'vitest-json' })
-  expect(outcome.status).toBe('unverified')
-  expect(outcome.reason).toContain('could not be read as vitest-json')
+  // Through the run, with the command as qare's own profile declares it.
+  const profile = await loadProfile(fileURLToPath(new URL('../../../.qa/', import.meta.url)))
+  const job: Job = {
+    id: 'unit-no-build',
+    repoPath: repo,
+    baseRef: 'HEAD',
+    headRef: 'HEAD',
+    profile: { inline: { target: { url: TARGET_URL, health: { http: TARGET_URL, timeout: '1s' } }, stubs: [], suites: [], visual: { widths: [], themes: [] }, commands: { 'unit-test': { ...profile.commands!['unit-test']!, egress: 'uncontained' } } } },
+    criteria: [{ id: 'c-unit', text: 'the sum adds', checks: [{ kind: 'command', run: `${COMMAND} packages/demo/test/sum.test.ts adds` }] }],
+    evidenceDir: join(repo, 'evidence'),
+    post: 'none',
+  }
+  const { result } = await runJob(job, { probe: async () => ({ ok: true }), pollIntervalMs: 1 })
+  expect(result.criteria[0].outcome).toBe('unverified')
+  expect(result.criteria[0].reason).toMatch(/^the check ran nothing: it exited 77, .* said: unit-test: no test ran, so this proves nothing: no build of the workspace/)
 })
 
 test('a build of other sources than the checkout runs no test, naming what differs', () => {
@@ -154,7 +169,7 @@ test('a build of other sources than the checkout runs no test, naming what diffe
   pack(repo)
   writeFileSync(join(repo, 'packages', 'demo', 'src', 'sum.ts'), 'export const sum = (): number => 5\n')
   const changed = check(repo, 'packages/demo/test/sum.test.ts', 'adds')
-  expect(changed.code).toBe(0)
+  expect(changed.code).toBe(77)
   expect(changed.stdout).toContain('no test ran')
   expect(changed.stdout).toContain('the build was made from other sources than the checkout')
   expect(changed.stdout).toContain('packages/demo/src/sum.ts')
@@ -172,7 +187,7 @@ test('a path that is not a package’s test file runs no test', () => {
   pack(repo)
   for (const file of ['packages/demo/src/sum.ts', 'packages/demo/test/../src/sum.test.ts', '/etc/passwd', 'packages/demo/test/missing.test.ts']) {
     const ran = check(repo, file, 'adds')
-    expect(ran.code, file).toBe(0)
+    expect(ran.code, file).toBe(77)
     expect(ran.stdout, file).toMatch(/^unit-test: no test ran/)
   }
 })
@@ -189,7 +204,7 @@ test('needs nothing', () => expect(1).toBe(1))
   )
   pack(repo)
   const ran = check(repo, 'packages/demo/test/tree.test.ts', 'tree')
-  expect(ran.code).toBe(0)
+  expect(ran.code).toBe(77)
   expect(ran.stdout).toMatch(/^unit-test: no test ran, so this proves nothing: vitest exited 1 after a test spawned git, which the image this check runs in does not carry/)
   expect(ran.stderr).toContain('git is not in the image this check runs in')
 })

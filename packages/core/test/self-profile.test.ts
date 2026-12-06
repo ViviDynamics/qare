@@ -44,12 +44,14 @@ test("qare's own profile runs a package's vitest file through the contained unit
   // Contained like every command: no network, a read-only checkout, no scratch.
   expect(unit?.egress).toBeUndefined()
   expect(unit?.scratch).toBeUndefined()
+  // A run of no test exits 77, which the run reads as a check that ran nothing (#529).
+  expect(unit?.notRunExit).toBe(77)
   // The planner is told to plan it before any grep, and how to fill it.
   const instructions = (profile.instructions ?? '').replace(/\s+/g, ' ')
   expect(instructions).toContain('Plan it before any grep of the source')
   expect(instructions).toContain('node -- .qa/checks/unit-test.mjs packages/<package>/test/<name>.test.ts <pattern>')
   expect(instructions).toContain('it must select at least one and fewer than all of them')
-  // A file that spawns a program the image lacks decides nothing and leaves the run red: the planner is told never to name one.
+  // A file that spawns a program the image lacks runs nothing and decides nothing: the planner is told never to name one.
   expect(instructions).toContain('so never name one')
   expect(instructions).toContain('`qa-pack-workspace` (the build job\'s pack, which reads git)')
   expect(unit?.about).toContain('{{file}} as packages/<package>/test/<name>.test.ts')

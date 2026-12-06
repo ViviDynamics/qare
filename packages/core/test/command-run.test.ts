@@ -1,4 +1,4 @@
-import { mkdtemp, readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn, execSync } from 'node:child_process'
@@ -552,5 +552,23 @@ test('a refusal for overlapping commands is decided by every run: a cached refus
   expect(second.result.criteria[0].outcome).toBe('unverified')
   expect(second.result.criteria[0].reason).toBe(first.result.criteria[0].reason)
   // The second run refused by its own answer: a refusal is never cached.
+  expect(second.result.criteria[0].cached).toBeUndefined()
+})
+
+test('a check that ran nothing, by the exit its declared command names, is never cached: the next run runs it again (#529)', async () => {
+  const job = await makeJob({
+    criteria: commandCriteria('node nothing.mjs 77'),
+    profile: { inline: { ...PROFILE, commands: { nothing: { run: 'node nothing.mjs {{code}}', about: 'runs nothing', notRunExit: 77 } } } },
+  })
+  await writeFile(join(job.repoPath, 'nothing.mjs'), "process.stdout.write('nothing to run\\n'); process.exit(Number(process.argv[2]))\n")
+  execSync('git init -q && git -c user.name=t -c user.email=t@example.test commit -q --allow-empty -m build', { cwd: job.repoPath })
+  const cached = { ...job, baseRef: 'HEAD', headRef: 'HEAD' }
+  const cacheDir = join(job.repoPath, '..', `${job.id}-not-run-cache-${Date.now()}`)
+  const first = await runJob(cached, { ...BOOT, commandCell: { start: fakeCell({ reached: [] }) }, cacheDir })
+  const second = await runJob({ ...cached, evidenceDir: join(job.repoPath, 'evidence-2') }, { ...BOOT, commandCell: { start: fakeCell({ reached: [] }) }, cacheDir })
+
+  expect(first.result.criteria[0].outcome).toBe('unverified')
+  expect(first.result.criteria[0].reason).toMatch(/^the check ran nothing: it exited 77, .* said: nothing to run$/)
+  expect(second.result.criteria[0].outcome).toBe('unverified')
   expect(second.result.criteria[0].cached).toBeUndefined()
 })
