@@ -12,9 +12,18 @@ export interface MailMessage {
   headers?: Record<string, string[]>
   /** Where the mailbox says the message landed (inbox, spam, a folder), where it says (#218). */
   placement?: string
+  /** The addresses the message's own To header names, where the source reports them (#515). */
+  to?: string[]
+  /** The addresses the message's own Cc header names, where the source reports them (#515). */
+  cc?: string[]
 }
 
 export interface MailEvidenceMessage {
+  /** The address the check waited at (#515): where the harness looked for the message. */
+  address?: string
+  /** The recipients the message's own headers name (#515), each swept by the run's rules. */
+  to?: string[]
+  cc?: string[]
   from: string
   subject: string
   excerpt: string
@@ -40,6 +49,11 @@ export interface MailProof {
   subject: string
   excerpt: string
   links: string[]
+  /** The address the check waited at (#515). Absent from a result written before it was recorded. */
+  address?: string
+  /** The recipients the message's own headers name (#515), when it names any. */
+  to?: string[]
+  cc?: string[]
   /** How the message was delivered, in one line, when the check asserts it (#218): the provider's results and the placement. */
   delivery?: string
 }
@@ -87,7 +101,11 @@ function parseMessage(value: unknown, index: number): MailMessage {
   const headers = parseHeaders(record.headers, index)
   if (record.placement !== undefined && (typeof record.placement !== 'string' || record.placement.trim() === ''))
     throw new Error(`inbox message ${index} has a placement that is not a non-empty string`)
+  const to = parseRecipients(record.to, 'to', index)
+  const cc = parseRecipients(record.cc, 'cc', index)
   return {
+    ...(to === undefined ? {} : { to }),
+    ...(cc === undefined ? {} : { cc }),
     from: record.from as string,
     subject: record.subject as string,
     body: record.body as string,
@@ -95,6 +113,15 @@ function parseMessage(value: unknown, index: number): MailMessage {
     ...(headers === undefined ? {} : { headers }),
     ...(record.placement === undefined ? {} : { placement: (record.placement as string).trim() }),
   }
+}
+
+/** The recipients an inbox may list with a message (#515): an address, or a list of them. */
+function parseRecipients(value: unknown, field: 'to' | 'cc', index: number): string[] | undefined {
+  if (value === undefined) return undefined
+  const values = typeof value === 'string' ? [value] : value
+  if (!Array.isArray(values) || !values.every((entry): entry is string => typeof entry === 'string'))
+    throw new Error(`inbox message ${index} has a ${field} that is neither a string nor a list of strings`)
+  return values
 }
 
 /**
@@ -201,9 +228,27 @@ const EXCERPT_CHARS = 280
 // body, so the judge never mistakes a link for something the model claimed.
 const LINK = /https?:\/\/[^\s<>"')]+/g
 
+/** The bare addresses a header value names, in the order given, each once. */
+const HEADER_ADDRESS = /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}/g
+
+/**
+ * Whom a message is addressed to (#515): the To and Cc the source reports, or,
+ * where it reports only the headers, the addresses those headers name.
+ */
+export function recipientsOf(message: MailMessage): { to: string[]; cc: string[] } {
+  const named = (field: 'to' | 'cc'): string[] => {
+    const given = message[field] ?? (message.headers?.[field] ?? []).flatMap((value) => value.match(HEADER_ADDRESS) ?? [])
+    return [...new Set(given)]
+  }
+  return { to: named('to'), cc: named('cc') }
+}
+
 export function mailEvidence(message: MailMessage, waitMs: number, polls: number): MailEvidenceMessage {
   const links = [...new Set((message.body.match(LINK) ?? []).map((link) => link.replace(/[.,;:]+$/, '')))]
+  const { to, cc } = recipientsOf(message)
   return {
+    ...(to.length === 0 ? {} : { to }),
+    ...(cc.length === 0 ? {} : { cc }),
     from: message.from,
     subject: message.subject,
     excerpt: message.body.slice(0, EXCERPT_CHARS),

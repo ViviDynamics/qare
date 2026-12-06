@@ -1008,7 +1008,25 @@ function parseMailProofs(value: unknown, base: string): MailProof[] {
     if (!Array.isArray(links) || !links.every((link): link is string => typeof link === 'string')) fail(`${at}.links`, 'mail.links must be an array of strings')
     const delivery = entry.delivery
     if (delivery !== undefined && typeof delivery !== 'string') fail(`${at}.delivery`, 'mail.delivery must be a string')
-    return { ...record, links, ...(delivery === undefined ? {} : { delivery }) }
+    // Where the message went (#515); absent from a result written before it was recorded.
+    const address = entry.address
+    if (address !== undefined && typeof address !== 'string') fail(`${at}.address`, 'mail.address must be a string')
+    const recipients = (key: 'to' | 'cc'): string[] | undefined => {
+      const list = entry[key]
+      if (list === undefined) return undefined
+      if (!Array.isArray(list) || !list.every((item): item is string => typeof item === 'string')) fail(`${at}.${key}`, `mail.${key} must be an array of strings`)
+      return list
+    }
+    const to = recipients('to')
+    const cc = recipients('cc')
+    return {
+      ...record,
+      links,
+      ...(address === undefined ? {} : { address }),
+      ...(to === undefined ? {} : { to }),
+      ...(cc === undefined ? {} : { cc }),
+      ...(delivery === undefined ? {} : { delivery }),
+    }
   })
 }
 

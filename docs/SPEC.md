@@ -1044,7 +1044,14 @@ every run of digits shaped like a one-time code is swept from the subject and
 the body, whether or not the check declared a code; the sender stays, because
 it is the app's own sending identity; and the body is never stored whole, only
 the excerpt. The first link, which a later check may follow, is swept as the
-secret it is (single-use artefacts, below). A message that never arrives, and a mailbox that cannot be reached, are
+secret it is (single-use artefacts, below). The record also says where the
+message went (#515): `address`, the address the check waited at, and `to` and
+`cc`, the recipients the message's own headers name, as the source reports
+them. The address waited at is the run's minted one or a QA user's (#494), so
+it is shown as the run's rules leave it, as is a recipient that is that
+address; any other recipient is swept like an address in the body, since it
+may be a person's, and an address a redaction rule names is redacted in all
+of them. A message that never arrives, and a mailbox that cannot be reached, are
 both `unverified` with the reason naming the mailbox — neither is a product
 failure, and neither may be reported as one. The two are told apart by what the
 mailbox did (#495): a wait whose last poll the check's own deadline cut off,
@@ -1106,6 +1113,11 @@ the second factor's secret is, QA.md and the diff included before the planner
 reads them, so a plan that signs in through the app's form never carries it,
 and a flow whose fixture names no password for the role is `unverified`
 before anything runs. The field it goes into is concealed in every capture.
+What the planner reads holds only the redaction marker, `[redacted]`, where
+the password was, so a plan that sends the marker (#517), typed or chosen in
+a flow, in an http check's path, headers or body, in a command or in a tool's
+arguments, is corrected once and then refused like any other plan gap; a
+`type` action is pointed at the `password` action when the fixture gives one.
 
 An http check carries the login role's API credential the same way (#492).
 The fixture entry may give the role an `api_token`, sent as a bearer token in
@@ -1895,7 +1907,14 @@ them; with it the first name must be that item, counted from one, and each
 next name the item after it, so a criterion that names "the first row" holds
 the list to its start and not only to the two items' relative order. `within`
 names a container by role and accessible name, and the items are counted in
-it rather than on the whole page. The driver only reports its accessibility
+it rather than on the whole page. A position with no `within` (#518) is
+counted in the innermost list, table, row group or landmark (such as `main`
+or `navigation`) that holds every item the names match, so a table's first
+link is link 1 there and not link 11 behind the header's and the filters'
+links; the reason and the saved `assert-<n>.json` (`countedIn`) name the
+container. With no such container, or a name no item or two items answer, it
+is counted on the whole page as before. Without a position, the order is
+judged on the whole page. The driver only reports its accessibility
 snapshot; the harness reads the order from it, in code. The items are the
 nodes of the role in the container in document order, an item's own items (a
 nested list's) not counted, and a row that holds column headers is a table's
