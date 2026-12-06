@@ -1043,7 +1043,12 @@ it is the app's own sending identity; and the body is never stored whole, only
 the excerpt. The first link, which a later check may follow, is swept as the
 secret it is (single-use artefacts, below). A message that never arrives, and a mailbox that cannot be reached, are
 both `unverified` with the reason naming the mailbox — neither is a product
-failure, and neither may be reported as one.
+failure, and neither may be reported as one. The two are told apart by what the
+mailbox did (#495): a wait whose last poll the check's own deadline cut off,
+after the mailbox had answered earlier polls, is a message that never arrived,
+"no message arrived at <address> within <timeout>ms", with the polls made and
+that the last was cut off; a mailbox that never answered a poll, or answered
+with an error, is one that could not be read.
 
 ### Single-use artefacts
 
