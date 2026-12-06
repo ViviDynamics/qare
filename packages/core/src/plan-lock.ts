@@ -48,6 +48,7 @@ function canonicalCheck(check: PlanCheck): PlanCheck {
     if (check.headers !== undefined) canonical.headers = { ...check.headers }
     if (check.body !== undefined) canonical.body = check.body
     if (check.timeoutMs !== undefined) canonical.timeoutMs = check.timeoutMs
+    if (check.credential !== undefined) canonical.credential = check.credential
     canonical.expect = check.expect
   } else if (check.kind === 'visual') {
     canonical.screenshot = check.screenshot

@@ -26,6 +26,19 @@ export interface HttpCheckJobInput {
   checkDir: string
   rules: readonly RedactionRule[]
   defaultTimeoutMs: number
+  /**
+   * The login role's API credential from the profile's fixture (#492), for a
+   * check that asks for it: a bearer token in `authorization`, or the token
+   * as itself in the header the fixture names. Never from the plan.
+   */
+  credential?: HttpCredential
+}
+
+/** The login role's API credential, as the run reads it from the fixture (#492). */
+export interface HttpCredential {
+  role: string
+  token: string
+  header?: string
 }
 
 export interface HttpCheckOutcome {
@@ -47,16 +60,31 @@ export async function runHttpCheckJob(input: HttpCheckJobInput): Promise<HttpChe
   const { check } = input
   const target = httpCheckUrl(check.path, input.address, input.values)
   if (!target.ok) return { status: 'unverified', reason: target.reason, evidence: [] }
-  const headers = check.headers ?? {}
-  // A credential the plan wrote is swept wherever it shows up again, an
-  // echo in the response body included.
-  const secrets = Object.entries(headers).flatMap(([name, value]) => (isSecretHeader(name) ? [value, ...value.split(/\s+/).slice(1)] : []))
-  const rules = [...input.rules, ...valueRules(secrets.filter((secret) => secret.length >= 4))]
+  const planned = check.headers ?? {}
+  // The login credential comes from the fixture, never the plan (#492): a
+  // profile whose fixture gives none leaves the check nothing to send.
+  let added: { name: string; value: string } | undefined
+  if (check.credential === 'login') {
+    const credential = input.credential
+    if (credential === undefined)
+      return { status: 'unverified', reason: "the http check sends the login role's API credential, but the profile's login fixture names no api_token for that role", evidence: [] }
+    const name = (credential.header ?? 'authorization').toLowerCase()
+    if (Object.keys(planned).some((header) => header.toLowerCase() === name))
+      return { status: 'unverified', reason: `the http check writes the ${name} header itself, which is the header the login role's API credential travels in`, evidence: [] }
+    added = { name, value: credential.header === undefined ? `Bearer ${credential.token}` : credential.token }
+  }
+  const headers = added === undefined ? planned : { ...planned, [added.name]: added.value }
+  // A credential the plan wrote, or the run added, is swept wherever it
+  // shows up again, an echo in the response body included.
+  const secrets = Object.entries(planned).flatMap(([name, value]) => (isSecretHeader(name) ? [value, ...value.split(/\s+/).slice(1)] : []))
+  const addedSecrets = added === undefined || input.credential === undefined ? [] : [added.value, input.credential.token]
+  const rules = [...input.rules, ...valueRules(addedSecrets), ...valueRules(secrets.filter((secret) => secret.length >= 4))]
   const timeoutMs = check.timeoutMs ?? input.defaultTimeoutMs
   const request = {
     method: check.method,
     url: target.url,
-    headers: evidenceHeaders(headers),
+    headers: evidenceHeaders(headers, added?.name),
+    ...(added === undefined || input.credential === undefined ? {} : { adds: `the login role's (${input.credential.role}) API credential, from the profile's fixture` }),
     ...(check.body === undefined ? {} : { body: evidenceBody(check.body, false, rules) }),
   }
   const record = async (fields: Record<string, unknown>): Promise<string[]> => {
@@ -70,7 +98,8 @@ export async function runHttpCheckJob(input: HttpCheckJobInput): Promise<HttpChe
   let response: Response
   let read: { bytes: Buffer; truncated: boolean }
   try {
-    // Only the plan's headers: nothing from the job's environment is added.
+    // Only the plan's headers, and the fixture's credential when the check
+    // asks for it (#492): nothing from the job's environment is added.
     response = await fetch(target.url, {
       method: check.method,
       headers,
@@ -129,9 +158,9 @@ function isSecretHeader(name: string): boolean {
   return SECRET_HEADERS.has(lower) || /(?:^|-)(?:api-?key|auth|token|secret|password|session)(?:-|$)/.test(lower)
 }
 
-/** Header names lower-cased, credential values replaced; the rest is swept with the run's rules when written. */
-function evidenceHeaders(headers: Record<string, string>): Record<string, string> {
-  return Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), isSecretHeader(name) ? REDACTED : value]))
+/** Header names lower-cased, credential values replaced (and the header the fixture's credential went in, whatever its name); the rest is swept with the run's rules when written. */
+function evidenceHeaders(headers: Record<string, string>, credentialHeader?: string): Record<string, string> {
+  return Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), isSecretHeader(name) || name.toLowerCase() === credentialHeader ? REDACTED : value]))
 }
 
 /**

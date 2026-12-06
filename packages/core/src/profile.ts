@@ -4,6 +4,7 @@ import { parse as parseYaml } from 'yaml'
 import { A11Y_IMPACTS, A11Y_STANDARDS, type A11yAccepted, type A11yImpact, type ProfileA11y } from './a11y.js'
 import { parseDurationMs, shellCharacter } from './duration.js'
 import { hostName } from './cell-wire.js'
+import { CLIENT_HEADERS as CLIENT_WRITTEN_HEADERS } from './http-check.js'
 import { MAIL_SOURCE_KINDS, type DeclaredMailSource, type MailSourceKind } from './mail-source.js'
 import { channelToolName, nareNameProblem, nareToolName } from './mcp.js'
 import { RedactionError, redactionRules, validateMaskSelectors, type ProfileRedaction } from './redact.js'
@@ -41,6 +42,16 @@ export interface ProfileLoginAccount {
   /** What the sign-in form takes beside the password: the entry's email, else its username, else its login. */
   identifier?: string
   password?: string
+  /**
+   * The role's API credential (#492), the entry's `api_token`: what an http
+   * check that asks for the login credential carries. A QA-only value the
+   * seed plants, swept like the password.
+   */
+  apiToken?: string
+  /** The header the token travels in, as itself (`api_header`); absent, it is a bearer token in `authorization`. */
+  apiHeader?: string
+  /** A token whose `api_header` no request can carry (#492): still swept, never sent. */
+  unusableApiToken?: string
 }
 
 /**
@@ -50,7 +61,7 @@ export interface ProfileLoginAccount {
  * wherever text crosses to a model.
  */
 export function loginSecrets(login: ProfileLogin | undefined): string[] {
-  return [login?.totp?.secret, login?.backupCode?.value, login?.account?.password].filter(
+  return [login?.totp?.secret, login?.backupCode?.value, login?.account?.password, login?.account?.apiToken ?? login?.account?.unusableApiToken].filter(
     (value): value is string => typeof value === 'string' && value !== '',
   )
 }
@@ -754,8 +765,18 @@ function accountOf(fixture: unknown, role: string): ProfileLoginAccount | undefi
   const text = (value: unknown): string | undefined => (typeof value === 'string' && value !== '' ? value : typeof value === 'number' ? String(value) : undefined)
   const identifier = text(entry.email) ?? text(entry.username) ?? text(entry.login)
   const password = text(entry.password)
-  if (identifier === undefined && password === undefined) return undefined
-  return { ...(identifier === undefined ? {} : { identifier }), ...(password === undefined ? {} : { password }) }
+  // The role's API credential (#492), and the header it travels in: one a
+  // request cannot carry (not a header name, or one the client writes)
+  // makes the token unusable, though it is still swept.
+  const apiToken = text(entry.api_token)
+  const apiHeader = text(entry.api_header)
+  const usable = apiHeader === undefined || (/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(apiHeader) && !CLIENT_WRITTEN_HEADERS.has(apiHeader.toLowerCase()))
+  if (identifier === undefined && password === undefined && apiToken === undefined) return undefined
+  return {
+    ...(identifier === undefined ? {} : { identifier }),
+    ...(password === undefined ? {} : { password }),
+    ...(apiToken === undefined ? {} : usable ? { apiToken, ...(apiHeader === undefined ? {} : { apiHeader }) } : { unusableApiToken: apiToken }),
+  }
 }
 
 export function validateProfileConfig(config: unknown): QaProfile {

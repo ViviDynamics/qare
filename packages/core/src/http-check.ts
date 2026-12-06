@@ -22,7 +22,7 @@ export const MAX_HTTP_TIMEOUT_MS = 120_000
  * connection is used: a plan that set one would be asking the harness to lie
  * about the request it sends, so they are refused.
  */
-const CLIENT_HEADERS = new Set([
+export const CLIENT_HEADERS: ReadonlySet<string> = new Set([
   'host',
   'content-length',
   'connection',
@@ -71,8 +71,17 @@ export interface HttpCheckFields {
   headers?: Record<string, string>
   body?: string
   timeoutMs?: number
+  /**
+   * The login role's API credential (#492), asked for by name: the run reads
+   * it from the profile's fixture and adds it to the request, so the plan
+   * never holds its value. `login` is the one name.
+   */
+  credential?: 'login'
   expect: HttpExpect
 }
+
+/** The one credential an http check may name (#492): the profile's login role's. */
+export const HTTP_CREDENTIALS = ['login'] as const
 
 type Fail = (field: string, message: string) => never
 
@@ -105,6 +114,17 @@ export function parseHttpFields(value: Record<string, unknown>, base: string, fa
       fail(`${base}.timeoutMs`, `timeoutMs must be a positive number of milliseconds, at most ${MAX_HTTP_TIMEOUT_MS}`)
     timeoutMs = timeout
   }
+  let credential: 'login' | undefined
+  if (value.credential !== undefined) {
+    if (value.credential !== 'login')
+      fail(`${base}.credential`, 'credential names the login role\'s API credential as "login", the one credential a check may ask for; its value is never written into a plan')
+    credential = 'login'
+    // The credential is the authorization header unless the fixture names
+    // another; a plan that writes one beside it asks for two.
+    for (const name of Object.keys(headers ?? {}))
+      if (name.toLowerCase() === 'authorization')
+        fail(`${base}.headers.${name}`, 'the login credential travels as the authorization header, so a check that asks for it never writes one')
+  }
   const expect = parseExpect(value.expect, `${base}.expect`, fail)
   return {
     method: method as HttpMethod,
@@ -112,6 +132,7 @@ export function parseHttpFields(value: Record<string, unknown>, base: string, fa
     ...(headers === undefined ? {} : { headers }),
     ...(body === undefined ? {} : { body }),
     ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    ...(credential === undefined ? {} : { credential }),
     expect,
   }
 }

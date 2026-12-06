@@ -83,3 +83,36 @@ test('loginSecrets lists the password beside the second factor, and only values 
     }),
   ).toEqual(['GEZDGNBV', '4321-9876', PASSWORD])
 })
+
+// #492: the role's API credential, read from the same fixture entry, so an
+// http check can carry it without the plan ever holding it.
+test('the login role may carry an API token, sent as a bearer token by default or in the header the fixture names (#492)', async () => {
+  const bearer = profileWithFixture(`admin:\n  email: admin@qa.example\n  password: ${PASSWORD}\n  api_token: tok-fixture-492\n`)
+  const named = profileWithFixture('admin:\n  email: admin@qa.example\n  api_token: key-fixture-492\n  api_header: X-Api-Key\n')
+  try {
+    const one = await loadProfile(bearer)
+    expect(one.app?.login?.account).toEqual({ identifier: 'admin@qa.example', password: PASSWORD, apiToken: 'tok-fixture-492' })
+    // The token is swept wherever the password is: from what a model reads and from what a run publishes.
+    expect(loginSecrets(one.app?.login)).toEqual([PASSWORD, 'tok-fixture-492'])
+    const two = await loadProfile(named)
+    expect(two.app?.login?.account).toEqual({ identifier: 'admin@qa.example', apiToken: 'key-fixture-492', apiHeader: 'X-Api-Key' })
+    expect(loginSecrets(two.app?.login)).toEqual(['key-fixture-492'])
+  } finally {
+    rmSync(bearer, { recursive: true })
+    rmSync(named, { recursive: true })
+  }
+})
+
+test('an api_header that is not a header name, or one the client writes, carries no credential (#492)', async () => {
+  for (const header of ['X Api Key', 'Host', 'content-length']) {
+    const dir = profileWithFixture(`admin:\n  email: admin@qa.example\n  api_token: tok-fixture-492\n  api_header: ${header}\n`)
+    try {
+      const account = (await loadProfile(dir)).app?.login?.account
+      expect(account?.apiToken).toBeUndefined()
+      // Still swept: the value is in the fixture whether or not a request can carry it.
+      expect(loginSecrets((await loadProfile(dir)).app?.login)).toContain('tok-fixture-492')
+    } finally {
+      rmSync(dir, { recursive: true })
+    }
+  }
+})

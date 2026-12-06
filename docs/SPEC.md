@@ -234,7 +234,7 @@ Judge:
 .qa/
   config.yml      # boot recipe, health check, widths/themes, suites, stub map
   QA.md           # instructions: what the app is, what matters, how to log in
-  fixtures/       # seed data, test accounts: required only when config.yml has app.login (#422); app.login's fixture maps each role to its email (or username) and password (#488)
+  fixtures/       # seed data, test accounts: required only when config.yml has app.login (#422); app.login's fixture maps each role to its email (or username) and password (#488), and may give it an api_token an http check carries (#492)
   stubs/          # optional: notes on the stubs; every stub is a compose service config.yml names (#416)
   learned.yml     # written back by QARE: the boot recipe that last worked
 ```
@@ -841,9 +841,12 @@ loader refuses anything else:
   client writes from the request (`host`, `content-length`, `connection` and
   the like); a string body of at most 64 KiB, none on a GET or HEAD; a timeout
   of at most 120 s. The strings may name run values, and nothing else is
-  substituted. Only what the plan wrote is sent: the run adds no header,
-  cookie or credential from its environment, and execute still holds no
-  secret (rule 7).
+  substituted. Only what the plan wrote is sent, and the login role's API
+  credential from the profile's fixture when the check names
+  `"credential":"login"` (#492): the run adds no other header, cookie or
+  credential, nothing from its environment, and execute still holds no
+  secret (rule 7). The credential is a QA-only value the seed plants, as the
+  login password is.
 - **What decides.** `expect.status` is always named, one code or a list.
   Header matchers name a header and one of `equals`, `contains`, `matches` or
   `exists`; JSON matchers name a dot path into the parsed body and one of the
@@ -1103,6 +1106,23 @@ the second factor's secret is, QA.md and the diff included before the planner
 reads them, so a plan that signs in through the app's form never carries it,
 and a flow whose fixture names no password for the role is `unverified`
 before anything runs. The field it goes into is concealed in every capture.
+
+An http check carries the login role's API credential the same way (#492).
+The fixture entry may give the role an `api_token`, sent as a bearer token in
+`authorization`, or, with `api_header: X-Api-Key`, as itself in that header
+(a name the client writes, such as `host`, carries none). A check asks for it
+with `"credential":"login"` and never writes its value or its header: the
+plan loader refuses an `authorization` header beside it, and execute refuses
+a planned header of the name the fixture gives. The token is swept wherever
+the password is, QA.md and the diff included before the planner reads them,
+and from every evidence file; `http.json` shows the header redacted and says
+the run added the login role's credential. The planner is told the role and
+the header and never the value; a plan that asks for the credential where the
+fixture gives none is corrected, then refused, and a check run without one is
+`unverified` before anything is sent. A criterion whose `proofNote` or
+unplannable reason says a request would need a credential (a token, a
+signed-in request), while the profile gives one, is asked once to plan the
+http check that carries it; the second answer stands.
 
 The plan asks for the second factor with two actions: `{"action":"totp",
 "element":{...}}`, which types the code the harness generates from the seeded

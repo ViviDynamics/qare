@@ -34,12 +34,12 @@ import { mailReader, mailSourceOf, type DeclaredMailSource, type MailSource } fr
 import { assessDelivery } from './mail-auth.js'
 import { extractCode, mailEvidence, runMailCheck, type MailProof, type ReadMail } from './mailbox.js'
 import { connectMcpDriver, connectMcpServer, evaluateToolAssertions, mcpDriverCapabilities, mcpDriverServer, type McpToolResult } from './mcp.js'
-import { ProfileMissingError, clientExecutableName, isCommandBoot, loadProfile, loginSecrets, pathOnTarget, validateProfileConfig, type ProfileClient, type ProfileCommand, type ReportFormat, type ProfileMcpServer, type ProfileSuite, type ProfileTarget, type QaProfile } from './profile.js'
+import { ProfileMissingError, clientExecutableName, isCommandBoot, loadProfile, loginSecrets, pathOnTarget, validateProfileConfig, type ProfileClient, type ProfileCommand, type ProfileLogin, type ReportFormat, type ProfileMcpServer, type ProfileSuite, type ProfileTarget, type QaProfile } from './profile.js'
 import { BUILTIN_REDACTION_RULES, REDACTED, decodeText, redactResult, redactText, mailEvidenceRules, redactValue, redactionRules, valueRules, type RedactionRule } from './redact.js'
 import { BOOT_TAIL_LINES, RESULT_SCHEMA_VERSION, type CriterionBase, type CriterionResult, type RunBase, type RunBaseImage, type RunBootFailure, type RunBootService, type RunEgress, type RunProfileSummary, type RunRepairRecord, type RunResult, type RunVerdict } from './result.js'
 import { shardCriteria, type LanePlan } from './shards.js'
 import { flowOpenUrl } from './app-address.js'
-import { runHttpCheckJob } from './http-run.js'
+import { runHttpCheckJob, type HttpCredential } from './http-run.js'
 import { runVisualCheckJob, visualPageUrl, type VisualComparison, type VisualContext, type VisualSessionFactory } from './visual-run.js'
 import { runSeed, SEED_LOG, unrunnableSeedReason } from './seed.js'
 import { mintRunValues, mintedMailAddress, substituteValues, validateRunReferences, validateValueReferences, type RunValues, REFERENCE } from './values.js'
@@ -558,6 +558,13 @@ function profileNote(profile: QaProfile): ProfileNote {
   }
 }
 
+/** The login role's API credential an http check may carry (#492), from the fixture: never from the plan. */
+export function httpCredentialOf(login: ProfileLogin | undefined): HttpCredential | undefined {
+  const token = login?.account?.apiToken
+  if (login === undefined || token === undefined) return undefined
+  return { role: login.role, token, ...(login.account?.apiHeader === undefined ? {} : { header: login.account.apiHeader }) }
+}
+
 /** The rules a single profile's evidence is swept with: its own, and the second-factor secrets it seeds (#52, #64). */
 function profileRules(profile: QaProfile): RedactionRule[] {
   const login = profile.app?.login
@@ -899,6 +906,7 @@ async function runSide(job: Job, opts: SideOpts = {}, side?: SideContext): Promi
     // The login role's password, from its fixture (#488): typed by a
     // password action, never carried by the plan.
     const password = login?.account?.password
+    const httpCredential = httpCredentialOf(login)
     if (side !== undefined) side.ran = true
     const visual = visualContextOf(profile, profile.redact?.masks ?? [], opts.visualSession, side)
     const commands = commandCellContextOf(profile, isolation, values, opts)
@@ -911,6 +919,7 @@ async function runSide(job: Job, opts: SideOpts = {}, side?: SideContext): Promi
       ...(commands === undefined ? {} : { commands }),
       totp,
       ...(password === undefined ? {} : { password }),
+      ...(httpCredential === undefined ? {} : { httpCredential }),
       mcp: profile.mcp,
       visual,
       a11y: a11yContextOf(profile, visual.comparison, side, job.criteria),
@@ -1456,6 +1465,7 @@ async function runProfileGroup(
     const totp =
       login?.totp === undefined ? undefined : { ...login.totp, ...(login.backupCode === undefined ? {} : { backupCode: login.backupCode.value }) }
     const password = login?.account?.password
+    const httpCredential = httpCredentialOf(login)
     // The masks are the union of every app's, built before any app ran, so
     // one app's screenshots cannot publish another app's secret region (#55).
     if (side !== undefined) side.ran = true
@@ -1469,6 +1479,7 @@ async function runProfileGroup(
       ...(commands === undefined ? {} : { commands }),
       totp,
       ...(password === undefined ? {} : { password }),
+      ...(httpCredential === undefined ? {} : { httpCredential }),
       mcp: profile.mcp,
       visual,
       a11y: a11yContextOf(profile, visual.comparison, side, group.criteria),
@@ -1542,6 +1553,8 @@ interface FlowContext {
   totp?: FlowTotpConfig
   /** The login role's password, from the profile's fixture (#488). */
   password?: string
+  /** The login role's API credential, from the profile's fixture (#492): what an http check that asks for it carries. */
+  httpCredential?: HttpCredential
   mcp?: ProfileMcpServer[]
   /** Where traces go; beside the evidence directory when the run names none. */
   tracesRoot?: string
@@ -3143,6 +3156,7 @@ async function runCriterion(
           checkDir: dirFor(index, attempt),
           rules: sweepRules,
           defaultTimeoutMs: DEFAULT_CHECK_TIMEOUT_MS,
+          ...(flow.httpCredential === undefined ? {} : { credential: flow.httpCredential }),
         })
         evidence.push(...outcome.evidence)
         return { status: outcome.status, reason: outcome.reason === undefined ? undefined : redactText(outcome.reason, sweepRules) }

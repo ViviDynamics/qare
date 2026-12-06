@@ -203,3 +203,81 @@ test('a run refuses an http check before anything runs when its references or pa
   expect(refusedClimbing.criteria[0]?.reason).toContain('climbs out')
   expect(api.seen).toHaveLength(0)
 })
+
+// #492: the login role's API credential, from the profile's fixture, added by
+// the run and never written down.
+const TOKEN = 'tok-fixture-492-a7c1'
+
+test('the login credential is sent as a bearer token, and nothing the run writes holds it', async () => {
+  const evidenceDir = await tempDir()
+  const outcome = await runHttpCheckJob({
+    check: { ...EMPTY_ORDER, headers: { 'content-type': 'application/json' }, credential: 'login' },
+    address: { targetUrl: `${api.origin}/app/` },
+    values: {},
+    evidenceDir,
+    checkDir: 'checks/c1/0',
+    rules: [],
+    defaultTimeoutMs: 5000,
+    credential: { role: 'admin', token: TOKEN },
+  })
+  expect(outcome.status).toBe('passed')
+  expect(api.seen[0]?.headers.authorization).toBe(`Bearer ${TOKEN}`)
+  const text = await readFile(join(evidenceDir, 'checks/c1/0/http.json'), 'utf8')
+  // The app echoed the header into its body; the token is swept there too, with no rule given for it.
+  expect(text).not.toContain(TOKEN)
+  const record = JSON.parse(text)
+  expect(record.request.headers.authorization).toBe(REDACTED)
+  expect(record.request.adds).toBe("the login role's (admin) API credential, from the profile's fixture")
+})
+
+test('a credential the fixture names a header for travels in that header, as itself, and is concealed by its name', async () => {
+  const evidenceDir = await tempDir()
+  const outcome = await runHttpCheckJob({
+    check: { ...EMPTY_ORDER, headers: { 'content-type': 'application/json' }, credential: 'login', expect: { status: 422 } },
+    address: { targetUrl: `${api.origin}/app/` },
+    values: {},
+    evidenceDir,
+    checkDir: 'checks/c1/0',
+    rules: [],
+    defaultTimeoutMs: 5000,
+    credential: { role: 'admin', token: TOKEN, header: 'X-Shop-Key' },
+  })
+  expect(outcome.status).toBe('passed')
+  expect(api.seen[0]?.headers['x-shop-key']).toBe(TOKEN)
+  expect(api.seen[0]?.headers.authorization).toBeUndefined()
+  const record = JSON.parse(await readFile(join(evidenceDir, 'checks/c1/0/http.json'), 'utf8'))
+  expect(record.request.headers['x-shop-key']).toBe(REDACTED)
+  expect(JSON.stringify(record)).not.toContain(TOKEN)
+})
+
+test('a check that asks for the credential, where the fixture gives none, is unverified and sends nothing', async () => {
+  const { outcome } = await run({ ...EMPTY_ORDER, credential: 'login' })
+  expect(outcome).toEqual({
+    status: 'unverified',
+    reason: "the http check sends the login role's API credential, but the profile's login fixture names no api_token for that role",
+    evidence: [],
+  })
+  expect(api.seen).toHaveLength(0)
+})
+
+test('a plan header of the credential\'s name is refused at execute, where the fixture names the header', async () => {
+  const { outcome } = await runHttpCheckJobWith({ ...EMPTY_ORDER, headers: { 'x-shop-key': 'mine' }, credential: 'login' }, { role: 'admin', token: TOKEN, header: 'X-Shop-Key' })
+  expect(outcome.status).toBe('unverified')
+  expect(outcome.reason).toBe("the http check writes the x-shop-key header itself, which is the header the login role's API credential travels in")
+  expect(api.seen).toHaveLength(0)
+})
+
+async function runHttpCheckJobWith(check: JobHttpCheck, credential: { role: string; token: string; header?: string }) {
+  const evidenceDir = await tempDir()
+  const outcome = await runHttpCheckJob({ check, address: { targetUrl: `${api.origin}/app/` }, values: {}, evidenceDir, checkDir: 'checks/c1/0', rules: [], defaultTimeoutMs: 5000, credential })
+  return { outcome }
+}
+
+test('the run hands an http check the fixture\'s credential: a bearer token, or the token in the header the fixture names', async () => {
+  const { httpCredentialOf } = await import('../src/run.js')
+  expect(httpCredentialOf({ fixture: 'fixtures/users.yml', role: 'admin', account: { apiToken: TOKEN } })).toEqual({ role: 'admin', token: TOKEN })
+  expect(httpCredentialOf({ fixture: 'fixtures/users.yml', role: 'admin', account: { apiToken: TOKEN, apiHeader: 'X-Shop-Key' } })).toEqual({ role: 'admin', token: TOKEN, header: 'X-Shop-Key' })
+  // A token no request can carry, or none at all, gives the check nothing to send.
+  expect(httpCredentialOf({ fixture: 'fixtures/users.yml', role: 'admin', account: { unusableApiToken: TOKEN } })).toBeUndefined()
+  expect(httpCredentialOf(undefined)).toBeUndefined()
+})

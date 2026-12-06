@@ -57,7 +57,7 @@ function runnable(check: PlanCheck): JobCheck | undefined {
       }
     case 'http': {
       // The request and its matchers travel as planned (#378).
-      const { kind, name, method, path, headers, body, timeoutMs, expect } = check
+      const { kind, name, method, path, headers, body, timeoutMs, credential, expect } = check
       return {
         kind,
         name,
@@ -66,6 +66,7 @@ function runnable(check: PlanCheck): JobCheck | undefined {
         ...(headers === undefined ? {} : { headers }),
         ...(body === undefined ? {} : { body }),
         ...(timeoutMs === undefined ? {} : { timeoutMs }),
+        ...(credential === undefined ? {} : { credential }),
         expect,
       }
     }
