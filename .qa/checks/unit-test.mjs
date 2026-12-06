@@ -10,6 +10,9 @@ import { BUILD, MANIFEST, hashOf } from './workspace-manifest.mjs'
 //
 //   node -- .qa/checks/unit-test.mjs packages/<package>/test/<name>.test.ts <test name pattern>
 //
+// Its report opens with a `qare` key naming the tests the pattern selects
+// and why the whole file runs (#527); vitest's own report follows.
+//
 // The image installs nothing and the command cell has no network, so the
 // tests run from the build qare's QARE workflow's build job made of the same
 // commit and handed over through the pipeline's artefacts input (#75): it is
@@ -128,8 +131,38 @@ function run() {
     files = undefined
   }
   if (!Array.isArray(files) || files.length === 0) return noTest(`vitest exited ${code} having run no test file, so nothing was decided`)
-  process.stdout.write(text)
+  // The selection first (#527): the whole file ran on purpose, and a reader of
+  // the report alone sees every test of it as run and cannot tell which ones
+  // the criterion rests on. vitest's report follows unchanged, and the run
+  // counts the selection from its testResults as before.
+  const qare = selectionOf(files)
+  say(`the pattern ${pattern} selects ${qare.selected.length} of the ${qare.ran} tests the file ran${qare.selected.map((test) => `\n  ${test.status}: ${test.name}`).join('')}`)
+  process.stdout.write(JSON.stringify({ qare, ...JSON.parse(text) }))
   return code
+}
+
+/**
+ * What the pattern selects, read as the run reads it (#157): a regular
+ * expression, or the plain text when it is none, tested on each test's full
+ * name, with skipped and todo tests left out.
+ */
+function selectionOf(files) {
+  let matches
+  try {
+    const expression = new RegExp(pattern)
+    matches = (name) => expression.test(name)
+  } catch {
+    matches = (name) => name.includes(pattern)
+  }
+  const ran = files.flatMap((entry) => (entry.assertionResults ?? []).filter((test) => test.status !== 'skipped' && test.status !== 'todo'))
+  return {
+    file,
+    pattern,
+    selected: ran.filter((test) => matches(test.fullName)).map((test) => ({ name: test.fullName, status: test.status })),
+    ran: ran.length,
+    why:
+      'The whole file runs on purpose: the run proves this check only when the pattern selects at least one and fewer than all of the tests the file ran (#157), so a run of the selected tests alone could prove nothing. The selected tests are what the criterion rests on; the file\'s other tests ran beside them and are context, not the proof.',
+  }
 }
 
 /** The files under packages/ in the checkout, as repository paths: what a build of other sources may lack. */
