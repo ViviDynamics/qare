@@ -24,6 +24,11 @@ export interface SnapshotNode {
    * list item has no accessible name, and its words are what tell it apart.
    */
   text?: string
+  /**
+   * Where a link goes (#512), from the driver's `/url:` line under it: an
+   * address as the page wrote it, relative or absolute. Never the page's text.
+   */
+  url?: string
   /** Every other state the tree reported (`checked`, `pressed`, `level`, ...). */
   states: Record<string, boolean | number | string>
   /** The stable path from the snapshot root to this node, roles and names only. */
@@ -142,6 +147,8 @@ function parseEntries(entries: unknown[], parentPath: string): SnapshotNode[] {
         // is the driver's, never the page's text.
         const inline = typeof nested === 'string' || typeof nested === 'number' || typeof nested === 'boolean' ? String(nested).trim() : ''
         if (inline !== '' && !node.role.startsWith('/')) node.text = inline
+        // The driver's `/url:` line holds the link's target (#512).
+        if (inline !== '' && node.role === '/url') node.url = inline
         parsed.push({ node, nested: Array.isArray(nested) ? nested : [] })
       }
     } else if (typeof entry === 'string' && entry.trim() !== '') {
@@ -160,7 +167,12 @@ function parseEntries(entries: unknown[], parentPath: string): SnapshotNode[] {
     seen.set(node.path, occurrence)
     node.path = `${node.path}[${occurrence}]`
   }
-  for (const { node, nested } of parsed) node.children = parseEntries(nested as unknown[], node.path)
+  for (const { node, nested } of parsed) {
+    node.children = parseEntries(nested as unknown[], node.path)
+    // A link carries the target its `/url:` line names (#512).
+    const target = node.children.find((child) => child.role === '/url' && child.url !== undefined)?.url
+    if (target !== undefined && !node.role.startsWith('/')) node.url = target
+  }
   return parsed.map(({ node }) => node)
 }
 
