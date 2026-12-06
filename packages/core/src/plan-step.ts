@@ -633,11 +633,12 @@ function exploredGaps(plan: Plan, inputs: PlanInputs): { id: string; gap: string
 }
 
 /** The lines a diff removes and the lines it adds, without the file headers (#504). */
-export function changedLines(diff: string): { removed: string[]; added: string[] } {
+function changedLines(diff: string): { removed: string[]; added: string[] } {
   const removed: string[] = []
   const added: string[] = []
   for (const line of diff.split('\n')) {
-    if (line.startsWith('---') || line.startsWith('+++')) continue
+    // A file header, never a removed line that happens to start with two dashes.
+    if (/^(?:--- (?:a\/|\/dev\/null)|\+\+\+ (?:b\/|\/dev\/null))/.test(line)) continue
     if (line.startsWith('-')) removed.push(line.slice(1))
     else if (line.startsWith('+')) added.push(line.slice(1))
   }
@@ -649,7 +650,7 @@ export function changedLines(diff: string): { removed: string[]; added: string[]
  * reads, escaped for markup, or escaped inside a JSON or script string, and
  * as a whole run of words, so "Save" is not found in "Saved".
  */
-export function holdsLabel(line: string, label: string): boolean {
+function holdsLabel(line: string, label: string): boolean {
   const markup = label.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   const variants = new Set([
     label,
