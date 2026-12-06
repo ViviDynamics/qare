@@ -124,7 +124,7 @@ test('a profile that runs nothing at the base costs one side, and the result say
   const err = capture()
   await main(['run', '--job', jobPath, '--base-repo', baseRepo], capture().writer, err.writer, boot)
 
-  expect(calls.filter((args) => args.includes('up'))).toHaveLength(1)
+  expect(calls.filter((args) => args.includes('--wait'))).toHaveLength(1)
   expect(err.text()).toContain('base.criteria: none')
   const executed = loadResult(await readFile(join(evidenceDir, 'result.json'), 'utf8'))
   expect(executed.base).toEqual({ ref: 'origin/main', status: 'not-executed', reason: 'the profile runs no criteria at the base (base.criteria: none)' })
