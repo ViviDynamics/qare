@@ -25,6 +25,7 @@ import {
   checkCriteria,
   defaultCheckEvidenceDir,
   judgeExecuted,
+  qaMdPages,
   nareRunners,
   reviewJudged,
   loadPlan,
@@ -1297,8 +1298,12 @@ async function judgeCommand(argv: string[], out: Writer, err: Writer): Promise<n
     // directory is all the verifier's read tool can reach.
     const evidenceDir = dirname(resultPath)
     const texts = Object.fromEntries((plan?.criteria ?? []).map((criterion) => [criterion.id, criterion.text]))
+    // The pages QA.md lists (#516): a criterion about every page is held to
+    // them, as the plan step held its flow to them, swept like the diff.
+    const qaMd = verify ? (await uxContextFor(flag(argv, '--profile'), loaded.profiles)).qaMd : undefined
     const { result: judged, changed, baseChanged } = await judgeExecuted(loaded, {
       texts,
+      ...(qaMd === undefined ? {} : { pages: qaMdPages(redactText(qaMd, rules)) }),
       // The verifier reads the diff, and the diff can carry the seeded values
       // the profile rules exist for: the model-facing text is swept like any
       // evidence (#64).
