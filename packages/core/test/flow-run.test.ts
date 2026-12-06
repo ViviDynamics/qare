@@ -566,6 +566,31 @@ test('a filtered suite whose filter ran no test is unverified however it exited 
   expect(result.criteria[0].reason).toContain('ran no test')
 })
 
+// #504: node's test runner, handed a filter that names no file, prints nothing on stdout and exits 1.
+const STRICT_RUNNER = [
+  "const filter = process.argv[2] ?? ''",
+  "if (filter === 'missing') { console.error(`Could not find '${filter}'`); process.exit(1) }",
+  "if (filter === 'empty') { console.log('TAP version 13'); process.exit(1) }",
+  "console.log('not ok 1 - refund is refused'); process.exit(1)",
+].join('\n')
+
+test('a filtered suite that exits non-zero having run no test has disproven nothing: unverified, not failed (#504)', async () => {
+  const { writeFile } = await import('node:fs/promises')
+  for (const filter of ['missing', 'empty']) {
+    const job = await filteredSuiteJob({ filter })
+    await writeFile(join(job.repoPath, 'runner.mjs'), STRICT_RUNNER)
+    const { result } = await runJob(job, { ...HEALTHY_BOOT, flowSession: fakeSessionFactory([]).factory })
+    expect(result.criteria[0].outcome, filter).toBe('unverified')
+    expect(result.criteria[0].reason, filter).toContain(`the filter ${filter} ran no test`)
+    expect(result.criteria[0].reason, filter).toContain('exited 1')
+  }
+  // A test the filter ran that failed is a failure, as before.
+  const job = await filteredSuiteJob({ filter: 'refund' })
+  await writeFile(join(job.repoPath, 'runner.mjs'), STRICT_RUNNER)
+  const { result } = await runJob(job, { ...HEALTHY_BOOT, flowSession: fakeSessionFactory([]).factory })
+  expect(result.criteria[0].outcome).toBe('failed')
+})
+
 test('a filtered suite named without a filter, or a filter on a suite that takes none, is unverified and runs nothing (#376)', async () => {
   const bare = await filteredSuiteJob({})
   const { result: bareResult } = await runJob(bare, { ...HEALTHY_BOOT, flowSession: fakeSessionFactory([]).factory })

@@ -3604,10 +3604,17 @@ async function runFlowCheckJob(
     // report cannot be read, proves nothing about the test the criterion
     // names, however it exited. Some runners exit 0 when a filter matches
     // nothing, which is why a filtered suite must declare its report.
+    // A filtered suite that failed having run no test (#504) could not look:
+    // node's test runner, handed a filter that names no file, exits 1 with
+    // nothing on stdout. It disproved nothing, so it is unverified, not failed.
     const counted =
-      ran.outcome === 'passed' && suite.report !== undefined && check.filter !== undefined
-        ? filteredSuiteRun(suite.report, check.filter, ran.stdout)
-        : undefined
+      suite.report === undefined || check.filter === undefined
+        ? undefined
+        : ran.outcome === 'passed'
+          ? filteredSuiteRun(suite.report, check.filter, ran.stdout)
+          : ran.outcome === 'failed'
+            ? failedFilteredSuiteRun(suite.report, check.filter, ran.stdout, ran.code)
+            : undefined
     const outcome =
       counted === undefined || counted.status === 'passed'
         ? ran
@@ -3647,7 +3654,7 @@ async function runFlowCheckJob(
     // lines are taken from the swept text, never the raw: a line is cut
     // short for the reason, and a secret cut short is one no rule matches.
     const reason =
-      outcome.outcome === 'failed' && outcome.reason !== undefined
+      (outcome.outcome === 'failed' || (ran.outcome === 'failed' && counted !== undefined)) && outcome.reason !== undefined
         ? redactText(`${outcome.reason}${suiteOutputTail(suiteBody(swept.stdout, truncatedOut), suiteBody(swept.stderr, truncatedErr))}`, rules)
         : outcome.reason
     // A suite may need the docker daemon, which a cell withholds, so suites
@@ -4497,6 +4504,26 @@ function filteredSuiteRun(
   if (names.length === 0)
     return { status: 'unverified', reason: `the filter ${filter} ran no test, so nothing it names was exercised`, selected: [] }
   return { status: 'passed', selected: names }
+}
+
+/**
+ * A filtered suite that exited non-zero (#504): a failure when its report
+ * shows a test ran, and otherwise a run that never reached the test its
+ * filter names, whose exit says nothing about the criterion.
+ */
+function failedFilteredSuiteRun(
+  report: ReportFormat,
+  filter: string,
+  stdout: string,
+  code: number | undefined,
+): { status: 'unverified'; reason: string; selected: string[] } | undefined {
+  const names = testNames(report, stdout)
+  if (names !== undefined && names.length > 0) return undefined
+  return {
+    status: 'unverified',
+    reason: `the filter ${filter} ran no test and the suite exited ${code ?? 'unknown'}, so nothing it names was exercised`,
+    selected: [],
+  }
 }
 
 /**
