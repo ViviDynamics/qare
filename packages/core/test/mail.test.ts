@@ -9,6 +9,7 @@ import {
   httpMailbox,
   loadJobFromText,
   mailEvidence,
+  recipientsOf,
   mailpitSource,
   parsePlan,
   runJob,
@@ -171,6 +172,8 @@ test('a message matching every matcher proves the criterion and lands in the evi
       mail: [
         {
           check: 'welcome mail',
+          // Where the check waited (#515); this message names no recipients.
+          address: 'qa@localhost',
           from: 'Qare <no-reply@example.test>',
           subject: 'Sign in',
           excerpt: `Welcome. Open ${REDACTED_URL} to continue.`,
@@ -278,6 +281,13 @@ test('httpMailbox lists messages through the sink contract and refuses a bad res
     () => Promise.resolve(new Response('no', { status: 503 })),
   )
   await expect(failing('qa@localhost', '2026-01-01T00:00:00Z')).rejects.toThrow('inbox responded 503')
+})
+
+test('an inbox may list a message\'s recipients, an address or a list of them, and a bad one is refused (#515)', async () => {
+  const answer = (messages: unknown[]) => httpMailbox(INBOX_URL, () => Promise.resolve(new Response(JSON.stringify({ messages }), { status: 200 })))
+  const [listed] = await answer([{ ...message(), to: 'qa@localhost', cc: ['a@example.test'] }])('qa@localhost', '2026-01-01T00:00:00Z')
+  expect(listed).toMatchObject({ to: ['qa@localhost'], cc: ['a@example.test'] })
+  await expect(answer([{ ...message(), to: 7 }])('qa@localhost', '2026-01-01T00:00:00Z')).rejects.toThrow('has a to that is neither a string nor a list of strings')
 })
 
 test('mail evidence dedups links and caps the excerpt', () => {
@@ -537,6 +547,56 @@ test('addresses and one-time codes are swept from the message evidence, and the 
   expect(JSON.stringify(result)).not.toContain('482913')
   const criterion = result.criteria[0]
   expect(criterion?.mail?.[0]?.subject).toBe('Sign in, [redacted]')
+})
+
+// #515: a criterion that says a message goes to an address was argued down
+// because message.json never said where the message went.
+test('the evidence names the address the check waited at and the recipients the message names, another person\'s address swept (#515)', async () => {
+  const person = 'jane.doe@customer.test'
+  const job = await makeJob(mailCriteria({ address: 'owner@taskboard.test', subject: 'Sign in' }))
+  const { result } = await runJob(job, {
+    ...HEALTHY_BOOT,
+    readMail: reader(() => message({ to: ['Owner@Taskboard.test'], cc: [person] })),
+  })
+
+  expect(result.verdict).toBe('passed')
+  const text = await readFile(join(job.evidenceDir, 'checks', 'criterion-1', '0', 'message.json'), 'utf8')
+  const recorded = JSON.parse(text)
+  expect(recorded).toMatchObject({ address: 'owner@taskboard.test', to: ['Owner@Taskboard.test'], cc: ['[redacted]'] })
+  expect(text).not.toContain(person)
+  expect(result.criteria[0]?.mail?.[0]).toMatchObject({ address: 'owner@taskboard.test', to: ['Owner@Taskboard.test'], cc: ['[redacted]'] })
+  expect(JSON.stringify(result)).not.toContain(person)
+})
+
+test('an address a redaction rule names is redacted in the recipients as everywhere else (#515)', async () => {
+  const job = await makeJob(mailCriteria({ address: 'owner@taskboard.test' }))
+  job.profile = { inline: { ...INLINE_PROFILE, redact: { values: ['owner@taskboard.test'] } } }
+  const { result } = await runJob(job, { ...HEALTHY_BOOT, readMail: reader(() => message({ to: ['owner@taskboard.test'] })) })
+
+  expect(result.verdict).toBe('passed')
+  const text = await readFile(join(job.evidenceDir, 'checks', 'criterion-1', '0', 'message.json'), 'utf8')
+  expect(JSON.parse(text)).toMatchObject({ address: '[redacted]', to: ['[redacted]'] })
+  expect(text).not.toContain('owner@taskboard.test')
+})
+
+test('the minted address is recorded as itself, with the recipients a catcher reports (#515)', async () => {
+  const sink = catcher()
+  const job = await makeJob(mailCriteria({ address: '{{run.mail_address}}' }), CATCHER)
+  const { result } = await runJob(job, sink.opts)
+
+  expect(result.verdict).toBe('passed')
+  const recorded = JSON.parse(await readFile(join(job.evidenceDir, 'checks', 'criterion-1', '0', 'message.json'), 'utf8'))
+  expect(recorded.address).toMatch(/^qare-[0-9a-f-]{36}@/)
+  expect(recorded.to).toEqual([recorded.address])
+})
+
+test('recipients are read from the source\'s own fields, else from the To and Cc headers, each once (#515)', () => {
+  expect(recipientsOf(message({ to: ['a@example.test'], headers: { to: ['b@example.test'] } }))).toEqual({ to: ['a@example.test'], cc: [] })
+  expect(recipientsOf(message({ headers: { to: ['Ann <a@example.test>, b@example.test'], cc: ['c@example.test', 'C <c@example.test>'] } }))).toEqual({
+    to: ['a@example.test', 'b@example.test'],
+    cc: ['c@example.test'],
+  })
+  expect(recipientsOf(message())).toEqual({ to: [], cc: [] })
 })
 
 test('two concurrent runs on one source each read their own message and delete only their own (#65)', async () => {

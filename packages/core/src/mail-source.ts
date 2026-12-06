@@ -209,8 +209,14 @@ export function mailpitSource(url: string, fetchImpl: typeof fetch = fetch): Mai
       // it leaves the message without headers, which a check that asserts
       // on them reports as the source not saying; the message is still read.
       const headers = await readHeaders(id, signal)
+      const addresses = (list: unknown): string[] =>
+        (Array.isArray(list) ? (list as MailpitAddress[]) : []).flatMap((entry) => (typeof entry?.Address === 'string' && entry.Address !== '' ? [entry.Address] : []))
+      const to = addresses(record.To)
+      const cc = addresses(record.Cc)
       return {
         ...(headers === undefined ? {} : { headers }),
+        ...(to.length === 0 ? {} : { to }),
+        ...(cc.length === 0 ? {} : { cc }),
         from: typeof from.Name === 'string' && from.Name !== '' ? `${from.Name} <${from.Address}>` : from.Address,
         subject: record.Subject,
         // A message with no text part is read as its HTML: the matchers and

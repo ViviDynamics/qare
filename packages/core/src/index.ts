@@ -200,7 +200,7 @@ export type { DeclaredRunInputs, PlanBatchReport, PlanCriterionInput, PlanInputs
 export { JobValidationError, loadJobFromFile, loadJobFromText, parseJob } from './job.js'
 export { SUITE_FILTER_LIMIT, suiteFilterViolation } from './suite-filter.js'
 export type { Job, JobProfileRef, JobCriterion, JobCommandCheck, JobFlowCheck, JobVisualCheck, JobA11yCheck, JobHttpCheck, JobCheck, JobPostTarget, JobProfileGroup, SingleProfileJob, SeveralProfilesJob } from './job.js'
-export { httpMailbox, mailEvidence, runMailCheck, extractCode, DEFAULT_CODE_PATTERN } from './mailbox.js'
+export { httpMailbox, mailEvidence, recipientsOf, runMailCheck, extractCode, DEFAULT_CODE_PATTERN } from './mailbox.js'
 export { AUTH_MECHANISMS, assessDelivery, fromDomain, parseAuthenticationResults } from './mail-auth.js'
 export type { AuthMechanism, AuthResult, AuthenticationResults, DeliveryOutcome, MailAuthenticationAssertion, MailAuthenticationEvidence, MailDeliveryEvidence, MailSourceTrust } from './mail-auth.js'
 export type { MailMessage, MailEvidenceMessage, MailOutcome, MailProof, ReadMail } from './mailbox.js'
