@@ -107,6 +107,19 @@ export function identityOfPath(path: string): ElementIdentity {
   return { role, ...(name === undefined ? {} : { name }), landmarks: landmarkAncestry(path) }
 }
 
+/**
+ * The same snapshot path with its last step's accessible name set to `name`
+ * (#504): where a control the change renames sat under its other label. The
+ * landmarks above it and its occurrence index are kept as they were.
+ */
+export function withTerminalName(path: string, name: string): string {
+  const segments = splitSegments(path)
+  const last = parseSegment(segments.at(-1) ?? '')
+  if (last === undefined) return path
+  const step = `${last.role} ${JSON.stringify(name)}${last.occurrence === undefined ? '' : `[${last.occurrence}]`}`
+  return [...segments.slice(0, -1), step].join('/')
+}
+
 /** The identity a snapshot node claims: its own role and name, and the landmarks it sits in. */
 export function identityOfNode(node: SnapshotNode): ElementIdentity {
   return {

@@ -16,7 +16,7 @@ import { detectHost, placementProblem, rememberProbes, requirementsOf, unmetReas
 import { hasMintedProject, isolatedHealthUrl, isolateRun, type RunIsolation } from './isolation.js'
 import { matchesStub, mergeVerdicts, type EgressAttempt } from './egress.js'
 import { StackEgressLedger, stackEgressVerdict } from './egress-record.js'
-import { runFlowCheck, runSuiteCheck, undeclaredCheckKinds, type FlowCheckResult, type FlowDriverCapabilities, type FlowPage, type FlowTotpConfig, type FlowTrace } from './flow.js'
+import { atBaseLabels, runFlowCheck, runSuiteCheck, undeclaredCheckKinds, type FlowCheckResult, type FlowDriverCapabilities, type FlowPage, type FlowTotpConfig, type FlowTrace } from './flow.js'
 import type { FlowRepairRecord } from './locator.js'
 import { flowDriverFor } from './flow-driver.js'
 import { applicationPathProblem, electronDisplayProblem, makeElectronFlowSession } from './flow-electron.js'
@@ -619,6 +619,27 @@ async function placeRun(job: Job, opts: SideOpts): Promise<{ refused: RunJobOutc
   return { opts: { ...opts, clientCell: { ...opts.clientCell, problem: async () => undefined } } }
 }
 
+/**
+ * The job as the base side runs it (#504): every flow and every audit that
+ * drives a page reaches a control the change renames by the label the base
+ * showed (`atBaseLabels`). Nothing else about a check changes.
+ */
+function withBaseLabels(job: Job): Job {
+  const relabel = (criteria: JobCriterion[]): JobCriterion[] =>
+    criteria.map((criterion) =>
+      criterion.checks === undefined
+        ? criterion
+        : {
+            ...criterion,
+            checks: criterion.checks.map((check) =>
+              (check.kind === 'flow' || check.kind === 'a11y') && check.actions !== undefined ? { ...check, actions: atBaseLabels(check.actions) } : check,
+            ),
+          },
+    )
+  if ('profiles' in job) return { ...job, profiles: job.profiles.map((group) => ({ ...group, criteria: relabel(group.criteria) })) }
+  return { ...job, criteria: relabel(job.criteria) }
+}
+
 async function runSide(job: Job, opts: SideOpts = {}, side?: SideContext): Promise<RunJobOutcome> {
   // The run's wall clock (#51): when it started, so the metrics record can
   // say what a run cost in time as well as in model tokens.
@@ -627,6 +648,8 @@ async function runSide(job: Job, opts: SideOpts = {}, side?: SideContext): Promi
   // result.json with the version set, so a host run and an image run are
   // readable side by side (issue #91).
   const execution = opts.execution ?? detectExecution()
+  // The base side reaches a control the change renames by its old label (#504).
+  if (side?.name === 'base') job = withBaseLabels(job)
   if ('profiles' in job) return runSeveralProfiles(job, opts, execution, startedAt, side)
   let profile: QaProfile
   try {
@@ -3581,10 +3604,17 @@ async function runFlowCheckJob(
     // report cannot be read, proves nothing about the test the criterion
     // names, however it exited. Some runners exit 0 when a filter matches
     // nothing, which is why a filtered suite must declare its report.
+    // A filtered suite that failed having run no test (#504) could not look:
+    // node's test runner, handed a filter that names no file, exits 1 with
+    // nothing on stdout. It disproved nothing, so it is unverified, not failed.
     const counted =
-      ran.outcome === 'passed' && suite.report !== undefined && check.filter !== undefined
-        ? filteredSuiteRun(suite.report, check.filter, ran.stdout)
-        : undefined
+      suite.report === undefined || check.filter === undefined
+        ? undefined
+        : ran.outcome === 'passed'
+          ? filteredSuiteRun(suite.report, check.filter, ran.stdout)
+          : ran.outcome === 'failed'
+            ? failedFilteredSuiteRun(suite.report, check.filter, ran.stdout, ran.code)
+            : undefined
     const outcome =
       counted === undefined || counted.status === 'passed'
         ? ran
@@ -3624,7 +3654,7 @@ async function runFlowCheckJob(
     // lines are taken from the swept text, never the raw: a line is cut
     // short for the reason, and a secret cut short is one no rule matches.
     const reason =
-      outcome.outcome === 'failed' && outcome.reason !== undefined
+      (outcome.outcome === 'failed' || (ran.outcome === 'failed' && counted !== undefined)) && outcome.reason !== undefined
         ? redactText(`${outcome.reason}${suiteOutputTail(suiteBody(swept.stdout, truncatedOut), suiteBody(swept.stderr, truncatedErr))}`, rules)
         : outcome.reason
     // A suite may need the docker daemon, which a cell withholds, so suites
@@ -4474,6 +4504,26 @@ function filteredSuiteRun(
   if (names.length === 0)
     return { status: 'unverified', reason: `the filter ${filter} ran no test, so nothing it names was exercised`, selected: [] }
   return { status: 'passed', selected: names }
+}
+
+/**
+ * A filtered suite that exited non-zero (#504): a failure when its report
+ * shows a test ran, and otherwise a run that never reached the test its
+ * filter names, whose exit says nothing about the criterion.
+ */
+function failedFilteredSuiteRun(
+  report: ReportFormat,
+  filter: string,
+  stdout: string,
+  code: number | undefined,
+): { status: 'unverified'; reason: string; selected: string[] } | undefined {
+  const names = testNames(report, stdout)
+  if (names !== undefined && names.length > 0) return undefined
+  return {
+    status: 'unverified',
+    reason: `the filter ${filter} ran no test and the suite exited ${code ?? 'unknown'}, so nothing it names was exercised`,
+    selected: [],
+  }
 }
 
 /**

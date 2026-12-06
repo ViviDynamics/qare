@@ -456,6 +456,20 @@ test('a snapshot path ends on the element the reference names (#83)', () => {
   ).toEqual([{ action: 'click', element: { role: 'button', name: 'Save', at: 'document/main/button "Save"[2]' } }])
 })
 
+test('an element the change renames carries the label the explored snapshot showed (#504)', () => {
+  const renamed = { role: 'button', name: 'Log out', at: 'document/banner/button "Log out"', page: '/tasks', renamedFrom: 'Sign out' }
+  expect(parseFlowActions([{ action: 'click', element: renamed }], 'flow-504')).toEqual([{ action: 'click', element: renamed }])
+  // Without a path it still names its old label, for the base side to reach the control by.
+  expect(parseFlowActions([{ action: 'click', element: { role: 'button', name: 'Log out', renamedFrom: 'Sign out' } }], 'flow-504')).toEqual([
+    { action: 'click', element: { role: 'button', name: 'Log out', renamedFrom: 'Sign out' } },
+  ])
+  const bad = (element: unknown) => () => parseFlowActions([{ action: 'click', element }], 'flow-504')
+  expect(bad({ testId: 'logout', renamedFrom: 'Sign out' })).toThrow(/test-id reference names no label it was renamed from/)
+  expect(bad({ ...renamed, renamedFrom: '' })).toThrow(PlanValidationError)
+  expect(bad({ ...renamed, renamedFrom: 3 })).toThrow(PlanValidationError)
+  expect(bad({ ...renamed, renamedFrom: 'Log out' })).toThrow(/renamedFrom names the label the snapshot showed before the change, so it differs from name/)
+})
+
 test('a plan says which profile it read, and an old plan without it still loads (#431)', () => {
   const base = {
     schemaVersion: PLAN_SCHEMA_VERSION,

@@ -289,7 +289,7 @@ export type {
 export type { ProfileUx } from './profile.js'
 export type { ProfileFindings } from './profile.js'
 export { ADVISORY_DISMISS_COMMAND, ADVISORY_PROMOTE_COMMAND, renderAdvisorySection } from './advisory-comment.js'
-export { FlowAssertUndecidedError, describeOrderAssertion, orderMismatch, runFlowCheck, runSuiteCheck } from './flow.js'
+export { FlowAssertUndecidedError, atBaseLabels, describeOrderAssertion, orderMismatch, runFlowCheck, runSuiteCheck } from './flow.js'
 export type { FlowAction, OrderAssertion, OrderJudgement, FlowCaptureOpts, FlowElement, FlowPage, FlowTrace, FlowCheckOpts, FlowCheckResult, FlowTotpConfig, FlowDriverCapabilities, PasswordSignInOutcome } from './flow.js'
 export { ApngError, assembleApng, splitApng, type ApngFrame } from './apng.js'
 export {

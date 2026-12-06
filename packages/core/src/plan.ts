@@ -807,6 +807,7 @@ function parseFlowElement(value: unknown, base: string): FlowElement {
       fail(base, 'an element reference is a test id or a role with its accessible name, not both')
     if (value.at !== undefined) fail(`${base}.at`, 'a test-id reference carries no snapshot path: a test id needs no repair')
     if (value.page !== undefined) fail(`${base}.page`, 'a test-id reference names no explored page: a snapshot shows roles and names, never a test id')
+    if (value.renamedFrom !== undefined) fail(`${base}.renamedFrom`, 'a test-id reference names no label it was renamed from: a test id is no label')
     return { testId: nonEmptyString(value.testId, `${base}.testId`, 'test id') }
   }
   if (!hasRole || !hasName)
@@ -836,11 +837,18 @@ function parseFlowElement(value: unknown, base: string): FlowElement {
   // The explored page the element was read from (#377): a path on the app,
   // because the run boots the app on a port of its own.
   const page = value.page === undefined ? undefined : explorePage(value.page, `${base}.page`)
+  // The label the explored snapshot showed before the change renamed the
+  // control (#504): the plan step holds it to the snapshot and the diff, and
+  // the base side reaches the control by it.
+  const renamedFrom = value.renamedFrom === undefined ? undefined : nonEmptyString(value.renamedFrom, `${base}.renamedFrom`, 'label it was renamed from')
+  if (renamedFrom === name)
+    fail(`${base}.renamedFrom`, 'renamedFrom names the label the snapshot showed before the change, so it differs from name, the label the change gives it')
   return {
     role,
     name,
     ...(at === undefined ? {} : { at }),
     ...(page === undefined ? {} : { page }),
+    ...(renamedFrom === undefined ? {} : { renamedFrom }),
   }
 }
 

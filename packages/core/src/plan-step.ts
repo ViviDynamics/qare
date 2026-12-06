@@ -2,12 +2,13 @@ import { NareRunnerError, modelCallFailure, outputBudget, stopDetail, stoppedRun
 import { DRIVER_CHECK_KINDS, undeclaredCheckKinds, type FlowDriverCapabilities } from './flow.js'
 import { EXPLORATION_TOOLS, isExplorableUrl, type ExplorationTool } from './explore.js'
 import { EXPLORATION_BRIDGE_ALIAS, type ExploredPage } from './explore-bridge.js'
+import { withTerminalName } from './locator.js'
 import { nareNameProblem, nareToolName } from './mcp.js'
 import type { ProfileCommand } from './profile.js'
 import { sumUsage, type ModelUsage } from './metrics.js'
 import { FLOW_ACTION_KINDS, PLAN_SCHEMA_VERSION, parsePlan, type Plan, type PlanBatchTiming } from './plan.js'
 import { placeholderValue, shellCharacter, tokenFillsTemplate } from './run.js'
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, statSync } from 'node:fs'
 import { relative, resolve } from 'node:path'
 import { redactText, redactionRules, type ProfileRedaction, type RedactionRule } from './redact.js'
 import { suiteFilterViolation } from './suite-filter.js'
@@ -400,6 +401,76 @@ function suiteFilterGap(plan: Plan, inputs: PlanInputs): string | undefined {
 }
 
 /**
+ * Whether a suite's filter is the runner's own argument (#504): its
+ * placeholder is the whole token, and the token before it is not an option
+ * that takes a value (`-t`, `--grep`). Test runners read such an argument as
+ * a test file, or as a pattern over test file paths, never as a test name.
+ */
+function filterIsOperand(suite: PlanSuite & { filter: string }): boolean {
+  const own = tokens(suite.command ?? '')
+  const at = own.indexOf(`{{${suite.filter}}}`)
+  if (at <= 0) return false
+  const before = own[at - 1]!
+  return !(before.startsWith('-') && !before.includes('='))
+}
+
+/** At most this many paths are read from the checkout to hold a filter to (#504). */
+const FILTER_PATH_LIMIT = 20000
+
+/** The files and directories of the checkout, relative to it, leaving out installed and version-control trees. */
+function checkoutPaths(root: string): string[] {
+  const paths: string[] = []
+  const walk = (dir: string, prefix: string): void => {
+    let entries
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      if (paths.length >= FILTER_PATH_LIMIT) return
+      if (entry.isDirectory() && (entry.name === 'node_modules' || entry.name === '.git')) continue
+      const path = prefix === '' ? entry.name : `${prefix}/${entry.name}`
+      paths.push(path)
+      if (entry.isDirectory()) walk(resolve(dir, entry.name), path)
+    }
+  }
+  walk(root, '')
+  return paths
+}
+
+/**
+ * A suite check whose filter the runner takes as its own argument, and which
+ * names no file the checkout or the change carries (#504): node's test runner,
+ * handed a test name there, exits 1 having found nothing to run. A nudge, not
+ * a refusal: some runners read that argument as a test name, so the answer to
+ * it stands either way. A filter written as a pattern (* ? [ or ^) is left alone.
+ */
+function filterPathGap(plan: Plan, inputs: PlanInputs): string | undefined {
+  if (inputs.repoPath === undefined) return undefined
+  let known: string[] | undefined
+  for (const criterion of plan.criteria) {
+    if (!('checks' in criterion)) continue
+    for (const check of criterion.checks) {
+      if (check.kind !== 'flow' || check.suite === undefined || check.filter === undefined) continue
+      const declared = (inputs.suites ?? []).find((suite) => suiteName(suite) === check.suite)
+      if (declared === undefined || !takesFilter(declared) || !filterIsOperand(declared)) continue
+      if (/[*?[\]^$]/.test(check.filter)) continue
+      // A file:line or a file::test names the file before it.
+      const file = check.filter.split('::')[0]!.replace(/:\d+$/, '')
+      known ??= [...checkoutPaths(inputs.repoPath), ...(inputs.runInputs?.paths ?? [])]
+      if (known.some((path) => path === file || path.startsWith(`${file}/`) || path.includes(file))) continue
+      return (
+        `criterion ${criterion.id} flow check "${check.name}" runs the filter ${check.filter}, which suite ${check.suite} passes as its own argument, ` +
+        'where a test runner reads a test file or a pattern over test file paths, and no file the checkout or the change carries matches it: ' +
+        'name the test file that covers the criterion, or keep the filter if this runner reads a test name there'
+      )
+    }
+  }
+  return undefined
+}
+
+/**
  * The action kinds the planner is offered: everything the target driver
  * declares plus the kinds the change under review introduces (#70).
  */
@@ -517,6 +588,13 @@ function explorationPrompt(allowlist: readonly string[], held: boolean, signedIn
           'snapshot it. An element whose page was never snapshotted, or whose path is not in that page\'s snapshot, is refused, and so is',
           'a test id, which a snapshot does not show. When no page you were shown has an element a criterion\'s flow needs, the app',
           'does not show it here: mark that criterion unplannable, naming what is missing, rather than naming an element you were not shown.',
+          // #504: the explored app can be the base, and a flow that names a control by the base's label fails at the head.
+          'The app you explore may be the base revision, from before the change under test, and the flow runs against the change. When the',
+          'change renames a control a flow needs (a removed line of the diff holds its old label, an added line its new one), name it as the',
+          'change shows it: "name" the new label, "at" the snapshot path with only the control\'s own name set to the new label, and "renamedFrom"',
+          'the label the snapshot showed: {"role":"button","name":"Log out","at":"document/banner/button \\"Log out\\"","page":"/tasks","renamedFrom":"Sign out"}.',
+          'Code holds "renamedFrom" to the snapshot and both labels to the diff. Never name a control by a label the change takes away. Where the',
+          'base still shows the old label, the base side clicks or types into the control by it, and an assertion always asserts the new label.',
         ]
       : []),
     ...(signedInAs === undefined
@@ -544,21 +622,62 @@ function exploredGaps(plan: Plan, inputs: PlanInputs): { id: string; gap: string
   if (explored === undefined) return []
   const pages = new Map(explored().map((page) => [page.page, new Set(page.paths)]))
   const named = [...pages.keys()].join(', ')
+  const changed = inputs.diff === undefined ? undefined : changedLines(inputs.diff)
   const gaps: { id: string; gap: string }[] = []
   for (const criterion of plan.criteria) {
     if (!('checks' in criterion)) continue
-    const gap = criterionGap(criterion, pages, named)
+    const gap = criterionGap(criterion, pages, named, changed)
     if (gap !== undefined) gaps.push({ id: criterion.id, gap })
   }
   return gaps
 }
 
-function criterionGap(criterion: Plan['criteria'][number] & { checks: unknown[] }, pages: Map<string, Set<string>>, named: string): string | undefined {
+/** The lines a diff removes and the lines it adds, without the file headers (#504). */
+function changedLines(diff: string): { removed: string[]; added: string[] } {
+  const removed: string[] = []
+  const added: string[] = []
+  for (const line of diff.split('\n')) {
+    // A file header, never a removed line that happens to start with two dashes.
+    if (/^(?:--- (?:a\/|\/dev\/null)|\+\+\+ (?:b\/|\/dev\/null))/.test(line)) continue
+    if (line.startsWith('-')) removed.push(line.slice(1))
+    else if (line.startsWith('+')) added.push(line.slice(1))
+  }
+  return { removed, added }
+}
+
+/**
+ * Whether a line holds a label as the source would write it (#504): as it
+ * reads, escaped for markup, or escaped inside a JSON or script string, and
+ * as a whole run of words, so "Save" is not found in "Saved".
+ */
+function holdsLabel(line: string, label: string): boolean {
+  const markup = label.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  const variants = new Set([
+    label,
+    markup,
+    markup.replace(/"/g, '&quot;').replace(/'/g, '&#39;'),
+    markup.replace(/"/g, '&quot;').replace(/'/g, '&#x27;'),
+    markup.replace(/"/g, '&quot;').replace(/'/g, '&apos;'),
+    JSON.stringify(label).slice(1, -1),
+  ])
+  for (const variant of variants) {
+    const escaped = variant.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    if (new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, 'u').test(line)) return true
+  }
+  return false
+}
+
+function criterionGap(
+  criterion: Plan['criteria'][number] & { checks: unknown[] },
+  pages: Map<string, Set<string>>,
+  named: string,
+  changed: { removed: string[]; added: string[] } | undefined,
+): string | undefined {
   for (const check of criterion.checks as { name?: string; actions?: unknown }[]) {
     const actions = check.actions
     if (!Array.isArray(actions)) continue
     for (const action of actions as { action?: unknown; element?: unknown }[]) {
-      const element = action?.element as { role?: string; name?: string; testId?: string; at?: string; page?: string } | undefined
+      const element = action?.element as { role?: string; name?: string; testId?: string; at?: string; page?: string; renamedFrom?: string } | undefined
       if (element === undefined || element === null) continue
       const where = `criterion "${criterion.id}" check "${check.name}" ${String(action.action)}`
       if (element.testId !== undefined)
@@ -571,10 +690,42 @@ function criterionGap(criterion: Plan['criteria'][number] & { checks: unknown[] 
       const paths = pages.get(element.page)
       if (paths === undefined)
         return `${label} is said to be on ${element.page}, and that page was never snapshotted (pages snapshotted: ${named})`
+      if (element.renamedFrom !== undefined) {
+        const renamed = renameGap(label, element as { at: string; page: string; name: string; renamedFrom: string }, paths, changed)
+        if (renamed !== undefined) return renamed
+        continue
+      }
       if (!paths.has(element.at))
         return `${label} is not in the snapshot of ${element.page}: no node sits at ${element.at}. Name an element that snapshot showed, at the path it showed it`
     }
   }
+  return undefined
+}
+
+/**
+ * A control named by the label the change gives it (#504): the snapshot must
+ * have shown it under its old label at the same place, and the diff must
+ * take the old label out and put the new one in. Code holds both, so a
+ * renamed control is never a guess at a label nobody was shown.
+ */
+function renameGap(
+  label: string,
+  element: { at: string; page: string; name: string; renamedFrom: string },
+  paths: Set<string>,
+  changed: { removed: string[]; added: string[] } | undefined,
+): string | undefined {
+  const old = JSON.stringify(element.renamedFrom)
+  const was = withTerminalName(element.at, element.renamedFrom)
+  if (!paths.has(was))
+    return (
+      `${label} is not in the snapshot of ${element.page} under its old label ${old}: no node sits at ${was}. ` +
+      'Give "at" as the snapshot showed the control with only its own name set to the new label, and "renamedFrom" as the label it showed'
+    )
+  if (changed === undefined) return `${label} is said to be renamed from ${old}, and there is no change under test to rename it`
+  if (!changed.removed.some((line) => holdsLabel(line, element.renamedFrom)))
+    return `${label} is said to be renamed from ${old}, and the change removes no line that holds ${old}: name the control as the snapshot showed it, or mark the criterion unplannable`
+  if (!changed.added.some((line) => holdsLabel(line, element.name)))
+    return `${label} is said to be renamed from ${old}, and the change adds no line that holds ${JSON.stringify(element.name)}: name the control by the label the change writes, or mark the criterion unplannable`
   return undefined
 }
 
@@ -780,6 +931,7 @@ function planSchemaOver(checkKinds: string[], kinds: string[]) {
                           testId: { type: 'string' },
                           at: { type: 'string' },
                           page: { type: 'string' },
+                          renamedFrom: { type: 'string' },
                         },
                       },
                       value: { type: 'string' },
@@ -1247,6 +1399,38 @@ function presenceOnlyOrderGap(plan: Plan, inputs: PlanInputs): string | undefine
     'items are there, which holds in any order; assert where they sit with an assertOrder, with a position when the criterion names a place, ' +
     'or write in "proofNote" why no order assertion can show it'
   )
+}
+
+/**
+ * A flow that names a control by a label the change takes away and adds
+ * nowhere (#504): the flow runs against the change, which may no longer show
+ * it, and a flow that cannot find a renamed control fails a criterion the
+ * change meets. A nudge, not a refusal: a removed line can be a document or a
+ * test, not the page, so the answer to it stands either way.
+ */
+function removedLabelGap(plan: Plan, inputs: PlanInputs): string | undefined {
+  if (inputs.diff === undefined) return undefined
+  const { removed, added } = changedLines(inputs.diff)
+  if (removed.length === 0) return undefined
+  for (const criterion of plan.criteria) {
+    if (!('checks' in criterion)) continue
+    for (const check of criterion.checks) {
+      const actions = check.kind === 'flow' || check.kind === 'a11y' ? (check.actions ?? []) : []
+      for (const action of actions) {
+        if (!('element' in action)) continue
+        const element = action.element
+        if ('testId' in element || element.renamedFrom !== undefined) continue
+        if (!removed.some((line) => holdsLabel(line, element.name)) || added.some((line) => holdsLabel(line, element.name))) continue
+        return (
+          `criterion ${criterion.id} check "${check.name}" ${action.action} names ${JSON.stringify(element.role)} ${JSON.stringify(element.name)}, ` +
+          'a label the change removes and adds nowhere, and the flow runs against the change, which may no longer show it. ' +
+          `If the change renames the control, name it by its new label with "renamedFrom":${JSON.stringify(element.name)}; ` +
+          'if the label stays where the flow reaches it, keep it'
+        )
+      }
+    }
+  }
+  return undefined
 }
 
 /** A criterion whose text ends in the (http) tag, the proof type its author named (#423). */
@@ -2241,7 +2425,7 @@ async function planTurns(
     }
     // A nudge, not a refusal (#414), and last, so it never spends the one
     // correction a refusing gap needs: on the last attempt the answer stands.
-    const nudges = attempt === 0 ? [unnamedFilteredSuiteGap(plan, inputs), presenceOnlyOrderGap(plan, inputs)].filter((nudge): nudge is string => nudge !== undefined) : []
+    const nudges = attempt === 0 ? [unnamedFilteredSuiteGap(plan, inputs), presenceOnlyOrderGap(plan, inputs), removedLabelGap(plan, inputs), filterPathGap(plan, inputs)].filter((nudge): nudge is string => nudge !== undefined) : []
     if (nudges.length > 0) {
       correction = nudges.map((nudge) => `${nudge}.`).join(' ')
       nudged = plan
