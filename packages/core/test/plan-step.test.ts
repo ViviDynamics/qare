@@ -652,7 +652,7 @@ test('a plan that still reads undeclared artifacts after its correction round fa
   expect(runner.requests).toHaveLength(2)
 })
 
-test('a path that escapes with .. is corrected, and one that normalizes back inside is accepted (#162)', async () => {
+test('a path that escapes with .. is corrected, and so is one that normalizes back inside, naming its canonical form (#162, #532)', async () => {
   const criteria = [
     { id: 'c1', text: CRITERIA[0].text, checks: [{ kind: 'command', name: 'secrets', command: 'PLACEHOLDER' }] },
     { id: 'c2', text: CRITERIA[1].text, unplannable: 'no phone layout yet' },
@@ -663,16 +663,19 @@ test('a path that escapes with .. is corrected, and one that normalizes back ins
   const escape = new FakeAgentRunner([completed(planWith('grep x ../secrets.txt')), completed(planned())])
   await planRun(escape, { ...INPUTS, runInputs: { paths: ['.qa'] } })
   expect(escape.requests).toHaveLength(2)
-  expect(escape.requests[1].prompt).toContain('climbs outside the repository root')
+  expect(escape.requests[1].prompt).toContain('the path "../secrets.txt" climbs out of the repository with ".."')
 
   const escapeDeclared = new FakeAgentRunner([completed(planWith('grep x .qa/../secrets.txt')), completed(planned())])
   await planRun(escapeDeclared, { ...INPUTS, runInputs: { paths: ['.qa'] } })
   expect(escapeDeclared.requests).toHaveLength(2)
-  expect(escapeDeclared.requests[1].prompt).toContain('.qa/../secrets.txt is not among the declared run inputs')
+  expect(escapeDeclared.requests[1].prompt).toContain('the path ".qa/../secrets.txt" is not written in its canonical form')
+  expect(escapeDeclared.requests[1].prompt).toContain('write it as "secrets.txt"')
 
-  const inside = new FakeAgentRunner([completed(planWith('grep x .qa/fixtures/../QA.md'))])
+  // A path that normalizes back inside is still written as it is read (#532).
+  const inside = new FakeAgentRunner([completed(planWith('grep x .qa/fixtures/../QA.md')), completed(planWith('grep x .qa/QA.md'))])
   await planRun(inside, { ...INPUTS, runInputs: { paths: ['.qa'] } })
-  expect(inside.requests).toHaveLength(1)
+  expect(inside.requests).toHaveLength(2)
+  expect(inside.requests[1].prompt).toContain('write it as ".qa/QA.md"')
 })
 
 test('an absolute path is corrected, not normalized into a declared path (#162)', async () => {
@@ -686,7 +689,7 @@ test('an absolute path is corrected, not normalized into a declared path (#162)'
   await planRun(runner, { ...INPUTS, runInputs: { paths: ['.qa'] } })
 
   expect(runner.requests).toHaveLength(2)
-  expect(runner.requests[1].prompt).toContain('/plan.json is an absolute path')
+  expect(runner.requests[1].prompt).toContain('the path "/plan.json" is absolute')
 })
 
 test('the evidence directory is a forbidden run output with or without an extension (#162)', async () => {
@@ -1069,7 +1072,7 @@ test('a plan that fills a path placeholder with a path outside the checkout is c
   await expect(planRun(runner, { ...INPUTS, commands: SCRIPT_COMMANDS, repoPath: root })).rejects.toThrow(PlanStepError)
   expect(runner.requests).toHaveLength(2)
   expect(runner.requests[1].prompt).toContain('../outside-plan-check.js')
-  expect(runner.requests[1].prompt).toContain('escapes the checkout')
+  expect(runner.requests[1].prompt).toContain('climbs out of the repository')
 })
 
 test('a plan that fills a path placeholder with an absolute path is corrected too (#200 review round 5)', async () => {
@@ -1085,7 +1088,8 @@ test('a plan that fills a path placeholder with an absolute path is corrected to
 
   await expect(planRun(runner, { ...INPUTS, commands: SCRIPT_COMMANDS, repoPath: root })).rejects.toThrow(PlanStepError)
   expect(runner.requests).toHaveLength(2)
-  expect(runner.requests[1].prompt).toContain('escapes the checkout')
+  expect(runner.requests[1].prompt).toContain('is absolute')
+  expect(runner.requests[1].prompt).toContain('not inside the repository')
 })
 
 test('a plan that fills an embedded path placeholder with a file the checkout does not carry is corrected too (#200 review round 6)', async () => {
