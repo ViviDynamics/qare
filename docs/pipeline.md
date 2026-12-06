@@ -1249,6 +1249,23 @@ action, which execute fills from the same fixture:
 }
 ```
 
+
+The password never reaches the model. It is not in a tool result: the serve
+step sweeps every answer of it, in case a page echoes it back. It is swept
+from `QA.md` and the diff before the planner reads them, as the second
+factor's secret is, so a `QA.md` that gives it for a flow to type still
+works: the planner is told to use the `password` action instead. It is not
+in the plan, the boot log, the serve log or the evidence. The serve step
+reads it from the base profile, mounted read-only into its container, which
+holds no secret of the pipeline's and no docker access.
+
+When the serve step cannot sign in (the fixture gives the role no password,
+the page has no password field it can find, or the form is still there once
+submitted), the planner explores signed out, as before, and the plan job's
+summary says why. A second factor is not typed while exploring: a profile
+with `app.login.totp` is shown whatever page the app shows after the
+password.
+
 #### An API behind a token
 
 A request to an API that takes a token is an http check that asks for the
@@ -1273,22 +1290,6 @@ prompt and every evidence file, as it does the password:
   "headers": { "content-type": "application/json" }, "body": "{\"title\":\"Pay rent\",\"due_on\":\"2026-02-30\"}",
   "credential": "login", "expect": { "status": 422 } }
 ```
-
-The password never reaches the model. It is not in a tool result: the serve
-step sweeps every answer of it, in case a page echoes it back. It is swept
-from `QA.md` and the diff before the planner reads them, as the second
-factor's secret is, so a `QA.md` that gives it for a flow to type still
-works: the planner is told to use the `password` action instead. It is not
-in the plan, the boot log, the serve log or the evidence. The serve step
-reads it from the base profile, mounted read-only into its container, which
-holds no secret of the pipeline's and no docker access.
-
-When the serve step cannot sign in (the fixture gives the role no password,
-the page has no password field it can find, or the form is still there once
-submitted), the planner explores signed out, as before, and the plan job's
-summary says why. A second factor is not typed while exploring: a profile
-with `app.login.totp` is shown whatever page the app shows after the
-password.
 
 ### Planning against a running target
 
