@@ -1260,9 +1260,12 @@ async function judgeCommand(argv: string[], out: Writer, err: Writer): Promise<n
     // (#496): a run refused after its checks ran (an undeclared host, read
     // from the egress record once they are done) carries outcomes its checks
     // decided. Only a refused run with nothing proven, one refused before it
-    // executed, has nothing for the verifier to read, and needs no plan.
+    // executed, has nothing for the verifier to read, and needs no plan. A
+    // base proof is put to it too (#493).
     const refused = loaded.verdict === 'refused'
-    const verify = runnerSpec === 'nare' && (!refused || loaded.criteria.some((criterion) => criterion.outcome === 'proven'))
+    const verify =
+      runnerSpec === 'nare' &&
+      (!refused || loaded.criteria.some((criterion) => criterion.outcome === 'proven' || criterion.base?.outcome === 'proven'))
     if (verify && (planPath === undefined || (diffPath === undefined && !noDiff)))
       throw new Error(
         'qare judge checks proven criteria with the verifier, which needs --plan <path> (for the criteria text) and --diff <path>, or --no-diff when no change is under review; pass --runner none to judge without it',
@@ -1275,7 +1278,7 @@ async function judgeCommand(argv: string[], out: Writer, err: Writer): Promise<n
     // directory is all the verifier's read tool can reach.
     const evidenceDir = dirname(resultPath)
     const texts = Object.fromEntries((plan?.criteria ?? []).map((criterion) => [criterion.id, criterion.text]))
-    const { result: judged, changed } = await judgeExecuted(loaded, {
+    const { result: judged, changed, baseChanged } = await judgeExecuted(loaded, {
       texts,
       // The verifier reads the diff, and the diff can carry the seeded values
       // the profile rules exist for: the model-facing text is swept like any
@@ -1292,6 +1295,8 @@ async function judgeCommand(argv: string[], out: Writer, err: Writer): Promise<n
     })
     for (const criterion of changed)
       err.write(`verifier: ${criterion.criterionId} ${criterion.outcome}: ${redactText(criterion.reason, rules)}\n`)
+    for (const base of baseChanged)
+      err.write(`base: ${base.criterionId} not-compared: ${redactText(base.reason, rules)}\n`)
     // The verdict is decided. The advisory UX review (#150) comes after it and
     // is handed the judged result only to copy it: the check run and the
     // verdict line below are written from `judged`, which the review never
@@ -1518,6 +1523,8 @@ function describeDifference(difference: ReplayDifference): string {
     return `verdict: stored ${difference.stored}, replayed ${difference.replayed}`
   if (difference.field === 'reason')
     return `criterion ${difference.criterionId} reason: stored "${difference.stored}", replayed "${difference.replayed}"`
+  if (difference.field === 'base')
+    return `criterion ${difference.criterionId} at the base: stored ${difference.stored}, replayed ${difference.replayed}`
   return `criterion ${difference.criterionId}: stored ${difference.stored}, replayed ${difference.replayed}`
 }
 

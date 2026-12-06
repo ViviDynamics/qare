@@ -190,11 +190,19 @@ export interface VerifierFinding {
   /** The evidence file, or `diff`, that shows the contradiction. A
    * contradiction that names none is treated as thin evidence. */
   evidence?: string
+  /** Which side's claim it is about (#493). Absent, the head's when the
+   * turn was asked about the head's, and the base's otherwise. */
+  side?: 'head' | 'base'
 }
 
-/** A proven criterion as the verifier sees it: what it says, and what was saved. */
+/**
+ * A proven criterion as the verifier sees it: what it says, and what was
+ * saved. A base claim (#493) is the same criterion as the base's checks
+ * proved it, with the base's evidence.
+ */
 export interface VerifierClaim {
   criterionId: string
+  side?: 'base'
   text: string
   evidence: string[]
 }
@@ -293,6 +301,14 @@ const VERIFIER_INSTRUCTIONS = [
   'Answer with {"findings": [{"criterionId": string, "problem": string, "kind": "contradicted"_OR_"unexercised"_OR_omit, "evidence": string_ONLY_WITH_contradicted}]}. An empty list changes nothing.',
 ]
 
+/**
+ * What the verifier is told when it is asked about a base claim (#493): what
+ * the base side is, that the diff is what the base lacks, and how to mark a
+ * finding about it. Only a turn of a two-sided run carries it.
+ */
+const BASE_CLAIM_LINE =
+  'A criterion with "side": "base" is a claim about the base revision, the code before the diff: the same checks passed there, and its evidence files are the base\'s. Report it, with "side": "base", when that evidence does not show the criterion holds at the base, or when the diff shows the base lacks what the criterion says: behaviour the diff adds is not at the base unless the base\'s evidence shows it. A criterion without side is the head\'s claim; give a finding about it no side. A finding about a base claim never fails the criterion: it only stops the base being compared with the head.'
+
 /** The answer shape nare validates the verifier's output against. */
 export const VERIFIER_OUTPUT_SCHEMA = {
   type: 'object',
@@ -310,6 +326,7 @@ export const VERIFIER_OUTPUT_SCHEMA = {
           problem: { type: 'string' },
           kind: { type: 'string', enum: ['unexercised', 'contradicted'] },
           evidence: { type: 'string' },
+          side: { type: 'string', enum: ['head', 'base'] },
         },
       },
     },
@@ -336,6 +353,13 @@ export function prepareVerifierInputs(input: {
    * traffic whose words name no host.
    */
   refusedHosts?: readonly string[]
+  /**
+   * The base's evidence for each criterion the base's checks proved (#493),
+   * to be put to the verifier as a base claim beside the head's. The caller
+   * leaves out a base proof it has already taken away; one the plan has no
+   * text for cannot be asked about, and is not.
+   */
+  base?: Record<string, string[]>
 }): VerifierInputs {
   const textOf = (id: string): string | undefined => {
     const text = Object.hasOwn(input.texts, id) ? input.texts[id] : undefined
@@ -350,16 +374,30 @@ export function prepareVerifierInputs(input: {
         }
       : { ...criterion },
   )
-  const claims = criteria
-    .filter((criterion) => criterion.outcome === 'proven')
-    .map((criterion) => {
-      const evidence = Object.hasOwn(input.evidence, criterion.criterionId) ? input.evidence[criterion.criterionId] : undefined
-      return { criterionId: criterion.criterionId, text: textOf(criterion.criterionId) as string, evidence: [...(evidence ?? [])] }
-    })
+  const base = input.base ?? {}
+  const baseClaim = (id: string): VerifierClaim[] => {
+    const text = textOf(id)
+    const evidence = Object.hasOwn(base, id) ? base[id] : undefined
+    return evidence === undefined || text === undefined ? [] : [{ criterionId: id, side: 'base', text, evidence: [...evidence] }]
+  }
+  // A criterion's base claim rides beside its head claim, so one turn reads
+  // both and a criterion proven at both sides costs no turn more (#493).
+  const byId = new Map(criteria.map((criterion) => [criterion.criterionId, criterion]))
+  const ids = [...new Set([...byId.keys(), ...Object.keys(base)])]
+  const claims = ids.flatMap((id): VerifierClaim[] => {
+    const head: VerifierClaim[] = []
+    if (byId.get(id)?.outcome === 'proven') {
+      const evidence = Object.hasOwn(input.evidence, id) ? input.evidence[id] : undefined
+      head.push({ criterionId: id, text: textOf(id) as string, evidence: [...(evidence ?? [])] })
+    }
+    return [...head, ...baseClaim(id)]
+  })
   const refused = input.refusedHosts ?? []
-  const instructions = verifierInstructions(input.imageInput ?? verifierImageInput())
+  const lines = [verifierInstructions(input.imageInput ?? verifierImageInput())]
+  if (claims.some((claim) => claim.side === 'base')) lines.push(BASE_CLAIM_LINE)
+  if (refused.length > 0) lines.push(refusedTrafficLine(refused))
   return {
-    instructions: refused.length === 0 ? instructions : `${instructions}\n${refusedTrafficLine(refused)}`,
+    instructions: lines.join('\n'),
     criteria,
     claims,
     diff: input.diff,
@@ -445,15 +483,26 @@ function verifierUnavailable(criteria: CriterionVerdict[], why: string): Criteri
  * provider's own words (#469), which can name the model and the proxy; those
  * go to `log`, the run's log, where the verifier's findings are already
  * written, and are dropped when there is none.
+ *
+ * Base claims (#493) ride the turn of their criterion's head claim, so the
+ * batch size counts criteria. A base claim is upheld only by a turn that
+ * answered and found nothing against it: `baseHeld` names every other one,
+ * with why, and the caller makes that base `not-compared`. A finding about a
+ * base claim never touches the head's outcome, and one about the head never
+ * the base's.
  */
 export async function runVerifier(
   runner: AgentRunner,
   inputs: VerifierInputs,
   request: Partial<Omit<AgentRunRequest, 'prompt'>> = {},
   log?: (line: string) => void,
-): Promise<{ verdicts: CriterionVerdict[]; usage: ModelUsage | undefined }> {
+): Promise<{ verdicts: CriterionVerdict[]; usage: ModelUsage | undefined; baseHeld: Map<string, string> }> {
   const criteria = inputs.criteria ?? []
-  if (inputs.claims.length === 0) return { verdicts: criteria, usage: undefined }
+  const baseHeld = new Map<string, string>()
+  if (inputs.claims.length === 0) return { verdicts: criteria, usage: undefined, baseHeld }
+  const holdBase = (claims: readonly VerifierClaim[], why: string): void => {
+    for (const claim of claims) if (claim.side === 'base' && !baseHeld.has(claim.criterionId)) baseHeld.set(claim.criterionId, why)
+  }
   const said = (asked: string, failure: ModelFailure): void => {
     if (failure.detail !== undefined) log?.(`verifier: ${asked} did not answer (${failure.reason}): ${failure.detail}`)
   }
@@ -472,17 +521,30 @@ export async function runVerifier(
       throw new Error(`the verifier batch size is ${String(size)}, and it is a whole number of criteria above zero`)
   } catch (error) {
     said('every proven criterion', { reason: setting, detail: error instanceof Error ? error.message : String(error) })
-    return { verdicts: verifierUnavailable(criteria, setting), usage: undefined }
+    holdBase(inputs.claims, `verifier did not answer: ${setting}`)
+    return { verdicts: verifierUnavailable(criteria, setting), usage: undefined, baseHeld }
   }
+
+  // A batch is `size` criteria, each with its head claim, its base claim, or both.
+  const groups = new Map<string, VerifierClaim[]>()
+  for (const claim of inputs.claims) groups.set(claim.criterionId, [...(groups.get(claim.criterionId) ?? []), claim])
+  const batches: VerifierClaim[][] = []
+  const grouped = [...groups.values()]
+  for (let from = 0; from < grouped.length; from += size) batches.push(grouped.slice(from, from + size).flat())
 
   let verdicts = criteria
   let usage: ModelUsage | undefined
-  for (let from = 0; from < inputs.claims.length; from += size) {
-    const claims = inputs.claims.slice(from, from + size)
-    const asked = new Set(claims.map((claim) => claim.criterionId))
+  for (const claims of batches) {
+    const headClaims = claims.filter((claim) => claim.side !== 'base')
+    const asked = new Set(headClaims.map((claim) => claim.criterionId))
+    const askedBase = new Set(claims.filter((claim) => claim.side === 'base').map((claim) => claim.criterionId))
+    const ids = [...new Set(claims.map((claim) => claim.criterionId))]
+    const named = ids.join(', ')
     // Only this batch's criteria are this batch's to change.
-    const unavailable = (why: string): CriterionVerdict[] =>
-      verdicts.map((criterion) => (asked.has(criterion.criterionId) ? (verifierUnavailable([criterion], why)[0] as CriterionVerdict) : criterion))
+    const unavailable = (why: string): CriterionVerdict[] => {
+      holdBase(claims, `verifier did not answer: ${why}`)
+      return verdicts.map((criterion) => (asked.has(criterion.criterionId) ? (verifierUnavailable([criterion], why)[0] as CriterionVerdict) : criterion))
+    }
     let result: Awaited<ReturnType<AgentRunner['run']>>
     try {
       result = await runner.run({
@@ -494,7 +556,7 @@ export async function runVerifier(
       })
     } catch (error) {
       const failure = modelCallFailure(error)
-      said([...asked].join(', '), failure)
+      said(named, failure)
       verdicts = unavailable(failure.reason)
       continue
     }
@@ -506,11 +568,11 @@ export async function runVerifier(
       const reason =
         `the run stopped (${stopDetail(result.stopReason, budget)})` +
         // A turn asked about less also fits its budget, when there is less to ask about.
-        (result.stopReason === 'max_tokens' && claims.length > 1
-          ? `; the turn was asked about ${claims.length} criteria, and a smaller ${VERIFY_BATCH_SIZE_ENV} (verify-batch-size in the pipeline) asks each turn about fewer`
+        (result.stopReason === 'max_tokens' && ids.length > 1
+          ? `; the turn was asked about ${ids.length} criteria, and a smaller ${VERIFY_BATCH_SIZE_ENV} (verify-batch-size in the pipeline) asks each turn about fewer`
           : '') +
         stopped.suffix
-      said([...asked].join(', '), { reason, ...(stopped.detail === undefined ? {} : { detail: stopped.detail }) })
+      said(named, { reason, ...(stopped.detail === undefined ? {} : { detail: stopped.detail }) })
       verdicts = unavailable(reason)
       continue
     }
@@ -519,13 +581,20 @@ export async function runVerifier(
       verdicts = unavailable('its answer was not a findings list')
       continue
     }
+    // A finding that names no side is the head's when this turn asked about
+    // the head's claim, and the base's when it asked only about the base's.
+    const sideOf = (finding: VerifierFinding): 'head' | 'base' =>
+      finding.side === 'base' || finding.side === 'head' ? finding.side : asked.has(finding.criterionId) ? 'head' : 'base'
     verdicts = consumeVerifierFindings(
       verdicts,
-      findings.filter((finding) => asked.has(finding.criterionId)),
-      { claims, diff: inputs.diff },
+      findings.filter((finding) => sideOf(finding) === 'head' && asked.has(finding.criterionId)),
+      { claims: headClaims, diff: inputs.diff },
     )
+    for (const finding of findings)
+      if (sideOf(finding) === 'base' && askedBase.has(finding.criterionId) && !baseHeld.has(finding.criterionId))
+        baseHeld.set(finding.criterionId, `verifier: ${finding.problem}`)
   }
-  return { verdicts, usage }
+  return { verdicts, usage, baseHeld }
 }
 
 function parseVerifierFindings(output: unknown): VerifierFinding[] | undefined {
@@ -608,17 +677,31 @@ export function withholdRefusedTraffic(
   if (refused.size === 0) return criteria
   return criteria.map((criterion) => {
     if (criterion.outcome !== 'proven') return criterion
-    const text = (Object.hasOwn(texts, criterion.criterionId) ? texts[criterion.criterionId] : undefined)?.toLowerCase() ?? ''
-    for (const [host, reason] of refused) {
-      if (!namesHost(text, host)) continue
-      return {
-        ...criterion,
-        outcome: 'unverified' as const,
-        reason: `${reason}; the run refused the traffic this criterion is about, so no check could have shown it`,
-      }
-    }
-    return criterion
+    const refusal = refusalNamedBy(texts, criterion.criterionId, refused)
+    return refusal === undefined ? criterion : { ...criterion, outcome: 'unverified' as const, reason: refusal }
   })
+}
+
+/**
+ * The same rule on the base side (#493): a base proof of a criterion whose
+ * words name a host the run refused is taken away, naming the refusal, with
+ * or without a verifier. Returns criterion id to why.
+ */
+function withholdRefusedBase(baseProven: Iterable<string>, texts: Record<string, string>, refused: ReadonlyMap<string, string>): Map<string, string> {
+  const held = new Map<string, string>()
+  for (const id of baseProven) {
+    const refusal = refusalNamedBy(texts, id, refused)
+    if (refusal !== undefined) held.set(id, refusal)
+  }
+  return held
+}
+
+/** Why a criterion whose words name a refused host cannot have been shown, or undefined when its words name none. */
+function refusalNamedBy(texts: Record<string, string>, id: string, refused: ReadonlyMap<string, string>): string | undefined {
+  const text = (Object.hasOwn(texts, id) ? texts[id] : undefined)?.toLowerCase() ?? ''
+  for (const [host, reason] of refused)
+    if (namesHost(text, host)) return `${reason}; the run refused the traffic this criterion is about, so no check could have shown it`
+  return undefined
 }
 
 function namesHost(text: string, host: string): boolean {
@@ -641,6 +724,24 @@ export function holdUnasked(criteria: CriterionVerdict[], asked: ReadonlySet<str
 }
 
 /**
+ * The same gate on the base side (#493): a base proof the verifier was not
+ * asked about, and that nothing has already taken away, is held, saying so.
+ * `held` names each base proof taken away (criterion id to why), and the
+ * returned map adds the unasked ones; each becomes `not-compared`, so no
+ * regression rests on a proof nothing checked.
+ */
+export function holdUnaskedBase(
+  baseProven: Iterable<string>,
+  asked: ReadonlySet<string>,
+  held: ReadonlyMap<string, string>,
+): Map<string, string> {
+  const out = new Map(held)
+  for (const id of baseProven)
+    if (!asked.has(id) && !out.has(id)) out.set(id, "the verifier was not asked about the base's proof, so nothing checked it")
+  return out
+}
+
+/**
  * The judged result: the executed result with judge's criteria and verdict
  * folded in. Evidence is carried from the run, and a reason the run already
  * gave a failed criterion survives being judged again.
@@ -659,6 +760,8 @@ export function judgedResult(
   criteria: CriterionVerdict[],
   evidenceById: Map<string, string[]>,
   regressed: ReadonlySet<string> = new Set(),
+  /** Base proofs judging took away (#493), criterion id to why: each is `not-compared`, its evidence kept. */
+  baseHeld: ReadonlyMap<string, string> = new Map(),
 ): RunResult {
   const executed = new Map(loaded.criteria.map((criterion) => [criterion.id, criterion]))
   // What the base showed survives judging, and the regression flag is set
@@ -670,6 +773,9 @@ export function judgedResult(
   const sidesOf = (criterion: CriterionVerdict): { base?: CriterionBase; regression?: boolean } => {
     const before = executed.get(criterion.criterionId)
     if (before?.base === undefined) return {}
+    const held = before.base.outcome === 'proven' ? baseHeld.get(criterion.criterionId) : undefined
+    if (held !== undefined)
+      return { base: { outcome: 'not-compared', reason: held, ...(before.base.evidence === undefined ? {} : { evidence: before.base.evidence }) } }
     if (regressed.has(criterion.criterionId)) return { base: before.base, regression: true }
     if (criterion.outcome === 'failed' && before.outcome === 'failed' && before.base.outcome === 'failed') return { base: before.base, regression: false }
     return { base: before.base }
@@ -810,35 +916,54 @@ export interface JudgeExecutedOptions {
  * refused, and its proven criteria are judged like any other run's. One
  * refused before it executed has none, so no model call is made. A criterion
  * whose words name a host the run refused is never published proven: its
- * proof is withheld, naming the refusal. Returns the redacted judged result
- * and the criteria the verifier changed.
+ * proof is withheld, naming the refusal.
+ *
+ * A base proof is held to the same standard (#493): with a verifier, each
+ * criterion the base's checks proved is put to it as a base claim, beside its
+ * head claim in one turn, and a base proof the verifier did not uphold is
+ * `not-compared` with why, so no regression is named on it. When the
+ * verifier leaves a head criterion unverified for thin evidence, the same
+ * checks do not stand as proof at the base either. The verdict still reads
+ * the regressions the checks found at both sides, so nothing the verifier
+ * says about the base can raise it: a waiver does not cover a criterion its
+ * checks passed at the base and failed at the head, upheld or not.
+ *
+ * Returns the redacted judged result, the criteria the verifier changed, and
+ * the base proofs judging took away.
  */
 export async function judgeExecuted(
   executed: RunResult,
   opts: JudgeExecutedOptions,
-): Promise<{ result: RunResult; changed: CriterionVerdict[]; judgeUsage: ModelUsage | undefined }> {
+): Promise<{ result: RunResult; changed: CriterionVerdict[]; judgeUsage: ModelUsage | undefined; baseChanged: Array<{ criterionId: string; reason: string }> }> {
   const waived = executed.waived?.map((entry) => entry.criterionId) ?? []
   // Both sides (#147): the base rides the executed result, so the judge is
   // handed it wherever the result is judged, and it computes the regressions.
   const judged = judgeRun({ base: toBaseSideResults(executed), head: toSideResults(executed), waived })
-  const regressed = new Set(judged.regressions.map((regression) => regression.criterionId))
   const evidenceById = new Map(executed.criteria.map((criterion) => [criterion.id, evidenceOf(criterion)]))
   // Every refusal is judged (#496). A run refused before it executed has no
   // proven criterion, so the verifier is asked nothing and no model call is
   // made; a run refused after its checks ran (an undeclared host read from
   // the egress record once they are done, #382) carries executed outcomes,
   // and they go to the verifier like any other run's. What the run refused
-  // first takes away the proof of a criterion about that very traffic.
+  // first takes away the proof of a criterion about that very traffic, at
+  // either side.
   const refused = refusedTrafficOf(executed)
   const withheld = withholdRefusedTraffic(judged.criteria, opts.texts, refused)
+  const baseProven = new Map(executed.criteria.flatMap((criterion) => (criterion.base?.outcome === 'proven' ? [[criterion.id, criterion.base.evidence ?? []] as const] : [])))
+  let baseHeld = withholdRefusedBase(baseProven.keys(), opts.texts, refused)
   let criteria = withheld
   let judgeUsage: ModelUsage | undefined
   if (opts.verifier !== undefined) {
+    for (const id of baseProven.keys()) {
+      const text = Object.hasOwn(opts.texts, id) ? opts.texts[id] : undefined
+      if ((text === undefined || text.trim() === '') && !baseHeld.has(id)) baseHeld.set(id, 'verifier could not check it: the plan has no text for this criterion')
+    }
     const inputs = prepareVerifierInputs({
       criteria: withheld,
       texts: opts.texts,
       // The bounded end of a long suite stream stands in for the stream (#275).
       evidence: Object.fromEntries([...evidenceById].map(([id, evidence]) => [id, verifierEvidence(evidence)])),
+      base: Object.fromEntries([...baseProven].filter(([id]) => !baseHeld.has(id)).map(([id, evidence]) => [id, verifierEvidence(evidence)])),
       diff: opts.diff,
       refusedHosts: [...refused.keys()],
     })
@@ -846,23 +971,46 @@ export async function judgeExecuted(
     // The one gate every proven criterion passes on its way to the verdict
     // when a verifier is given: proven only if the verifier was asked about
     // it. Anything that ever puts a criterion proven after this point, or
-    // skips the asking, has to come through here (#493 extends it to the
-    // base side's outcomes).
-    criteria = holdUnasked(verified.verdicts, new Set(inputs.claims.map((claim) => claim.criterionId)))
+    // skips the asking, has to come through here, and the base side's proofs
+    // through `holdUnaskedBase` below (#493).
+    criteria = holdUnasked(verified.verdicts, new Set(inputs.claims.filter((claim) => claim.side !== 'base').map((claim) => claim.criterionId)))
+    for (const [id, why] of verified.baseHeld) if (!baseHeld.has(id)) baseHeld.set(id, why)
+    // The same checks ran at both sides: what the verifier found too thin to
+    // show the criterion at the head proves nothing at the base (#493).
+    verified.verdicts.forEach((criterion, index) => {
+      const before = inputs.criteria[index]
+      if (before?.outcome !== 'proven' || criterion.outcome !== 'unverified' || !criterion.reason.startsWith(VERIFIER_FINDING)) return
+      if (baseProven.has(criterion.criterionId) && !baseHeld.has(criterion.criterionId))
+        baseHeld.set(criterion.criterionId, `${VERIFIER_FINDING}the same checks left it unverified at the head: ${criterion.reason.slice(VERIFIER_FINDING.length)}`)
+    })
+    baseHeld = holdUnaskedBase(baseProven.keys(), new Set(inputs.claims.filter((claim) => claim.side === 'base').map((claim) => claim.criterionId)), baseHeld)
     judgeUsage = verified.usage
   }
   const changed = criteria.filter((criterion, index) => criterion.outcome !== withheld[index]?.outcome)
+  // Only a base proof that survived is named a regression (#493). The ones
+  // the checks found that judging took away still keep a waiver off their
+  // criterion: it is failed, as its head checks decided, saying why.
+  const regressed = new Set(judged.regressions.filter((regression) => !baseHeld.has(regression.criterionId)).map((regression) => regression.criterionId))
+  const waivedIds = new Set(waived)
+  const uncovered = new Set(judged.regressions.map((regression) => regression.criterionId).filter((id) => waivedIds.has(id) && !regressed.has(id)))
+  criteria = criteria.map((criterion) => (uncovered.has(criterion.criterionId) ? { ...criterion, outcome: 'failed' as const, regression: false, reason: WAIVER_NOT_COVERED } : criterion))
   // A refusal is no criterion's to undo: it came from what the run reached
   // for, or where it landed, and recomputing it from the criteria would read
-  // it back as blocked, or as a pass.
+  // it back as blocked, or as a pass. Nor is a regression the checks found:
+  // the verdict reads them all, upheld or not, so no model output raises it.
   const verdict = executed.verdict === 'refused' ? 'refused' : verdictOf(criteria, judged.regressions, waived)
-  const judgedRun = judgedResult(executed, verdict, criteria, evidenceById, regressed)
+  const judgedRun = judgedResult(executed, verdict, criteria, evidenceById, regressed, baseHeld)
   // Each criterion's words and the plan's spend ride the judged result
   // (#373), so the comment says what was checked and what it cost. They are
   // put on before the sweep, because the comment is public.
   const described: RunResult = {
     ...judgedRun,
-    criteria: judgedRun.criteria.map((criterion) => {
+    criteria: judgedRun.criteria.map((judgedCriterion) => {
+      // A waiver left uncovered says so after what the head's checks said.
+      const criterion =
+        judgedCriterion.outcome === 'failed' && uncovered.has(judgedCriterion.id)
+          ? { ...judgedCriterion, reason: [judgedCriterion.reason, WAIVER_NOT_COVERED].filter((part) => part !== undefined && part !== '').join('; ') }
+          : judgedCriterion
       const text = Object.hasOwn(opts.texts, criterion.id) ? opts.texts[criterion.id]?.trim() : undefined
       return text === undefined || text === '' ? criterion : { ...criterion, text }
     }),
@@ -874,5 +1022,16 @@ export async function judgeExecuted(
   // What the verifier model spent (#51): part of the run's metrics, riding
   // the judged result the same way the plan's spend rides the plan.
   const full = { ...result, ...(judgeUsage === undefined ? {} : { judgeUsage }) }
-  return { result: full, changed, judgeUsage }
+  const baseChanged = executed.criteria.flatMap((criterion) => {
+    const reason = baseHeld.get(criterion.id)
+    return reason === undefined ? [] : [{ criterionId: criterion.id, reason }]
+  })
+  return { result: full, changed, judgeUsage, baseChanged }
 }
+
+/** How a verifier finding that left a proven criterion unverified starts its reason (consumeVerifierFindings). */
+const VERIFIER_FINDING = 'verifier: '
+
+/** Why a waived criterion is failed after all (#493): its checks passed at the base and failed at the head. */
+const WAIVER_NOT_COVERED =
+  "waived by human, but a waiver does not cover a criterion its checks passed at the base and failed at the head; the base's proof was not upheld, so it is not named a regression"

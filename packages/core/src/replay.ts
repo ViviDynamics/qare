@@ -7,11 +7,12 @@ import type { RunResult } from './result.js'
 /**
  * A stored verdict replayed against the raw artifacts (#54). `verdict`,
  * `outcome` and `reason` name where the two disagree; `criteria` names a
- * criterion one side has and the other does not.
+ * criterion one side has and the other does not; `base` names a criterion
+ * whose base outcome differs (#493).
  */
 export interface ReplayDifference {
   criterionId?: string
-  field: 'verdict' | 'outcome' | 'reason' | 'criteria'
+  field: 'verdict' | 'outcome' | 'reason' | 'criteria' | 'base'
   stored: string
   replayed: string
 }
@@ -131,6 +132,8 @@ function compare(stored: RunResult, replayed: RunResult): ReplayDifference[] {
         stored: reasonOf(before) ?? '',
         replayed: reasonOf(criterion) ?? '',
       })
+    if (before.base !== undefined && criterion.base !== undefined && before.base.outcome !== criterion.base.outcome)
+      differences.push({ criterionId: criterion.id, field: 'base', stored: before.base.outcome, replayed: criterion.base.outcome })
   }
   for (const criterion of stored.criteria)
     if (!replayedById.has(criterion.id))
@@ -139,11 +142,12 @@ function compare(stored: RunResult, replayed: RunResult): ReplayDifference[] {
 }
 
 function downgradedByVerifier(stored: RunResult, replayed: RunResult): boolean {
+  const replayedOf = (id: string): RunResult['criteria'][number] | undefined => replayed.criteria.find((criterion) => criterion.id === id)
   return stored.criteria.some(
     (criterion) =>
-      criterion.outcome === 'failed' &&
-      reasonOf(criterion)?.startsWith('verifier:') === true &&
-      replayed.criteria.find((replayed) => replayed.id === criterion.id)?.outcome === 'proven',
+      (criterion.outcome === 'failed' && reasonOf(criterion)?.startsWith('verifier:') === true && replayedOf(criterion.id)?.outcome === 'proven') ||
+      // A base proof the verifier took away (#493), which a replay without a model keeps.
+      (criterion.base?.outcome === 'not-compared' && /^(the )?verifier\b/.test(criterion.base.reason ?? '') && replayedOf(criterion.id)?.base?.outcome === 'proven'),
   )
 }
 
