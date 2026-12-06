@@ -55,6 +55,13 @@ same pipeline a caller uses, and every release publishes a CalVer tag and the
 image family on ghcr. Interfaces can still change between releases, so pin
 one. The design is in [docs/SPEC.md](docs/SPEC.md).
 
+Every release is also scored against known answers: the public
+[proving ground](https://github.com/ViviDynamics/qare-proving-ground) runs
+the full pipeline, pinned to the release, on scenarios whose right verdict is
+known (a real fix, a planted regression, an undeclared host and more), and
+publishes the score per release on its
+[scoreboard](https://github.com/ViviDynamics/qare-proving-ground/blob/main/results/README.md).
+
 ## Writing criteria
 
 Acceptance criteria decide what every run checks, and the criteria ledger keeps
