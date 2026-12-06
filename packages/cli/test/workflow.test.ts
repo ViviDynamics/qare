@@ -265,6 +265,25 @@ test('the qare the pipeline runs is built from the repository own workspace (#88
   }
 })
 
+// #486: every step that pushes to qa-assets runs qare-action in the image,
+// which names its path on the branch after the workflow run and attempt it
+// reads from its environment. Without them every run writes under
+// unidentified-run-1, and a re-run overwrites the screenshots an earlier
+// comment links to.
+test('the steps that push to qa-assets hand their container the workflow run id and attempt (#486)', () => {
+  for (const [job, command] of [
+    ['publish', 'post-evidence'],
+    ['main_publish', 'main-findings'],
+  ] as const) {
+    const text = section(job)
+    const at = text.indexOf(`/opt/qare/lib/packages/action/dist/index.js ${command}`)
+    expect(at, `${job} runs ${command}`).toBeGreaterThan(0)
+    const run = text.slice(text.lastIndexOf('docker run', at), at)
+    expect(run, `${job}: ${command}`).toMatch(/\n\s*-e GITHUB_RUN_ID \\\n/)
+    expect(run, `${job}: ${command}`).toMatch(/\n\s*-e GITHUB_RUN_ATTEMPT \\\n/)
+  }
+})
+
 test('judge posts the evidence with the token alone, linking only to the uploaded artifact', () => {
   const judge = section('publish')
   const start = judge.indexOf('- name: Post the evidence')
