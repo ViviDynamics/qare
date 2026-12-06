@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url'
 import { expect, test } from 'vitest'
-import { loadProfile } from '../src/index.js'
+import { FakeAgentRunner, loadProfile, planRun, type AgentRunResult } from '../src/index.js'
 
 // The run image's real toolset, read off the published 2026.10.1 web image:
 // node, grep, test, python3, nare and the image's own qare CLI. npm, git, jq,
@@ -50,4 +50,49 @@ test("qare's own profile runs a package's vitest file through the contained unit
   expect(instructions).toContain('node -- .qa/checks/unit-test.mjs packages/<package>/test/<name>.test.ts <pattern>')
   expect(instructions).toContain('it must select at least one and fewer than all of them')
   expect(unit?.about).toContain('{{file}} as packages/<package>/test/<name>.test.ts')
+  // A pattern ending in a dot and a word reads as a file name to the plan step's run-input gate.
+  expect(unit?.about).toContain('write a space as . and end the pattern with .*')
+  expect(instructions).toContain('Write a space as `.` and end the pattern with `.*`')
+})
+
+// What QA.md tells the planner about the pattern holds at the plan step's
+// own gates: a pattern that ends in a dot and a word reads as a file name the
+// run does not carry and is sent back, and the same words ending in .* pass.
+test("qare's own unit-test pattern written as QA.md says passes the plan step's gates, and one ending like a file name does not (#523)", async () => {
+  const profile = await loadProfile(selfProfileDir)
+  const repoPath = fileURLToPath(new URL('../../../', import.meta.url))
+  const criterion = { id: 'c1', text: 'the unit-test check runs no test when no build was handed over' }
+  const answer = (pattern: string): AgentRunResult => ({
+    status: 'completed',
+    stopReason: 'end_turn',
+    usage: { inputTokens: 1, outputTokens: 1 },
+    output: JSON.stringify({
+      schemaVersion: '1',
+      criteria: [
+        {
+          id: 'c1',
+          text: criterion.text,
+          checks: [{ kind: 'command', name: 'no build', command: `node -- .qa/checks/unit-test.mjs packages/core/test/qa-unit-test-check.test.ts ${pattern}`, timeoutMs: 180000 }],
+        },
+      ],
+    }),
+  })
+  const inputs = {
+    criteria: [criterion],
+    diff: 'diff --git a/.qa/checks/unit-test.mjs b/.qa/checks/unit-test.mjs',
+    commands: profile.commands,
+    runInputs: { paths: ['.qa', 'packages/core/test/qa-unit-test-check.test.ts'] },
+    repoPath,
+    batchSize: 1,
+  }
+
+  const kept = new FakeAgentRunner([answer('no.build.handed.over.*')])
+  const plan = await planRun(kept, inputs)
+  expect(kept.requests).toHaveLength(1)
+  expect(plan.criteria[0]).toMatchObject({ checks: [{ command: expect.stringContaining('no.build.handed.over.*') }] })
+
+  const corrected = new FakeAgentRunner([answer('no.build.handed.over'), answer('no.build.handed.over.*')])
+  await planRun(corrected, inputs)
+  expect(corrected.requests).toHaveLength(2)
+  expect(corrected.requests[1]?.prompt).toContain('no.build.handed.over is not among the declared run inputs')
 })

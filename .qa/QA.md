@@ -27,7 +27,11 @@ command: no network and a read-only checkout.
   one to name first.
 - Which tests: the pattern is one token, matched as a regular expression
   against each test's full name (its describe titles and its title, joined
-  by spaces; write a space as `.`). The whole file runs, and the run counts
+  by spaces). Write a space as `.` and end the pattern with `.*`, as in
+  `build.handed.over.*`: without it, a pattern that ends in a dot and a word
+  reads as a file name, and the plan step refuses it as a path the run does
+  not carry. No backslash: a command may not carry one. The whole file
+  runs, and the run counts
   the tests the pattern selects from vitest's report: it must select at
   least one and fewer than all of them, so name the tests that exercise the
   criterion, not the file's common word.
