@@ -74,7 +74,7 @@ test('the base side runs the image built from the base commit, and the result na
   })
   expect(boot.docker[0]).toEqual(['pull', '--', `ghcr.io/acme/app:${BASE_SHA}`])
   // The base boots with the override that runs the image; the head builds as before.
-  const ups = boot.calls.filter((args) => args.includes('up'))
+  const ups = boot.calls.filter((args) => args.includes('--wait'))
   expect(ups).toHaveLength(2)
   expect(ups[0]?.filter((arg) => arg.endsWith('.base-image.yml'))).toHaveLength(1)
   expect(ups[1]?.some((arg) => arg.endsWith('.base-image.yml'))).toBe(false)

@@ -52,7 +52,7 @@ function recordingBoot(failUp: (call: number) => boolean = () => false): BootOpt
     calls,
     runCompose: async (args) => {
       calls.push(args)
-      if (args.includes('up')) {
+      if (args.includes('--wait')) {
         ups += 1
         if (failUp(ups)) return { code: 1, stdout: '', stderr: 'no such service' }
       }
@@ -132,7 +132,7 @@ test('the two sides boot under isolations of their own, and the base is torn dow
   expect(result.verdict).toBe('passed')
   expect(criterionOf(result, 'kept')).toMatchObject({ outcome: 'proven', base: { outcome: 'proven' } })
 
-  const verbs = boot.calls.map((args) => ({ project: args[1], file: args[3], verb: args.find((arg) => arg === 'build' || arg === 'up' || arg === 'down') }))
+  const verbs = boot.calls.filter((args) => !args.includes('--no-recreate')).map((args) => ({ project: args[1], file: args[3], verb: args.find((arg) => arg === 'build' || arg === 'up' || arg === 'down') }))
   // Each side builds its images before it boots (#241), from its own tree's recipe.
   expect(verbs.map((call) => call.verb)).toEqual(['build', 'up', 'down', 'build', 'up'])
   const [baseBuild, baseUp, baseDown, headBuild, headUp] = verbs
@@ -161,7 +161,7 @@ test('a command boot is built from each side\'s own checkout, under each side\'s
     runCompose: async (args) => {
       const at = args.indexOf('-f')
       const file = at === -1 ? undefined : (JSON.parse(await readFile(args[at + 1] as string, 'utf8')) as { services: { app: { build: { context: string } } } })
-      contexts.push({ project: args[1], verb: args.find((arg) => arg === 'build' || arg === 'up' || arg === 'down'), ...(file === undefined ? {} : { context: file.services.app.build.context }) })
+      if (!args.includes('--no-recreate')) contexts.push({ project: args[1], verb: args.find((arg) => arg === 'build' || arg === 'up' || arg === 'down'), ...(file === undefined ? {} : { context: file.services.app.build.context }) })
       return { code: 0, stdout: '', stderr: '' }
     },
     probe: async () => ({ ok: true }),
@@ -298,7 +298,7 @@ test('a ledger limit that leaves nothing to run boots no base at all (#147)', as
 
   expect(result.base?.status).toBe('not-executed')
   expect(result.base?.reason).toContain('ledger')
-  expect(boot.calls.filter((args) => args.includes('up'))).toHaveLength(1)
+  expect(boot.calls.filter((args) => args.includes('--wait'))).toHaveLength(1)
   expect(criterionOf(result, 'issue-9-1')).toMatchObject({ outcome: 'proven', base: { outcome: 'not-compared' } })
 })
 
@@ -363,9 +363,9 @@ test('a run over several apps compares each app with its own base (#147, #55)', 
   expect(criterionOf(result, 'shop-page')).toMatchObject({ outcome: 'proven', base: { outcome: 'proven' } })
   expect(result.profiles?.map((profile) => profile.verdict)).toEqual(['failed', 'passed'])
   // Two apps at the base, both torn down, then two at the head.
-  expect(boot.calls.filter((args) => !args.includes('build')).map((args) => args.find((arg) => arg === 'up' || arg === 'down'))).toEqual(['up', 'up', 'down', 'down', 'up', 'up'])
+  expect(boot.calls.filter((args) => !args.includes('build') && !args.includes('--no-recreate')).map((args) => args.find((arg) => arg === 'up' || arg === 'down'))).toEqual(['up', 'up', 'down', 'down', 'up', 'up'])
   // Every app's images are built before that app boots (#241).
-  expect(boot.calls.filter((args) => !args.includes('down')).map((args) => args.find((arg) => arg === 'build' || arg === 'up'))).toEqual(['build', 'up', 'build', 'up', 'build', 'up', 'build', 'up'])
+  expect(boot.calls.filter((args) => !args.includes('down') && !args.includes('--no-recreate')).map((args) => args.find((arg) => arg === 'build' || arg === 'up'))).toEqual(['build', 'up', 'build', 'up', 'build', 'up', 'build', 'up'])
 })
 
 test('a profile can turn the base side off: no checkout, no boot, and the run says it had one side (#147)', async () => {
@@ -384,7 +384,7 @@ test('a profile can turn the base side off: no checkout, no boot, and the run sa
   })
 
   expect(asked).toBe(0)
-  expect(boot.calls.filter((args) => args.includes('up'))).toHaveLength(1)
+  expect(boot.calls.filter((args) => args.includes('--wait'))).toHaveLength(1)
   expect(result.base).toEqual({ ref: 'origin/main', status: 'not-executed', reason: 'the profile runs no criteria at the base (base.criteria: none)' })
   const criterion = criterionOf(result, 'old-behaviour')
   expect(criterion).toMatchObject({ outcome: 'failed', base: { outcome: 'not-compared' } })
@@ -415,7 +415,7 @@ test('the base boots from the base tree\'s own profile: a base without one is no
   expect(result.base?.reason).toContain('the base revision has no usable .qa/ profile')
   // The reason names the base tree, so the profile was looked for there and not at the head.
   expect(result.base?.reason).toContain(join(trees.base, '.qa'))
-  expect(boot.calls.filter((args) => args.includes('up'))).toHaveLength(1)
+  expect(boot.calls.filter((args) => args.includes('--wait'))).toHaveLength(1)
   expect(criterionOf(result, 'old-behaviour')).toMatchObject({ outcome: 'failed', base: { outcome: 'not-compared' } })
 })
 
@@ -455,7 +455,7 @@ test('with no base.criteria and no ledger at the base, no base boots, and the re
   const { result } = await runJob(jobFor(trees.head, [fileCheck('issue-9-1', 'old.txt')], { ...APP_PROFILE, base: undefined }), { ...boot, base: { repoPath: trees.base } })
   expect(result.base?.status).toBe('not-executed')
   expect(result.base?.reason).toContain('base.criteria: ledger, the default')
-  expect(boot.calls.filter((args) => args.includes('up'))).toHaveLength(1)
+  expect(boot.calls.filter((args) => args.includes('--wait'))).toHaveLength(1)
 })
 
 test('by default a criterion decided against the base still runs there: a visual check, an a11y audit, a flow the profile audits (#381)', async () => {
@@ -505,7 +505,7 @@ test('a base whose service exits during the boot keeps its services and its logs
     runCompose: async (args) => {
       if (args.includes('ps')) return { code: 0, stdout: JSON.stringify({ Service: 'admin', State: 'exited', ExitCode: 1 }), stderr: '' }
       if (args.includes('logs') && args.includes('--tail')) return { code: 0, stdout: 'base admin: cannot reach its database\n', stderr: '' }
-      if (args.includes('up')) {
+      if (args.includes('--wait')) {
         ups += 1
         if (ups === 1) return { code: 1, stdout: '', stderr: 'container admin-1 exited (1)' }
       }

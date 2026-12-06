@@ -105,7 +105,7 @@ test('a stack boots contained: read, its resolver alone, its stubs, their addres
   const second = dnsOverrideFile(run.project)
   const third = relayOverrideFile(run.project)
   expect(calls.map((call) => call.args)).toEqual([
-    ['-p', run.project, '-f', 'compose.qa.yaml', 'build', '--with-dependencies', 'admin'],
+    ['-p', run.project, '-f', 'compose.qa.yaml', 'build'],
     ['-p', run.project, '-f', 'compose.qa.yaml', 'config', '--format', 'json'],
     ['-p', run.project, '-f', 'compose.qa.yaml', '-f', first, 'up', '-d', '--no-deps', EGRESS_DNS_SERVICE],
     ['-p', run.project, 'logs', '--no-color', '--no-log-prefix', EGRESS_DNS_SERVICE],
@@ -193,9 +193,11 @@ test('a stub the daemon gives no contained address is not booted half contained:
   })
   const first = containmentOverrideFile(run.project)
   const second = dnsOverrideFile(run.project)
-  expect(calls.slice(-2).map((call) => call.args)).toEqual([
+  expect(calls.slice(-3).map((call) => call.args)).toEqual([
     ['-p', run.project, '-f', 'compose.qa.yaml', '-f', first, '-f', second, 'down'],
     ['-p', run.project, '-f', 'compose.qa.yaml', 'up', '-d', '--wait', 'admin'],
+    // Uncontained, the rest of the stack starts from the stack's own file alone (#510).
+    ['-p', run.project, '-f', 'compose.qa.yaml', 'up', '-d', '--no-recreate'],
   ])
   expect(calls.some((call) => call.args.includes('exec'))).toBe(false)
   expect(existsSync(first) || existsSync(second)).toBe(false)
@@ -211,10 +213,11 @@ test('an app the daemon gives no contained address is taken down and booted agai
   })
   const first = containmentOverrideFile(run.project)
   const second = dnsOverrideFile(run.project)
-  expect(calls.slice(-3).map((call) => call.args)).toEqual([
+  expect(calls.slice(-4).map((call) => call.args)).toEqual([
     ['-p', run.project, '-f', 'compose.qa.yaml', '-f', first, '-f', second, 'up', '-d', '--wait', 'admin'],
     ['-p', run.project, '-f', 'compose.qa.yaml', '-f', first, '-f', second, 'down'],
     ['-p', run.project, '-f', 'compose.qa.yaml', 'up', '-d', '--wait', 'admin'],
+    ['-p', run.project, '-f', 'compose.qa.yaml', 'up', '-d', '--no-recreate'],
   ])
   expect(calls.some((call) => call.args.includes(EGRESS_RELAY_SERVICE))).toBe(false)
   expect(existsSync(relayOverrideFile(run.project))).toBe(false)
@@ -283,7 +286,10 @@ test('a stack the run cannot contain boots as it is, and the boot says why (#382
     kind: 'up',
     egress: { containment: 'uncontained', reason: 'the service admin runs with network_mode host, which no network of the stack can contain' },
   })
-  expect(calls.at(-1)?.args).toEqual(['-p', run.project, '-f', 'compose.qa.yaml', 'up', '-d', '--wait', 'admin'])
+  expect(calls.slice(-2).map((call) => call.args)).toEqual([
+    ['-p', run.project, '-f', 'compose.qa.yaml', 'up', '-d', '--wait', 'admin'],
+    ['-p', run.project, '-f', 'compose.qa.yaml', 'up', '-d', '--no-recreate'],
+  ])
 })
 
 test('with no image to run the resolver from, the stack is not read, and boots uncontained by name (#382)', async () => {

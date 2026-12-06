@@ -761,7 +761,7 @@ test('an app run records its isolation, boots under its own project, and mints a
   // One id per run: the compose project and the mail address name the same run.
   expect(values.id).toBe(isolation?.runId)
   // The build, then the up (#241): both under the run's project and environment.
-  expect(captured.calls.map((call) => call.args?.find((arg) => arg === 'build' || arg === 'up'))).toEqual(['build', 'up'])
+  expect(captured.calls.map((call) => call.args?.find((arg) => arg === 'build' || arg === '--wait' || arg === '--no-recreate'))).toEqual(['build', '--wait', '--no-recreate'])
   for (const call of captured.calls) {
     expect(call.args?.[0]).toBe('-p')
     expect(call.args?.[1]).toBe(isolation?.project)

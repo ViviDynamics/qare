@@ -61,7 +61,7 @@ test('a command boot runs as the one service of a compose project the run writes
   // The same calls a compose boot makes, under the run's project, against
   // the file the run wrote, with the run's port handed to compose.
   expect(calls.map((call) => call.args)).toEqual([
-    ['-p', run.project, '-f', file, 'build', '--with-dependencies', 'app'],
+    ['-p', run.project, '-f', file, 'build'],
     ['-p', run.project, '-f', file, 'up', '-d', '--wait', 'app'],
   ])
   expect(calls[1]?.env).toEqual({ QARE_RUN_ID: run.runId, QARE_APP_PORT: '41234' })

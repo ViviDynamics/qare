@@ -61,8 +61,9 @@ test('a boot handed a cache to read builds every service that builds from it, wh
   const override = buildCacheOverrideFile(run.project)
   expect(calls.map((call) => call.args)).toEqual([
     ['-p', run.project, '-f', 'compose.qa.yaml', 'config', '--format', 'json'],
-    ['-p', run.project, '-f', 'compose.qa.yaml', '-f', override, 'build', '--with-dependencies', 'admin'],
+    ['-p', run.project, '-f', 'compose.qa.yaml', '-f', override, 'build'],
     ['-p', run.project, '-f', 'compose.qa.yaml', '-f', override, 'up', '-d', '--wait', 'admin'],
+    ['-p', run.project, '-f', 'compose.qa.yaml', '-f', override, 'up', '-d', '--no-recreate'],
   ])
   // Only a cache that is there is read: worker has none yet. Nothing is written.
   expect(calls[1]?.override).toEqual({ services: { admin: { build: { cache_from: [`type=local,src=${join(from, 'admin')}`] } } } })
@@ -102,7 +103,7 @@ test('a compose that cannot say its services builds as before, with no cache (#3
   const { calls, runCompose } = recorder('not json')
   const outcome = await bootApp(await profile(), { runCompose, probe: async () => ({ ok: true }), pollIntervalMs: 1, isolation: run, buildCache: { to: await scratch() } })
   expect(outcome).toMatchObject({ kind: 'up' })
-  expect(calls[1]?.args).toEqual(['-p', run.project, '-f', 'compose.qa.yaml', 'build', '--with-dependencies', 'admin'])
+  expect(calls[1]?.args).toEqual(['-p', run.project, '-f', 'compose.qa.yaml', 'build'])
   await stopApp(await profile(), { runCompose, isolation: run })
 })
 
@@ -111,7 +112,7 @@ test('without a cache the boot asks compose nothing more (#381)', async () => {
   const { calls, runCompose } = recorder()
   await bootApp(await profile(), { runCompose, probe: async () => ({ ok: true }), pollIntervalMs: 1, isolation: run })
   expect(calls.map((call) => call.args[4] ?? call.args[3])).not.toContain('config')
-  expect(calls[0]?.args).toEqual(['-p', run.project, '-f', 'compose.qa.yaml', 'build', '--with-dependencies', 'admin'])
+  expect(calls[0]?.args).toEqual(['-p', run.project, '-f', 'compose.qa.yaml', 'build'])
 })
 
 test('reaping removes the cache override the run wrote (#381)', async () => {

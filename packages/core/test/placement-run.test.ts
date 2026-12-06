@@ -249,7 +249,7 @@ test('in a run over several apps, the app whose requirements are unmet is refuse
     ['web', 'passed', undefined],
   ])
   // Only the web app was booted.
-  expect(touched.filter((entry) => entry.includes(' up ')).length).toBe(1)
+  expect(touched.filter((entry) => entry.includes(' up ') && entry.includes('--wait')).length).toBe(1)
   expect(result.environment?.host).toEqual({ os: 'linux', arch: 'x64', virtualisation: false })
 })
 

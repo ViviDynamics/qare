@@ -75,7 +75,7 @@ test("a run against a booted app executes the profile's seed command before its 
   expect(log).toContain('seeded the admin fixture')
   expect(log).toContain('[exit 0]')
   // Once per booted app: one up, one seed.
-  expect(boot.calls.filter((args) => args.includes('up'))).toHaveLength(1)
+  expect(boot.calls.filter((args) => args.includes('--wait'))).toHaveLength(1)
 })
 
 test('a seed command that fails ends the run with every criterion unverified, naming the command and its exit code (#240)', async () => {

@@ -60,10 +60,13 @@ test('healthy boot polls health and reports up', async () => {
   // Every compose call opens with the run's own project (#53), and the
   // images are built before the up (#241).
   expect(composeArgs).toEqual([
-    ['-p', expect.stringMatching(/^qare-/), '-f', 'compose.qa.yaml', 'build', '--with-dependencies', 'admin'],
+    ['-p', expect.stringMatching(/^qare-/), '-f', 'compose.qa.yaml', 'build'],
     ['-p', expect.stringMatching(/^qare-/), '-f', 'compose.qa.yaml', 'up', '-d', '--wait', 'admin'],
+    // Then the rest of the stack, which the boot service need not depend on (#510).
+    ['-p', expect.stringMatching(/^qare-/), '-f', 'compose.qa.yaml', 'up', '-d', '--no-recreate'],
   ])
   expect(composeArgs[1]?.[1]).toBe(composeArgs[0]?.[1])
+  expect(composeArgs[2]?.[1]).toBe(composeArgs[0]?.[1])
   expect(probedUrls).toEqual([HEALTH_URL])
 })
 
@@ -81,9 +84,10 @@ test('a boot the caller leaves unisolated still mints its own project and run id
   })
 
   expect(outcome.kind).toBe('up')
-  // The build and the up (#241), under the one environment.
-  expect(envs.length).toBe(2)
+  // The build, the up (#241) and the rest of the stack (#510), under the one environment.
+  expect(envs.length).toBe(3)
   expect(envs[1]).toEqual(envs[0])
+  expect(envs[2]).toEqual(envs[0])
   expect(envs[0]?.QARE_RUN_ID).toMatch(/[0-9a-f-]{36}/)
   // No port is allocated for a boot the caller did not ask to publish a port with.
   expect(envs[0]?.QARE_APP_PORT).toBeUndefined()
@@ -108,12 +112,14 @@ test('a caller-carried isolation names the -p project and hands compose the port
   })
 
   expect(outcome.kind).toBe('up')
-  expect(calls.length).toBe(2)
-  expect(calls[0]?.args).toEqual(['-p', 'qare-run-1', '-f', 'compose.qa.yaml', 'build', '--with-dependencies', 'admin'])
+  expect(calls.length).toBe(3)
+  expect(calls[0]?.args).toEqual(['-p', 'qare-run-1', '-f', 'compose.qa.yaml', 'build'])
   expect(calls[1]?.args).toEqual(['-p', 'qare-run-1', '-f', 'compose.qa.yaml', 'up', '-d', '--wait', 'admin'])
+  expect(calls[2]?.args).toEqual(['-p', 'qare-run-1', '-f', 'compose.qa.yaml', 'up', '-d', '--no-recreate'])
   // A compose file that binds the run's port reads the same for the build as for the up.
   expect(calls[0]?.env).toEqual({ QARE_RUN_ID: 'run-1', QARE_APP_PORT: '4321' })
   expect(calls[1]?.env).toEqual({ QARE_RUN_ID: 'run-1', QARE_APP_PORT: '4321' })
+  expect(calls[2]?.env).toEqual({ QARE_RUN_ID: 'run-1', QARE_APP_PORT: '4321' })
 })
 
 test('unhealthy boot blocks naming the health URL', async () => {
@@ -307,8 +313,9 @@ test('the default compose runner calls docker compose, not bare docker', async (
   }
 })
 
-const BUILD = ['-p', expect.stringMatching(/^qare-/), '-f', 'compose.qa.yaml', 'build', '--with-dependencies', 'admin']
+const BUILD = ['-p', expect.stringMatching(/^qare-/), '-f', 'compose.qa.yaml', 'build']
 const UP = ['-p', expect.stringMatching(/^qare-/), '-f', 'compose.qa.yaml', 'up', '-d', '--wait', 'admin']
+const REST = ['-p', expect.stringMatching(/^qare-/), '-f', 'compose.qa.yaml', 'up', '-d', '--no-recreate']
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 test('a cold image build does not count against the health deadline (#241)', async () => {
@@ -332,7 +339,7 @@ test('a cold image build does not count against the health deadline (#241)', asy
   })
 
   expect(outcome.kind).toBe('up')
-  expect(composeArgs).toEqual([BUILD, UP])
+  expect(composeArgs).toEqual([BUILD, UP, REST])
   // The build ran under its own bound (15m by default), the up under the health timeout.
   expect(deadlines[0]).toBeGreaterThan(14 * 60 * 1000)
   expect(deadlines[0]).toBeLessThanOrEqual(15 * 60 * 1000)
@@ -400,33 +407,14 @@ test('a build whose runner never settles is still blocked at its bound (#241)', 
   expect(outcome.reason).toContain('compose build exceeded its bound of 50ms')
 })
 
-test('a compose that predates --with-dependencies builds the service alone, and the boot goes on (#241)', async () => {
+test('a build that fails is the failed build: nothing is started after it (#241)', async () => {
   const profile = await profileWith({ app: { health: { timeout: '1s' } } })
   const composeArgs: string[][] = []
 
   const outcome = await bootApp(profile, {
     runCompose: async (args) => {
       composeArgs.push(args)
-      if (args.includes('--with-dependencies')) return { code: 1, stdout: '', stderr: 'unknown flag: --with-dependencies\n' }
-      return { code: 0, stdout: 'up out', stderr: '' }
-    },
-    probe: async () => ({ ok: true }),
-    pollIntervalMs: 1,
-  })
-
-  expect(outcome.kind).toBe('up')
-  expect(composeArgs).toEqual([BUILD, ['-p', expect.stringMatching(/^qare-/), '-f', 'compose.qa.yaml', 'build', 'admin'], UP])
-})
-
-test('a build that fails with the flag\'s words in its own output is a failed build, not an old compose (#241)', async () => {
-  const profile = await profileWith({ app: { health: { timeout: '1s' } } })
-  const composeArgs: string[][] = []
-
-  const outcome = await bootApp(profile, {
-    runCompose: async (args) => {
-      composeArgs.push(args)
-      // A dependency's own build step prints the phrase; compose took the flag.
-      return { code: 1, stdout: '#4 [db 2/3] RUN tool sync\n', stderr: '#4 0.412 tool: unknown flag: --with-dependencies\nfailed to solve\n' }
+      return { code: 1, stdout: '#4 [db 2/3] RUN tool sync\n', stderr: '#4 0.412 tool sync failed\nfailed to solve\n' }
     },
     probe: async () => ({ ok: true }),
     pollIntervalMs: 1,
@@ -434,6 +422,6 @@ test('a build that fails with the flag\'s words in its own output is a failed bu
 
   expect(outcome.kind).toBe('blocked')
   expect(outcome.reason).toContain('compose build exited 1')
-  // No second, narrower build, and no up for the dependency's build to hide in.
+  // No second build, and no up for the failure to hide in.
   expect(composeArgs).toEqual([BUILD])
 })
