@@ -2,7 +2,7 @@ import { NareRunnerError, modelCallFailure, outputBudget, stopDetail, stoppedRun
 import { DRIVER_CHECK_KINDS, undeclaredCheckKinds, type FlowDriverCapabilities } from './flow.js'
 import { EXPLORATION_TOOLS, isExplorableUrl, type ExplorationTool } from './explore.js'
 import { EXPLORATION_BRIDGE_ALIAS, type ExploredPage } from './explore-bridge.js'
-import { withTerminalName } from './locator.js'
+import { identityOfPath, withTerminalName } from './locator.js'
 import { nareNameProblem, nareToolName } from './mcp.js'
 import type { ProfileCommand } from './profile.js'
 import { sumUsage, type ModelUsage } from './metrics.js'
@@ -595,6 +595,11 @@ function explorationPrompt(allowlist: readonly string[], held: boolean, signedIn
           'the label the snapshot showed: {"role":"button","name":"Log out","at":"document/banner/button \\"Log out\\"","page":"/tasks","renamedFrom":"Sign out"}.',
           'Code holds "renamedFrom" to the snapshot and both labels to the diff. Never name a control by a label the change takes away. Where the',
           'base still shows the old label, the base side clicks or types into the control by it, and an assertion always asserts the new label.',
+          // #503: a control the change adds is in no snapshot of the base, and a flow that opens its target instead does not do what the criterion names.
+          'A control the change adds (an added line of the diff holds its label) is in no snapshot of the base: name it by its role and the label the',
+          'change gives it, on the page the flow names it on, with "added":true and no "at": {"role":"link","name":"Title","page":"/tasks","added":true}.',
+          'Code holds it to the diff, and to a snapshot of that page that does not already show it. Click it when the criterion says to click it,',
+          'never open the page it leads to in its place.'
         ]
       : []),
     ...(signedInAs === undefined
@@ -677,7 +682,7 @@ function criterionGap(
     const actions = check.actions
     if (!Array.isArray(actions)) continue
     for (const action of actions as { action?: unknown; element?: unknown }[]) {
-      const element = action?.element as { role?: string; name?: string; testId?: string; at?: string; page?: string; renamedFrom?: string } | undefined
+      const element = action?.element as { role?: string; name?: string; testId?: string; at?: string; page?: string; renamedFrom?: string; added?: boolean } | undefined
       if (element === undefined || element === null) continue
       const where = `criterion "${criterion.id}" check "${check.name}" ${String(action.action)}`
       if (element.testId !== undefined)
@@ -685,6 +690,11 @@ function criterionGap(
       const label = `${where} names ${JSON.stringify(element.role)} ${JSON.stringify(element.name)}, which`
       if (pages.size === 0)
         return `${label} cannot have been read from the app: no page was snapshotted. Navigate to the page the flow is on and snapshot it before naming its elements`
+      if (element.added === true) {
+        const added = addedGap(label, element as { role: string; name: string; page?: string }, pages, changed)
+        if (added !== undefined) return added
+        continue
+      }
       if (element.page === undefined || element.at === undefined)
         return `${label} carries no page or no snapshot path: give it "page" and "at" from the snapshot it was read from (pages snapshotted: ${named})`
       const paths = pages.get(element.page)
@@ -699,6 +709,32 @@ function criterionGap(
         return `${label} is not in the snapshot of ${element.page}: no node sits at ${element.at}. Name an element that snapshot showed, at the path it showed it`
     }
   }
+  return undefined
+}
+
+/**
+ * A control the change adds (#503): the base the session explored cannot show
+ * it, so it is held to the diff instead (an added line holds its label), and
+ * to the snapshot of its page, which must not already show a control of that
+ * role and name (one it shows is named from the snapshot, as any other). A
+ * page nobody snapshotted may be one the change adds too.
+ */
+function addedGap(
+  label: string,
+  element: { role: string; name: string; page?: string },
+  pages: Map<string, Set<string>>,
+  changed: { removed: string[]; added: string[] } | undefined,
+): string | undefined {
+  if (element.page === undefined) return `${label} carries no page: give it "page", the page the flow names it on`
+  if (changed === undefined) return `${label} is said to be added by the change, and there is no change under test to add it`
+  if (!changed.added.some((line) => holdsLabel(line, element.name)))
+    return `${label} is said to be added by the change, and the change adds no line that holds ${JSON.stringify(element.name)}: name a control the snapshot showed, or mark the criterion unplannable`
+  const shown = [...(pages.get(element.page) ?? [])].find((path) => {
+    const identity = identityOfPath(path)
+    return identity.role === element.role && identity.name === element.name
+  })
+  if (shown !== undefined)
+    return `${label} is said to be added by the change, but the snapshot of ${element.page} already shows a ${element.role} ${JSON.stringify(element.name)} at ${shown}: name it from the snapshot, with its "at"`
   return undefined
 }
 
@@ -932,6 +968,7 @@ function planSchemaOver(checkKinds: string[], kinds: string[]) {
                           at: { type: 'string' },
                           page: { type: 'string' },
                           renamedFrom: { type: 'string' },
+                          added: { type: 'boolean' },
                         },
                       },
                       value: { type: 'string' },

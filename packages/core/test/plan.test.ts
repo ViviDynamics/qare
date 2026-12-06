@@ -470,6 +470,17 @@ test('an element the change renames carries the label the explored snapshot show
   expect(bad({ ...renamed, renamedFrom: 'Log out' })).toThrow(/renamedFrom names the label the snapshot showed before the change, so it differs from name/)
 })
 
+test('an element the change adds says so, and carries no snapshot path, since no snapshot showed it (#503)', () => {
+  const added = { role: 'link', name: 'Title', page: '/tasks', added: true }
+  expect(parseFlowActions([{ action: 'click', element: added }], 'flow-503')).toEqual([{ action: 'click', element: added }])
+  const bad = (element: unknown) => () => parseFlowActions([{ action: 'click', element }], 'flow-503')
+  expect(bad({ ...added, added: false })).toThrow(/added is true, or left out/)
+  expect(bad({ ...added, added: 'yes' })).toThrow(/added is true, or left out/)
+  expect(bad({ ...added, at: 'document/main/link "Title"' })).toThrow(/an element the change adds carries no snapshot path/)
+  expect(bad({ ...added, renamedFrom: 'Sort by title' })).toThrow(/an element the change adds was renamed from nothing/)
+  expect(bad({ testId: 'title', added: true })).toThrow(/a test-id reference is never one the change adds/)
+})
+
 test('a plan says which profile it read, and an old plan without it still loads (#431)', () => {
   const base = {
     schemaVersion: PLAN_SCHEMA_VERSION,

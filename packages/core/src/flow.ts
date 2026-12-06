@@ -27,8 +27,10 @@ import { totpCode, totpWindow, windowRemaining } from './totp.js'
  * A role-and-name reference may also say the label the explored snapshot
  * showed before the change renamed it (#504): `name` and `at` are what the
  * head shows, and `renamedFrom` is how the base side reaches the same control.
+ * `added` marks a control the change adds (#503), which no snapshot of the
+ * base showed, so it carries no snapshot path.
  */
-export type FlowElement = { role: string; name: string; at?: string; page?: string; renamedFrom?: string } | { testId: string }
+export type FlowElement = { role: string; name: string; at?: string; page?: string; renamedFrom?: string; added?: true } | { testId: string }
 
 export type FlowAction =
   | { action: 'open'; url: string }

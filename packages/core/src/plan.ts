@@ -808,6 +808,7 @@ function parseFlowElement(value: unknown, base: string): FlowElement {
     if (value.at !== undefined) fail(`${base}.at`, 'a test-id reference carries no snapshot path: a test id needs no repair')
     if (value.page !== undefined) fail(`${base}.page`, 'a test-id reference names no explored page: a snapshot shows roles and names, never a test id')
     if (value.renamedFrom !== undefined) fail(`${base}.renamedFrom`, 'a test-id reference names no label it was renamed from: a test id is no label')
+    if (value.added !== undefined) fail(`${base}.added`, 'a test-id reference is never one the change adds: name the control by its role and the label the change gives it')
     return { testId: nonEmptyString(value.testId, `${base}.testId`, 'test id') }
   }
   if (!hasRole || !hasName)
@@ -843,12 +844,19 @@ function parseFlowElement(value: unknown, base: string): FlowElement {
   const renamedFrom = value.renamedFrom === undefined ? undefined : nonEmptyString(value.renamedFrom, `${base}.renamedFrom`, 'label it was renamed from')
   if (renamedFrom === name)
     fail(`${base}.renamedFrom`, 'renamedFrom names the label the snapshot showed before the change, so it differs from name, the label the change gives it')
+  // A control the change adds (#503): no snapshot of the base showed it, so
+  // it has no path there, and it was not renamed from anything.
+  if (value.added !== undefined && value.added !== true) fail(`${base}.added`, 'added is true, or left out')
+  const added = value.added === true
+  if (added && at !== undefined) fail(`${base}.at`, 'an element the change adds carries no snapshot path: no snapshot showed it')
+  if (added && renamedFrom !== undefined) fail(`${base}.renamedFrom`, 'an element the change adds was renamed from nothing: say added or renamedFrom, not both')
   return {
     role,
     name,
     ...(at === undefined ? {} : { at }),
     ...(page === undefined ? {} : { page }),
     ...(renamedFrom === undefined ? {} : { renamedFrom }),
+    ...(added ? { added: true as const } : {}),
   }
 }
 

@@ -221,3 +221,54 @@ test('a flow that names a control by a label the change only takes away is asked
   await planRun(kept, renamedInputs(moved))
   expect(kept.requests).toHaveLength(1)
 })
+
+// #503: the change adds a "Title" link under "Sort"; the base snapshot has only the column header.
+const TASKS: ExploredPage[] = [{ page: '/tasks', paths: ['document', 'document/main', 'document/main/table "Tasks"/row/columnheader "Title"'] }]
+const SORT_DIFF = [
+  'diff --git a/src/app.js b/src/app.js',
+  '+<p class="filters">Sort: ${order(\'Due date\', \'due\')} ${order(\'Title\', \'title\')}</p>',
+].join('\n')
+const TITLE_LINK = { role: 'link', name: 'Title', page: '/tasks', added: true }
+
+function sortInputs(diff = SORT_DIFF, explored = TASKS): PlanInputs {
+  return { ...inputs(explored), diff, criteria: [{ id: 'c1', text: 'clicking "Title" under "Sort" shows "Book the room" first' }] }
+}
+
+function sortPlan(element: Record<string, unknown>): string {
+  return JSON.stringify({
+    schemaVersion: '1',
+    criteria: [
+      {
+        id: 'c1',
+        text: 'clicking "Title" under "Sort" shows "Book the room" first',
+        checks: [{ kind: 'flow', name: 'sort', actions: [{ action: 'open', url: '/tasks' }, { action: 'click', element }, { action: 'assertText', text: 'Book the room' }] }],
+      },
+    ],
+  })
+}
+
+test('a control the change adds is named with "added", held to the diff and to a snapshot that does not show it yet (#503)', async () => {
+  const runner = new FakeAgentRunner([completed(sortPlan(TITLE_LINK))])
+  const plan = await planRun(runner, sortInputs())
+  expect(runner.requests).toHaveLength(1)
+  expect(plan.criteria[0]?.checks?.[0]).toMatchObject({ actions: [{ action: 'open' }, { action: 'click', element: TITLE_LINK }, { action: 'assertText' }] })
+  expect(runner.requests[0]?.prompt).toContain('"added":true')
+})
+
+test('an added control the diff does not add, or the snapshot already shows, is corrected once and then unplannable (#503)', async () => {
+  const shown: ExploredPage[] = [{ page: '/tasks', paths: [...TASKS[0]!.paths, 'document/main/link "Title"'] }]
+  for (const [diff, explored, said] of [
+    ['diff --git a/src/app.js b/src/app.js\n+<p>Sort: Due date</p>', TASKS, 'the change adds no line that holds "Title"'],
+    [SORT_DIFF, shown, 'the snapshot of /tasks already shows a link "Title"'],
+  ] as const) {
+    const corrected = new FakeAgentRunner([completed(sortPlan(TITLE_LINK)), completed(sortPlan(TITLE_LINK))])
+    const plan = await planRun(corrected, sortInputs(diff, explored as ExploredPage[]))
+    expect(corrected.requests, said).toHaveLength(2)
+    expect(corrected.requests[1]?.prompt, said).toContain(said)
+    expect((plan.criteria[0] as { unplannable?: string }).unplannable, said).toContain(said)
+  }
+  // A page that was never snapshotted may be one the change adds, so only the diff holds it.
+  const fresh = new FakeAgentRunner([completed(sortPlan({ ...TITLE_LINK, page: '/tasks/sorted' }))])
+  await planRun(fresh, sortInputs())
+  expect(fresh.requests).toHaveLength(1)
+})
