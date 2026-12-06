@@ -51,7 +51,61 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The build qare's own unit-test check runs (#523). The executing job
+  # installs and builds nothing and reaches nothing outside the run, so the
+  # pull request's workspace is built here, the way CI's verify job builds
+  # it, and handed to execute through the pipeline's artefacts input (#75):
+  # one tar of the tree, node_modules and dist included, with a manifest of
+  # the sources it was built from, which the check holds to the checkout's.
+  # This job runs pull request code, so it holds no secret and reads only the
+  # repository. A pull request whose workspace does not build fails this job,
+  # and its QARE run still goes ahead with no build handed over.
+  build:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      # pnpm as package.json names it (#310), held to that version, as in CI.
+      - name: Enable the pnpm package.json names
+        shell: bash
+        run: |
+          set -euo pipefail
+          COREPACK_HOME="$(mktemp -d "$RUNNER_TEMP/qare-corepack.XXXXXX")"
+          export COREPACK_HOME
+          printf 'COREPACK_HOME=%s\n' "$COREPACK_HOME" >> "$GITHUB_ENV"
+          corepack enable
+          wanted="$(jq -r '.packageManager // empty' package.json)"
+          wanted="${wanted%%+*}"
+          found="pnpm@$(pnpm --version)"
+          if [ "$found" != "$wanted" ]; then
+            echo "::error::corepack resolved $found, and package.json names ${wanted:-no package manager}"
+            exit 1
+          fi
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Pack the built workspace
+        run: node .qa/checks/pack-workspace.mjs qare-artefacts/workspace.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qare-workspace
+          path: qare-artefacts/
+          retention-days: 3
+          # Already gzipped.
+          compression-level: 0
+
   qare:
+    # After the build, whatever became of it: a pull request whose workspace
+    # did not build is still checked, with no build handed over (#523).
+    needs: build
+    if: ${{ !cancelled() }}
     # The ceiling for the called jobs, each of which declares only what it
     # needs: judge writes the qa-assets branch, the check run and the comment,
     # report reads the run's jobs, and execute holds contents: read alone.
@@ -69,11 +123,15 @@ jobs:
       # The proxy reports no window, so nare would fall back to 32000 (#391):
       # Claude Haiku models take 200000 tokens of context.
       nare-context-window: '200000'
-      # The planner's copy of the diff keeps the change's source and spec
-      # and leaves these out, so its prompt stays well inside the window
-      # above. The prompt reaches nare by file (#401), so no argument size
+      # The planner's copy of the diff keeps the change's source, tests and
+      # spec and leaves these out, so its prompt stays well inside the window
+      # above. The tests stay in (#523): they are what the unit-test check
+      # names. The prompt reaches nare by file (#401), so no argument size
       # bounds it; the context window does.
-      planner-diff-exclude: packages/*/test/* .agents .claude
+      planner-diff-exclude: .agents .claude
+      # The build the unit-test check runs (#523), when the build job made
+      # one; execute downloads it into qare-artefacts/.
+      artefacts: ${{ needs.build.result == 'success' && 'qare-workspace' || '' }}
       # Findings on main (#154, #363): run the suites the ledger names for
       # its active criteria, file what fails for the fallback in
       # .qa/config.yml, and record each pass on qa-assets (#295) for the

@@ -1436,6 +1436,15 @@ build of it and runs the pipeline's own execute step against them on every
 change (`scripts/client-provision.sh`). The `artefacts` input itself is a
 plain artifact download and is not exercised there.
 
+The download is not only for a client build: whatever lands in
+`qare-artefacts/` is part of the checkout the run's checks read. qare's own
+QARE workflow uses it to run its unit tests (#523): a `build` job installs
+and builds the pull request's workspace and uploads it as one tar with a
+manifest of the sources it was built from, and the profile's contained
+`unit-test` command unpacks it in the command cell, holds it to the
+checkout's files and runs one vitest file. The executing job still installs
+nothing and reaches nothing outside the run.
+
 ## Profiles whose application sends mail
 
 A mail check reads from the source the profile declares, and locally that is
