@@ -43,8 +43,7 @@ command: no network and a read-only checkout.
   mark the criterion unplannable naming the file and the program it needs.
   Files known to: in core `base-checkout`, `base-side`, `cache`,
   `client-run`, `command-run`, `ledger`, `readiness` and
-  `qa-unit-test-check` (the unit-test command's own tests, which build a git
-  repository); in cli
+  `qa-pack-workspace` (the build job's pack, which reads git); in cli
   `ledger-command`, `pipeline-defaults`, `pipeline-explore`,
   `pipeline-main-lane`, `pipeline-pr-profile`, `pipeline-publishing`,
   `pipeline-runner-safety`, `pipeline-summaries`, `run-cache`,

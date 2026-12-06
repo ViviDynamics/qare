@@ -1,20 +1,31 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, test } from 'vitest'
 import { runCommandCheck } from '../src/run.js'
 
-// qare's own unit-test check (#523): the build job packs the built workspace
-// with pack-workspace.mjs, and unit-test.mjs runs one vitest file from it in
-// the command cell. Each test makes a small repository with a package whose
-// node_modules/vitest is this checkout's own vitest, packs it as the build
-// job does, and runs the check as the run would.
+// qare's own unit-test check (#523): unit-test.mjs runs one vitest file in
+// the command cell from the build the build job packed. Each test makes a
+// small tree with a package whose node_modules/vitest is this checkout's own
+// vitest, packs it in the shape pack-workspace.mjs writes (the tree, and a
+// manifest of its files' hashes, made with the same hashOf), and runs the
+// check as the run would. Nothing here needs git, so this file runs in the
+// image the check runs in; pack-workspace.mjs itself, which reads git, is
+// held by qa-pack-workspace.test.ts.
 
 const checks = fileURLToPath(new URL('../../../.qa/checks/', import.meta.url))
 const vitest = realpathSync(fileURLToPath(new URL('../node_modules/vitest', import.meta.url)))
 const COMMAND = 'node -- .qa/checks/unit-test.mjs'
+const COMMIT = 'c0ffee'.padEnd(40, '0')
+// The profile's own module, a plain one with no declarations: the build's
+// place, the manifest's name and the hash both sides use.
+const { BUILD, MANIFEST, hashOf } = (await import(new URL('workspace-manifest.mjs', `file://${checks}`).href)) as {
+  BUILD: string
+  MANIFEST: string
+  hashOf: (root: string, path: string) => string
+}
 const made: string[] = []
 
 afterEach(() => {
@@ -28,33 +39,42 @@ test('sum of nothing is zero', () => expect(sum()).toBe(0))
 test('sum keeps a negative', () => expect(sum(-1, 1)).toBe(0))
 `
 
-/** A repository with packages/demo (a source file and its tests), committed, as the build job checks it out. */
+/** A tree with packages/demo (a source file and its tests), as the build job checks it out. */
 function repository(): string {
   const repo = mkdtempSync(join(tmpdir(), 'qare-unit-repo-'))
   made.push(repo)
   mkdirSync(join(repo, '.qa', 'checks'), { recursive: true })
-  for (const script of ['unit-test.mjs', 'pack-workspace.mjs', 'workspace-manifest.mjs']) cpSync(join(checks, script), join(repo, '.qa', 'checks', script))
+  for (const script of ['unit-test.mjs', 'workspace-manifest.mjs']) cpSync(join(checks, script), join(repo, '.qa', 'checks', script))
   mkdirSync(join(repo, 'packages', 'demo', 'src'), { recursive: true })
   mkdirSync(join(repo, 'packages', 'demo', 'test'), { recursive: true })
   writeFileSync(join(repo, 'packages', 'demo', 'package.json'), '{ "name": "demo", "type": "module" }\n')
   writeFileSync(join(repo, 'packages', 'demo', 'src', 'sum.ts'), 'export const sum = (...values: number[]): number => values.reduce((a, b) => a + b, 0)\n')
   writeFileSync(join(repo, 'packages', 'demo', 'test', 'sum.test.ts'), SUM_TESTS)
-  writeFileSync(join(repo, '.gitignore'), 'node_modules/\nqare-artefacts/\n')
-  git(repo, 'init', '-q')
-  git(repo, 'add', '-A')
-  git(repo, '-c', 'user.name=t', '-c', 'user.email=t@example.test', 'commit', '-q', '-m', 'demo')
   return repo
 }
 
-function git(repo: string, ...args: string[]): string {
-  return execFileSync('git', args, { cwd: repo, encoding: 'utf8' })
+/** Every file of the tree as a repository path, as git would list it tracked. */
+function filesOf(root: string, relative = ''): string[] {
+  return readdirSync(join(root, relative), { withFileTypes: true }).flatMap((entry) => {
+    const path = relative === '' ? entry.name : `${relative}/${entry.name}`
+    if (entry.name === 'node_modules' || entry.name === 'qare-artefacts') return []
+    return entry.isDirectory() ? filesOf(root, path) : [path]
+  })
 }
 
-/** What the build job does after install and build: the package's node_modules, then the pack. */
-function pack(repo: string): string {
+/**
+ * What the build job hands over, after install and build: the package's
+ * node_modules beside the tree, packed with a manifest of the tree's files.
+ */
+function pack(repo: string): void {
   mkdirSync(join(repo, 'packages', 'demo', 'node_modules'), { recursive: true })
   symlinkSync(vitest, join(repo, 'packages', 'demo', 'node_modules', 'vitest'))
-  return execFileSync(process.execPath, ['.qa/checks/pack-workspace.mjs', 'qare-artefacts/workspace.tar.gz'], { cwd: repo, encoding: 'utf8' })
+  const files = Object.fromEntries(filesOf(repo).map((path) => [path, hashOf(repo, path)]))
+  const staging = mkdtempSync(join(tmpdir(), 'qare-unit-pack-'))
+  made.push(staging)
+  writeFileSync(join(staging, MANIFEST), JSON.stringify({ commit: COMMIT, files }))
+  mkdirSync(join(repo, 'qare-artefacts'), { recursive: true })
+  execFileSync('tar', ['-czf', join(repo, BUILD), '--exclude=./qare-artefacts', '-C', repo, '.', '-C', staging, MANIFEST], { env: { ...process.env, COPYFILE_DISABLE: '1' } })
 }
 
 /** The check as the run spawns it, in the checkout: the raw tree, with no node_modules of its own. */
@@ -63,21 +83,6 @@ function check(repo: string, ...args: string[]): { code: number | null; stdout: 
   const ran = spawnSync(process.execPath, ['--', '.qa/checks/unit-test.mjs', ...args], { cwd: repo, encoding: 'utf8' })
   return { code: ran.status, stdout: ran.stdout, stderr: ran.stderr }
 }
-
-test('the build job packs the tree with a manifest of the commit it built', () => {
-  const repo = repository()
-  const said = pack(repo)
-  const commit = git(repo, 'rev-parse', 'HEAD').trim()
-  expect(said).toContain(`packed ${commit}`)
-  const listed = execFileSync('tar', ['-tzf', join(repo, 'qare-artefacts', 'workspace.tar.gz')], { encoding: 'utf8' }).split('\n')
-  expect(listed).toContain('.qare-build.json')
-  expect(listed).toContain('./packages/demo/node_modules/vitest')
-  expect(listed.some((entry) => entry.startsWith('./.git/') || entry.startsWith('./qare-artefacts'))).toBe(false)
-  const manifest = JSON.parse(execFileSync('tar', ['-xzOf', join(repo, 'qare-artefacts', 'workspace.tar.gz'), '.qare-build.json'], { encoding: 'utf8' }))
-  expect(manifest.commit).toBe(commit)
-  expect(Object.keys(manifest.files)).toContain('packages/demo/src/sum.ts')
-  expect(manifest.files['packages/demo/src/sum.ts']).toMatch(/^[0-9a-f]{64}$/)
-})
 
 test('the check runs the named file from the build and prints vitest’s report on stdout', { timeout: 60000 }, () => {
   const repo = repository()
@@ -93,14 +98,13 @@ test('the check runs the named file from the build and prints vitest’s report 
     'passed sum of nothing is zero',
     'passed sum keeps a negative',
   ])
-  expect(ran.stderr).toContain(`the build of commit ${git(repo, 'rev-parse', 'HEAD').trim()} matches the checkout's`)
+  expect(ran.stderr).toContain(`the build of commit ${COMMIT} matches the checkout's`)
   expect(ran.stderr).toContain('sum adds two numbers')
 })
 
 test('a failing test fails the check, with the report showing which', { timeout: 60000 }, () => {
   const repo = repository()
   writeFileSync(join(repo, 'packages', 'demo', 'src', 'sum.ts'), 'export const sum = (...values: number[]): number => values.reduce((a, b) => a * b, 0)\n')
-  git(repo, '-c', 'user.name=t', '-c', 'user.email=t@example.test', 'commit', '-q', '-am', 'broken')
   pack(repo)
   const ran = check(repo, 'packages/demo/test/sum.test.ts', 'adds')
   expect(ran.code).toBe(1)
@@ -173,8 +177,6 @@ test('reads the tree', () => expect(execFileSync('git', ['status'], { encoding: 
 test('needs nothing', () => expect(1).toBe(1))
 `,
   )
-  git(repo, 'add', '-A')
-  git(repo, '-c', 'user.name=t', '-c', 'user.email=t@example.test', 'commit', '-q', '-m', 'tree')
   pack(repo)
   const ran = check(repo, 'packages/demo/test/tree.test.ts', 'tree')
   expect(ran.code).toBe(0)
