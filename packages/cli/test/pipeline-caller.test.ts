@@ -23,6 +23,8 @@ interface Step {
 }
 interface Job {
   name?: string
+  if?: string
+  needs?: string | string[]
   'runs-on'?: unknown
   permissions?: Permissions
   steps?: Step[]
@@ -474,9 +476,9 @@ test("qare's own workflow calls the pipeline it ships", () => {
   // issue_comment is the reply to an advisory finding (#150): it runs the
   // advisory job alone. schedule runs the main lane alone (#363).
   expect(Object.keys(caller.on).sort()).toEqual(['issue_comment', 'pull_request', 'push', 'schedule', 'workflow_dispatch'])
-  const jobs = Object.entries(caller.jobs)
-  expect(jobs).toHaveLength(1)
-  const [, job] = jobs[0] as [string, Job]
+  // The pipeline's caller, and the build qare's own unit-test check runs (#523).
+  expect(Object.keys(caller.jobs).sort()).toEqual(['build', 'qare'])
+  const job = caller.jobs.qare as Job
   // The file in this tree, so a change to the pipeline is checked by its own
   // pull request rather than by the next release.
   expect(job.uses).toBe(`./${PIPELINE}`)
@@ -500,6 +502,35 @@ test("qare's own workflow calls the pipeline it ships", () => {
   // qare is public: its own jobs stay on the default, GitHub-hosted runners.
   expect(Object.keys(job.with ?? {})).not.toContain('runs-on')
   expect(readFileSync(join(repoRoot, '.github/workflows/qare.yml'), 'utf8')).not.toContain('self-hosted')
+})
+
+test("qare's own build job builds the pull request's workspace holding no secret, and hands it to execute (#523)", () => {
+  const caller = load('.github/workflows/qare.yml')
+  const build = caller.jobs.build as Job
+  const job = caller.jobs.qare as Job
+  // Pull request code: only on a pull request, reading the repository and nothing more.
+  expect(build.if).toBe("github.event_name == 'pull_request'")
+  expect(build.permissions).toEqual({ contents: 'read' })
+  expect(build['runs-on']).toBe('ubuntu-latest')
+  expect(JSON.stringify(build)).not.toContain('secrets.')
+  const steps = build.steps ?? []
+  const checkout = steps.find((step) => step.uses?.startsWith('actions/checkout@'))
+  expect(checkout?.with?.['persist-credentials']).toBe(false)
+  expect(checkout?.with?.ref, 'the commit execute checks out').toBeUndefined()
+  const runs = steps.map((step) => step.run ?? '')
+  expect(runs).toContain('pnpm install --frozen-lockfile')
+  expect(runs).toContain('pnpm build')
+  expect(runs).toContain('node .qa/checks/pack-workspace.mjs qare-artefacts/workspace.tar.gz')
+  const upload = steps.find((step) => step.uses?.startsWith('actions/upload-artifact@'))
+  expect(upload?.with).toMatchObject({ name: 'qare-workspace', path: 'qare-artefacts/' })
+  // The caller runs after the build whatever became of it, and hands the
+  // build over only when there is one: a workspace that does not build
+  // still gets its QARE run, with no build.
+  expect(job.needs).toBe('build')
+  expect(job.if).toBe('${{ !cancelled() }}')
+  expect(job.with?.artefacts).toBe("${{ needs.build.result == 'success' && 'qare-workspace' || '' }}")
+  // The planner sees the tests a change adds: they are what the check names.
+  expect(String(job.with?.['planner-diff-exclude']).split(/\s+/)).not.toContain('packages/*/test/*')
 })
 
 test('the documented caller fits the interface and pins the current release', () => {
