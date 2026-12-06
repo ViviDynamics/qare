@@ -2469,6 +2469,8 @@ jobs:
             -e QARE_APP_TOKEN_EXPIRES_AT \
             -e QARE_GITHUB_TOKEN \
             -e GITHUB_REPOSITORY \
+            -e GITHUB_RUN_ID \
+            -e GITHUB_RUN_ATTEMPT \
             -v "$PWD:$PWD" -w "$PWD" \
             --entrypoint node \
             "$IMAGE_REF" /opt/qare/lib/packages/action/dist/index.js post-evidence \
@@ -3838,6 +3840,8 @@ jobs:
             -e QARE_APP_TOKEN_EXPIRES_AT \
             -e QARE_GITHUB_TOKEN \
             -e GITHUB_REPOSITORY \
+            -e GITHUB_RUN_ID \
+            -e GITHUB_RUN_ATTEMPT \
             -v "$PWD:$PWD" -w "$PWD" \
             --entrypoint node \
             "$IMAGE_REF" /opt/qare/lib/packages/action/dist/index.js main-findings \

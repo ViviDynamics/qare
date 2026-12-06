@@ -417,6 +417,50 @@ test('a rerun of the same commit writes under its own run path', async () => {
   expect(secondUrl).not.toBe(firstUrl)
 })
 
+// #486: the publish step runs post-evidence in the image, which knows the
+// workflow run only from the environment it is handed. Each attempt writes
+// its screenshots under its own run id and attempt, and a later attempt of
+// the same head on the same day leaves the earlier one's files as they were.
+test('post-evidence files screenshots under the workflow run id and attempt in its environment, one path per attempt (#486)', async () => {
+  const saved = { id: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT, token: process.env.QARE_TEST_TOKEN }
+  process.env.QARE_TEST_TOKEN = FAKE_TOKEN
+  const base = ['--pr', '12', '--sha', SHA, '--repository', 'octocat/qare', '--api-root', fake.url, '--token-env', 'QARE_TEST_TOKEN']
+  const restore = (name: string, value: string | undefined): void => {
+    if (value === undefined) delete process.env[name]
+    else process.env[name] = value
+  }
+  try {
+    const dir = await evidenceDirWith({ 'checks/export-csv/1/final.png': 'png bytes' })
+    const result = await resultFile(WITH_SCREENSHOT)
+    const pathsOnBranch = (): string[] => {
+      const head = fake.refs.get('refs/heads/qa-assets') ?? ''
+      return (fake.trees.get(fake.commits.get(head)?.tree ?? '') ?? []).map((entry) => entry.path).filter((path) => path.startsWith('runs/'))
+    }
+    process.env.GITHUB_RUN_ID = '4711'
+    process.env.GITHUB_RUN_ATTEMPT = '1'
+    expect(await main(['post-evidence', '--result', result, '--evidence', dir, ...base], capture().writer, capture().writer)).toBe(0)
+    const first = pathsOnBranch()
+    expect(first).toHaveLength(1)
+    expect(first[0]).toMatch(new RegExp(`^runs/\\d{4}-\\d{2}-\\d{2}/${SHA}/4711-1/checks/export-csv/1/final\\.png$`))
+    expect(first[0]).not.toContain('unidentified-run')
+
+    process.env.GITHUB_RUN_ATTEMPT = '2'
+    expect(await main(['post-evidence', '--result', result, '--evidence', dir, ...base], capture().writer, capture().writer)).toBe(0)
+    const second = pathsOnBranch()
+    expect(second).toHaveLength(2)
+    expect(second).toContain(first[0])
+    expect(second.find((path) => path !== first[0])).toContain(`/${SHA}/4711-2/checks/export-csv/1/final.png`)
+    // The first attempt's file is the blob it pushed, untouched by the second.
+    const head = fake.refs.get('refs/heads/qa-assets') ?? ''
+    const entry = (fake.trees.get(fake.commits.get(head)?.tree ?? '') ?? []).find((kept) => kept.path === first[0])
+    expect(fake.blobs.get(entry?.sha ?? '')?.toString('utf8')).toBe('png bytes')
+  } finally {
+    restore('GITHUB_RUN_ID', saved.id)
+    restore('GITHUB_RUN_ATTEMPT', saved.attempt)
+    restore('QARE_TEST_TOKEN', saved.token)
+  }
+})
+
 test('a png listed but not on disk is named, never pushed and never linked', async () => {
   const dir = await evidenceDirWith({ 'checks/export-csv/1/stdout.txt': 'log' })
   const pusher = new GitHubQaAssetsPusher(client, SHA, { runId: '42', today: () => '2026-09-25' })
