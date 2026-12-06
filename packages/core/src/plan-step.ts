@@ -8,7 +8,7 @@ import type { ProfileCommand } from './profile.js'
 import { sumUsage, type ModelUsage } from './metrics.js'
 import { FLOW_ACTION_KINDS, PLAN_SCHEMA_VERSION, parsePlan, type Plan, type PlanBatchTiming } from './plan.js'
 import { placeholderValue, shellCharacter, tokenFillsTemplate } from './run.js'
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, statSync } from 'node:fs'
 import { relative, resolve } from 'node:path'
 import { redactText, redactionRules, type ProfileRedaction, type RedactionRule } from './redact.js'
 import { suiteFilterViolation } from './suite-filter.js'
@@ -395,6 +395,76 @@ function suiteFilterGap(plan: Plan, inputs: PlanInputs): string | undefined {
         return `${where}: suite ${check.suite} takes a filter ({{${declared.filter}}}), so the check must name the test or path it runs`
       const violation = check.filter === undefined ? undefined : suiteFilterViolation(check.filter)
       if (violation !== undefined) return `${where}: ${violation}`
+    }
+  }
+  return undefined
+}
+
+/**
+ * Whether a suite's filter is the runner's own argument (#504): its
+ * placeholder is the whole token, and the token before it is not an option
+ * that takes a value (`-t`, `--grep`). Test runners read such an argument as
+ * a test file, or as a pattern over test file paths, never as a test name.
+ */
+function filterIsOperand(suite: PlanSuite & { filter: string }): boolean {
+  const own = tokens(suite.command ?? '')
+  const at = own.indexOf(`{{${suite.filter}}}`)
+  if (at <= 0) return false
+  const before = own[at - 1]!
+  return !(before.startsWith('-') && !before.includes('='))
+}
+
+/** At most this many paths are read from the checkout to hold a filter to (#504). */
+const FILTER_PATH_LIMIT = 20000
+
+/** The files and directories of the checkout, relative to it, leaving out installed and version-control trees. */
+function checkoutPaths(root: string): string[] {
+  const paths: string[] = []
+  const walk = (dir: string, prefix: string): void => {
+    let entries
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      if (paths.length >= FILTER_PATH_LIMIT) return
+      if (entry.isDirectory() && (entry.name === 'node_modules' || entry.name === '.git')) continue
+      const path = prefix === '' ? entry.name : `${prefix}/${entry.name}`
+      paths.push(path)
+      if (entry.isDirectory()) walk(resolve(dir, entry.name), path)
+    }
+  }
+  walk(root, '')
+  return paths
+}
+
+/**
+ * A suite check whose filter the runner takes as its own argument, and which
+ * names no file the checkout or the change carries (#504): node's test runner,
+ * handed a test name there, exits 1 having found nothing to run. A nudge, not
+ * a refusal: some runners read that argument as a test name, so the answer to
+ * it stands either way. A filter written as a pattern (* ? [ or ^) is left alone.
+ */
+function filterPathGap(plan: Plan, inputs: PlanInputs): string | undefined {
+  if (inputs.repoPath === undefined) return undefined
+  let known: string[] | undefined
+  for (const criterion of plan.criteria) {
+    if (!('checks' in criterion)) continue
+    for (const check of criterion.checks) {
+      if (check.kind !== 'flow' || check.suite === undefined || check.filter === undefined) continue
+      const declared = (inputs.suites ?? []).find((suite) => suiteName(suite) === check.suite)
+      if (declared === undefined || !takesFilter(declared) || !filterIsOperand(declared)) continue
+      if (/[*?[\]^$]/.test(check.filter)) continue
+      // A file:line or a file::test names the file before it.
+      const file = check.filter.split('::')[0]!.replace(/:\d+$/, '')
+      known ??= [...checkoutPaths(inputs.repoPath), ...(inputs.runInputs?.paths ?? [])]
+      if (known.some((path) => path === file || path.startsWith(`${file}/`) || path.includes(file))) continue
+      return (
+        `criterion ${criterion.id} flow check "${check.name}" runs the filter ${check.filter}, which suite ${check.suite} passes as its own argument, ` +
+        'where a test runner reads a test file or a pattern over test file paths, and no file the checkout or the change carries matches it: ' +
+        'name the test file that covers the criterion, or keep the filter if this runner reads a test name there'
+      )
     }
   }
   return undefined
@@ -2354,7 +2424,7 @@ async function planTurns(
     }
     // A nudge, not a refusal (#414), and last, so it never spends the one
     // correction a refusing gap needs: on the last attempt the answer stands.
-    const nudges = attempt === 0 ? [unnamedFilteredSuiteGap(plan, inputs), presenceOnlyOrderGap(plan, inputs), removedLabelGap(plan, inputs)].filter((nudge): nudge is string => nudge !== undefined) : []
+    const nudges = attempt === 0 ? [unnamedFilteredSuiteGap(plan, inputs), presenceOnlyOrderGap(plan, inputs), removedLabelGap(plan, inputs), filterPathGap(plan, inputs)].filter((nudge): nudge is string => nudge !== undefined) : []
     if (nudges.length > 0) {
       correction = nudges.map((nudge) => `${nudge}.`).join(' ')
       nudged = plan

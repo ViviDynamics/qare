@@ -93,3 +93,54 @@ for (const [label, bad, reason] of [
     await expect(planRun(stubborn, INPUTS)).rejects.toThrow(PlanStepError)
   })
 }
+
+// #504: node's test runner takes the filter as its own argument, a file, and a test name there runs nothing.
+const NODE_UNIT = 'docker compose -p qare-{{run.id}} -f compose.qa.yaml exec -T web node --test --test-reporter=junit {{test}}'
+
+async function checkout(): Promise<string> {
+  const { mkdtemp, mkdir, writeFile } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const root = await mkdtemp(join(tmpdir(), 'qare-filter-paths-'))
+  await mkdir(join(root, 'test'), { recursive: true })
+  await writeFile(join(root, 'test', 'web.test.js'), '')
+  await mkdir(join(root, 'node_modules', 'x'), { recursive: true })
+  await writeFile(join(root, 'node_modules', 'x', 'Log.out.button.js'), '')
+  return root
+}
+
+function nodeInputs(repoPath: string, command = NODE_UNIT): PlanInputs {
+  return {
+    criteria: [CRITERIA[0]],
+    diff: 'diff --git a/test/header.test.js b/test/header.test.js',
+    runInputs: { paths: ['test/header.test.js', '.qa'] },
+    repoPath,
+    suites: [{ name: 'unit', kind: 'command', command, filter: 'test' }],
+    noBrowser: { flavour: 'core' },
+  }
+}
+
+const one = (filter: string): string =>
+  JSON.stringify({ schemaVersion: '1', criteria: [{ id: 'c1', text: CRITERIA[0].text, checks: [{ kind: 'flow', name: 'unit', suite: 'unit', filter }] }] })
+
+test('a filter a suite passes as its own argument that matches no file of the checkout or the change is asked about once (#504)', async () => {
+  const repoPath = await checkout()
+  const runner = new FakeAgentRunner([completed(one('Log.out.button')), completed(one('Log.out.button'))])
+  const plan = await planRun(runner, nodeInputs(repoPath))
+  expect(runner.requests).toHaveLength(2)
+  expect(runner.requests[1]?.prompt).toContain('the filter Log.out.button, which suite unit passes as its own argument')
+  expect(runner.requests[1]?.prompt).toContain('no file the checkout or the change carries matches it')
+  // A nudge: the second answer stands.
+  expect(plan.criteria[0]).toMatchObject({ checks: [{ suite: 'unit', filter: 'Log.out.button' }] })
+
+  // A file of the checkout, one the change adds, a directory, a part of a path and a file:line all match.
+  for (const filter of ['test/web.test.js', 'test/header.test.js', 'test', 'web.test', 'test/web.test.js:12']) {
+    const fine = new FakeAgentRunner([completed(one(filter))])
+    await planRun(fine, nodeInputs(repoPath))
+    expect(fine.requests, filter).toHaveLength(1)
+  }
+  // A filter given to an option (-t, --grep) is a test name, which is not held to the paths.
+  const named = new FakeAgentRunner([completed(one('Log.out.button'))])
+  await planRun(named, nodeInputs(repoPath, 'npx vitest run -t {{test}} --reporter=json'))
+  expect(named.requests).toHaveLength(1)
+})
