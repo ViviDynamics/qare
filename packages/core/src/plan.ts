@@ -629,8 +629,25 @@ export function parseToolAssertions(value: unknown, base: string): ToolAssertion
  */
 export function parseFlowActions(value: unknown, base: string, extraFlowActions: readonly string[] = []): FlowActionStep[] {
   if (!Array.isArray(value)) fail(base, 'actions must be an array of typed actions')
-  return value.map((entry, index) => parseFlowAction(entry, `${base}[${index}]`, extraFlowActions))
+  const actions = value.map((entry, index) => parseFlowAction(entry, `${base}[${index}]`, extraFlowActions))
+  // An absence read off a page nothing was seen on yet holds for a page still
+  // rendering (#503): it follows an assertion that the page shows something,
+  // with nothing that acts on the page between them.
+  let seen = false
+  for (const [index, action] of actions.entries()) {
+    if (POSITIVE_ASSERTIONS.includes(action.action)) seen = true
+    else if (action.action === 'assertAbsent' && !seen)
+      fail(
+        `${base}[${index}]`,
+        'an assertAbsent follows an assertion that the page shows something (assertText, assertElement, assertOrder or waitFor), with nothing that acts on the page between them: a page that has not rendered holds no text at all',
+      )
+    else if (action.action !== 'assertAbsent' && action.action !== 'assertUrl' && action.action !== 'capture') seen = false
+  }
+  return actions
 }
+
+/** The assertions that show the page has rendered something (#503). */
+const POSITIVE_ASSERTIONS: readonly string[] = ['assertText', 'assertElement', 'assertOrder', 'waitFor']
 
 export const FLOW_ACTION_KINDS = [
   'open',
@@ -642,6 +659,7 @@ export const FLOW_ACTION_KINDS = [
   'assertElement',
   'assertUrl',
   'assertOrder',
+  'assertAbsent',
   'capture',
   'totp',
   'backupCode',
@@ -773,6 +791,12 @@ function parseFlowAction(value: unknown, base: string, extraFlowActions: readonl
         }
       }
       return { action: 'assertOrder', role, names, ...(within === undefined ? {} : { within }), ...(position === undefined ? {} : { position }) }
+    }
+    case 'assertAbsent': {
+      // A text no node of the page holds (#503), of one role or of any.
+      const text = nonEmptyString(value.text, `${base}.text`, 'text that must not be on the page')
+      const role = value.role === undefined ? undefined : nonEmptyString(value.role, `${base}.role`, 'role of the nodes the text must not be in')
+      return { action: 'assertAbsent', text, ...(role === undefined ? {} : { role }) }
     }
     case 'capture':
       return { action: 'capture' }

@@ -1265,6 +1265,14 @@ function prompt(inputs: PlanInputs, correction?: string): string {
                 'criterion names a place ("the first row"), give the position too, or a list that kept those two in order behind another passes.',
               ]
             : []),
+          ...(flowActionKinds.includes('assertAbsent')
+            ? [
+                'assertAbsent asserts no node of the page holds a text, judged by the harness from the page\'s accessibility snapshot:',
+                '{"action":"assertAbsent","text":"Sign out"}, with "role":"button" beside it to look only at nodes of that role. It follows an assertion that',
+                `the page shows something (${['assertText', 'assertElement', 'assertOrder', 'waitFor'].filter((kind) => flowActionKinds.includes(kind)).join(', ')}), with nothing that acts on the page between them, so the page it`,
+                'reads has rendered. A criterion that says one text replaces another ("X where it showed Y", "X instead of Y") asserts X there and Y absent.',
+              ]
+            : []),
           'A totp action types the second-factor code the harness generates from the profile\'s seeded login.totp secret:',
           '{"action":"totp","element":{"role":"textbox","name":"Verification code"}}. A backupCode action types the profile\'s seeded',
           'backup code the same way. Never write a secret, a code or a recovery value into the plan: the profile seeds them.',

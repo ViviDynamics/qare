@@ -56,6 +56,8 @@ export type FlowAction =
    * here from the driver's snapshot. A failed assert is a failed check.
    */
   | ({ action: 'assertOrder' } & OrderAssertion)
+  /** Asserts no node of the page holds a text (#503), judged from the snapshot. */
+  | ({ action: 'assertAbsent' } & AbsenceAssertion)
   /** Takes a screenshot of the page as it stands, as evidence (#70). */
   | { action: 'capture' }
   /** Types the code the harness generates from the profile's seeded secret (#64). */
@@ -80,13 +82,22 @@ export type FlowAction =
  */
 export function atBaseLabels(actions: readonly FlowAction[]): FlowAction[] {
   return actions.map((action) => {
-    if (action.action === 'assertElement' || !('element' in action)) return action
+    if (action.action.startsWith('assert') || !('element' in action)) return action
     const element = action.element
     if ('testId' in element || element.renamedFrom === undefined) return action
     const { renamedFrom, ...head } = element
     const base: FlowElement = { ...head, name: renamedFrom, ...(head.at === undefined ? {} : { at: withTerminalName(head.at, renamedFrom) }) }
     return { ...action, element: base } as FlowAction
   })
+}
+
+/**
+ * What an `assertAbsent` holds the page to (#503): no node, of `role` when
+ * it names one, whose accessible name, inline text or value holds `text`.
+ */
+export interface AbsenceAssertion {
+  text: string
+  role?: string
 }
 
 /**
@@ -316,6 +327,7 @@ const KNOWN_KINDS: readonly string[] = [
   'assertElement',
   'assertUrl',
   'assertOrder',
+  'assertAbsent',
   'capture',
   'totp',
   'backupCode',
@@ -338,6 +350,14 @@ const RECORDING = 'recording.png'
 /** How long an `assertUrl` waits for a redirect to settle, as the drivers' own assertions do (#236). */
 const DEFAULT_ASSERT_TIMEOUT_MS = 5_000
 const DEFAULT_POLL_INTERVAL_MS = 100
+
+/** An `assertAbsent` the page did not meet (#503): where the text still is. */
+class FlowAbsenceAssertError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'FlowAbsenceAssertError'
+  }
+}
 
 /** An `assertOrder` the page did not meet (#498): what failed, with the order it read. */
 class FlowOrderAssertError extends Error {
@@ -449,6 +469,30 @@ function isHeaderRow(node: SnapshotNode): boolean {
 
 function copySubtree(node: SnapshotNode): SnapshotNode {
   return { ...node, states: { ...node.states }, children: node.children.map(copySubtree) }
+}
+
+/** How an `assertAbsent` reads, in the action log and its reason (#503). */
+export function describeAbsence(assertion: AbsenceAssertion): string {
+  return `the text ${JSON.stringify(assertion.text)} is not on the page${assertion.role === undefined ? '' : ` in a ${assertion.role}`}`
+}
+
+/**
+ * The nodes that hold an absent text (#503), in document order: of the role
+ * when one is named, matching the node's accessible name, inline text or value
+ * in part, with case and spacing aside, as a driver reference matches a name.
+ * The document itself and a node's properties (`/url`) are not nodes of the page.
+ */
+export function absenceMatches(root: SnapshotNode, assertion: AbsenceAssertion): SnapshotNode[] {
+  const wanted = folded(assertion.text)
+  const found: SnapshotNode[] = []
+  const walk = (node: SnapshotNode, isRoot: boolean): void => {
+    if (!isRoot && !node.role.startsWith('/') && (assertion.role === undefined || node.role === assertion.role)) {
+      if ([node.name, node.text, node.value].some((held) => held !== undefined && folded(held).includes(wanted))) found.push(node)
+    }
+    for (const child of node.children) walk(child, false)
+  }
+  walk(root, true)
+  return found
 }
 
 /**
@@ -569,6 +613,8 @@ function describeAction(action: FlowAction, index: number): string {
       return `action ${index}: assert the page is at ${describeUrlAssertion(action)}`
     case 'assertOrder':
       return `action ${index}: assert ${describeOrderAssertion(action)}`
+    case 'assertAbsent':
+      return `action ${index}: assert ${describeAbsence(action)}`
     case 'capture':
       return `action ${index}: capture a screenshot`
     case 'totp':
@@ -798,6 +844,26 @@ export async function runFlowCheck(opts: FlowCheckOpts): Promise<FlowCheckResult
   // An order assertion's evidence (#498): the part of the snapshot it was
   // judged in, the order it asked for and the order it read, written once,
   // from the last snapshot read, whatever it came to.
+  // What an assertAbsent read (#503): the snapshot it judged and the nodes
+  // that held the text, written whatever the assertion came to.
+  const absenceRecord = async (index: number, assertion: AbsenceAssertion, root: SnapshotNode, found: SnapshotNode[]): Promise<void> => {
+    if (stopped()) return
+    const name = `assert-${index}.json`
+    const record = {
+      schemaVersion: SNAPSHOT_SCHEMA_VERSION,
+      assertedAbsent: { text: assertion.text, ...(assertion.role === undefined ? {} : { role: assertion.role }) },
+      found: found.map((node) => node.path),
+      snapshot: root,
+    }
+    const serialized = `${JSON.stringify(record, null, 2)}\n`
+    try {
+      await writeFile(join(outDir, name), redactLog === undefined ? serialized : redactLog(serialized))
+      evidence.push(name)
+      log.push(`snapshot ${name}: ${found.length === 0 ? 'no node holds' : `${found.length} node${found.length === 1 ? '' : 's'} hold`} ${JSON.stringify(assertion.text)}`)
+    } catch (error) {
+      log.push(`snapshot ${name} not saved: ${String(error)}`)
+    }
+  }
   const orderRecord = async (index: number, assertion: OrderAssertion, judged: OrderJudgement): Promise<void> => {
     if (stopped()) return
     const name = `assert-${index}.json`
@@ -903,6 +969,33 @@ export async function runFlowCheck(opts: FlowCheckOpts): Promise<FlowCheckResult
             await orderRecord(index, current, judged)
             if (judged.verdict === 'failed') throw new FlowOrderAssertError(`assert failed: ${judged.detail}`)
             throw new FlowAssertUndecidedError(judged.detail)
+          }
+          await new Promise((resolve) => setTimeout(resolve, pollIntervalMs))
+        }
+      }
+      case 'assertAbsent': {
+        // The driver only reports its snapshot; whether the text is gone is
+        // decided here, in code (#503). A text still leaving the page is
+        // waited out as an order is, and the assertion fails naming where the
+        // text still was. The plan put a positive assertion before it, so the
+        // page it reads has rendered.
+        if (page.snapshot === undefined) throw new FlowAssertUndecidedError('the driver exposes no accessibility snapshot, so what the page holds cannot be read')
+        const deadline = Date.now() + assertTimeoutMs
+        for (;;) {
+          let root: SnapshotNode
+          try {
+            root = await page.snapshot()
+          } catch (error) {
+            throw new FlowAssertUndecidedError(`the snapshot could not be read: ${String(error)}`, { cause: error })
+          }
+          const found = absenceMatches(root, current)
+          if (found.length === 0) {
+            await absenceRecord(index, current, root, found)
+            return `action ${index}: assert ${describeAbsence(current)}: it is not`
+          }
+          if (Date.now() >= deadline || stopped()) {
+            await absenceRecord(index, current, root, found)
+            throw new FlowAbsenceAssertError(`assert failed: the text ${JSON.stringify(current.text)} is on the page, at ${found.map((node) => node.path).join(', ')}`)
           }
           await new Promise((resolve) => setTimeout(resolve, pollIntervalMs))
         }
@@ -1082,6 +1175,15 @@ export async function runFlowCheck(opts: FlowCheckOpts): Promise<FlowCheckResult
         reason = redactLog === undefined ? error.message : redactLog(error.message)
         log.push(`action ${index}: ${error.message}`)
         await snapshotAt(index)
+        await recorder?.sample()
+        failureScreenshot = await screenshot(FAILURE_SCREENSHOT)
+        break
+      }
+      if (action.action === 'assertAbsent' && error instanceof FlowAbsenceAssertError) {
+        // Where the text still was is the evidence, saved beside the snapshot (#503).
+        outcome = 'failed'
+        reason = redactLog === undefined ? error.message : redactLog(error.message)
+        log.push(`action ${index}: ${error.message}`)
         await recorder?.sample()
         failureScreenshot = await screenshot(FAILURE_SCREENSHOT)
         break
