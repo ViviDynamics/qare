@@ -1139,3 +1139,36 @@ for (const batchSize of ['50', '1'])
     expect(out.lines.join('')).toContain(FAILING_MODEL)
     expect(out.lines.join('')).toContain(FAILING_PROXY)
   })
+
+test('a profile that boots its app and reads a Mailpit catcher lets the planner wait at a QA user\'s address (#494)', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'qare-plan-catcher-'))
+  const profile = join(dir, '.qa')
+  await mkdir(profile, { recursive: true })
+  await writeFile(join(profile, 'QA.md'), '# QA\n\nThe app mails only the signed-in user, `owner@taskboard.test`.\n', 'utf8')
+  const health = ['http:', '//localhost:{{run.app_port}}/up'].join('')
+  const catcher = ['http:', '//localhost:{{run.app_port}}/mailpit'].join('')
+  const config = (source: string): string =>
+    ['app:', '  boot: { compose: compose.qa.yaml, service: web }', `  health: { http: "${health}", timeout: 60s }`, '  seed: { command: "true" }', 'stubs: []', 'visual: { widths: [1280], themes: [light] }', 'suites: []', 'mail:', `  source: ${source}`, ''].join('\n')
+  const criteriaPath = join(dir, 'criteria.json')
+  const diffPath = join(dir, 'change.diff')
+  await writeFile(criteriaPath, JSON.stringify([{ id: 'c1', text: 'exporting mails the owner' }]), 'utf8')
+  await writeFile(diffPath, 'diff --git a/src/jobs.js b/src/jobs.js', 'utf8')
+  const answer = { schemaVersion: '1', criteria: [{ id: 'c1', text: 'exporting mails the owner', checks: [{ kind: 'mail', name: 'export', address: 'owner@taskboard.test', subject: 'export' }] }] }
+
+  await writeFile(join(profile, 'config.yml'), config(`{ kind: mailpit, url: "${catcher}" }`), 'utf8')
+  const nare = await recordingNare(dir, answer)
+  const err = capture()
+  const code = await main(['plan', '--criteria', criteriaPath, '--diff', diffPath, '--out', join(dir, 'plan.json'), '--nare', nare.binary, '--profile', profile], capture().writer, err.writer)
+  expect(code, err.lines.join('')).toBe(0)
+  expect(await nare.prompt()).toContain('a catcher in the stack this run boots')
+  const plan = JSON.parse(await readFile(join(dir, 'plan.json'), 'utf8')) as { criteria: Array<{ checks?: Array<{ address?: string }> }> }
+  expect(plan.criteria[0]?.checks?.[0]?.address).toBe('owner@taskboard.test')
+
+  // An inbox source is not the run's own: the same answer is refused.
+  await writeFile(join(profile, 'config.yml'), config(`{ kind: inbox, url: "${catcher}" }`), 'utf8')
+  const inbox = await recordingNare(dir, answer)
+  await main(['plan', '--criteria', criteriaPath, '--diff', diffPath, '--out', join(dir, 'plan.json'), '--nare', inbox.binary, '--profile', profile], capture().writer, capture().writer)
+  expect(await inbox.prompt()).not.toContain('a catcher in the stack this run boots')
+  const refused = JSON.parse(await readFile(join(dir, 'plan.json'), 'utf8')) as { criteria: Array<{ unplannable?: string }> }
+  expect(refused.criteria[0]?.unplannable).toContain('only the address minted for this run')
+})
