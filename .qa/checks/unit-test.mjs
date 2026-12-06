@@ -24,16 +24,20 @@ import { BUILD, MANIFEST, hashOf } from './workspace-manifest.mjs'
 //
 // When no test can run (no build, a build of other sources, a path that is
 // not a package's test file) or the run failed only because a test spawned a
-// program the image does not carry, it says why on stdout, which is then no
-// report, and exits 0: the run reads that as unverified, never as proven or
-// failed. Otherwise it exits as vitest did. vitest's own console output goes
-// to stderr.
+// program the image does not carry, it says why on stdout and exits 77, the
+// code the profile declares as the command's notRunExit (#529): the run reads
+// that as a check that ran nothing, unverified, never proven or failed, and
+// the pipeline warns of it on a green job. Otherwise it exits as vitest did.
+// vitest's own console output goes to stderr.
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 // What the image does not carry and a test may spawn. Each is shadowed by a
 // stand-in that records the call and fails, so a failure it caused is told
 // from a failure of the change.
 const ABSENT = ['git', 'jq', 'docker', 'npm', 'npx', 'pnpm']
+// The exit by which the check says it ran no test: the profile declares it
+// as the unit-test command's notRunExit (#529).
+const NOT_RUN = 77
 
 if (process.argv.length !== 4) {
   console.error('usage: node -- .qa/checks/unit-test.mjs packages/<package>/test/<name>.test.ts <test name pattern>')
@@ -51,7 +55,7 @@ try {
 
 function noTest(why) {
   process.stdout.write(`unit-test: no test ran, so this proves nothing: ${why}\n`)
-  return 0
+  return NOT_RUN
 }
 
 function run() {

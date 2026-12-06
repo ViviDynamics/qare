@@ -3275,9 +3275,15 @@ async function runCriterion(
       // command without the repository's own files, and mount its
       // repository-relative scratch below the subdirectory (#224).
       const cwdRel = cwd === job.repoPath ? undefined : relative(job.repoPath, cwd)
-      const outcome = contained
+      const ran = contained
         ? await runContainedCommandCheck(resolved.check, cwd, job.repoPath, cwdRel, timeoutMs, execution, selection, flow.commands!, containment.scratch, join(job.evidenceDir, checkDir), sweepRules)
         : await runCommandCheck(resolved.check, cwd, timeoutMs, execution, selection)
+      // A command that says, by the exit its declaration names, that it ran
+      // nothing has disproven nothing (#529). What it said is its own words,
+      // so the reason is swept like its streams. Never cached: what was
+      // missing (a build, a program) is the run's, not the change's.
+      const outcome = ranNothing(ran, declared[0])
+      if (outcome !== ran) notCacheable = true
       await mkdir(join(job.evidenceDir, checkDir), { recursive: true })
       // Output that is not text is saved as a note in its place (#470): the
       // sweep before the upload refuses a file it cannot read, and one noisy
@@ -3319,7 +3325,7 @@ async function runCriterion(
       // command's own failure, and the next run re-judges it from scratch:
       // what the gate refused depends on where the run happens to land.
       if (outcome.refused === true) notCacheable = true
-      return { status: outcome.status, reason: outcome.reason }
+      return { status: outcome.status, reason: outcome.reason === undefined ? undefined : redactText(outcome.reason, sweepRules) }
     }, policy.attempts)
     foldCriterion(fold)
   }
@@ -4604,6 +4610,30 @@ class TailCapture {
     // A UTF-8 continuation byte is 10xxxxxx: step past the rest of a character the bound cut.
     while (start < all.length && ((all[start] as number) & 0xc0) === 0x80) start += 1
     return { text: all.subarray(start).toString('utf8'), truncated: true }
+  }
+}
+
+/** How a check that ran nothing is named (#529): the pipeline reads this start, so it is the contract. */
+const RAN_NOTHING_REASON = 'the check ran nothing'
+
+/**
+ * A check whose command exited with the code its declaration names for
+ * running nothing (#529), read as unverified with the first line the command
+ * printed (stdout, else stderr). Only a failure is read this way, and only
+ * for the declared form: a check that fills no declaration, or one that
+ * declares no such code, keeps the outcome it had.
+ */
+function ranNothing(outcome: CheckOutcome, declared: ProfileCommand | undefined): CheckOutcome {
+  const code = declared?.notRunExit
+  if (code === undefined || outcome.status !== 'failed' || outcome.code !== code) return outcome
+  const firstLine = (text: string) => text.split('\n').map((line) => line.trim()).find((line) => line !== '')
+  const said = firstLine(outcome.stdout) ?? firstLine(outcome.stderr)
+  return {
+    ...outcome,
+    status: 'unverified',
+    reason:
+      `${RAN_NOTHING_REASON}: it exited ${code}, which its declared command names as running nothing, and ` +
+      (said === undefined ? 'printed nothing' : `said: ${said.slice(0, 300)}`),
   }
 }
 

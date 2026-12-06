@@ -321,7 +321,24 @@ export interface ProfileCommand {
    * against the copy. A command that runs uncontained is held to no list.
    */
   scratch?: string[]
+  /**
+   * The exit code by which the command says it ran nothing (#529): no test
+   * to run, nothing collected, nothing to run it with. A check that fills
+   * this command in its declared form and exits with it is unverified, with
+   * a reason that starts "the check ran nothing", never failed or proven.
+   * Every other non-zero exit still fails. 77 is the automake, meson and
+   * CTest convention for a skipped test; pytest exits 5 when it collects none.
+   */
+  notRunExit?: number
 }
+
+/**
+ * The exit codes a command may name as running nothing (#529): never 0 (a
+ * pass), 1 or 2 (a generic failure and a usage error, which any program
+ * exits with), and never 126 or above (cannot execute, not found, a signal).
+ */
+export const NOT_RUN_EXIT_MIN = 3
+export const NOT_RUN_EXIT_MAX = 125
 
 /** The report formats a command check's selection can be read from (#157). */
 export const REPORT_FORMATS = ['vitest-json', 'junit-xml', 'node-tap'] as const
@@ -1632,9 +1649,11 @@ function parseCommands(value: unknown): Record<string, ProfileCommand> {
         base,
         'a command that runs uncontained is held to no scratch: the read-only copy and the writable paths are the cell\'s, so remove one of egress: uncontained and scratch',
       )
+    const notRunExit = entry.notRunExit === undefined ? undefined : parseNotRunExit(entry.notRunExit, `${base}.notRunExit`)
     const extras = {
       ...(egress === undefined ? {} : { egress: egress as 'contained' | 'uncontained' }),
       ...(scratch === undefined ? {} : { scratch }),
+      ...(notRunExit === undefined ? {} : { notRunExit }),
     }
     const filter = entry.filter === undefined ? undefined : nonEmptyString(entry.filter, `${base}.filter`, 'filter')
     const report = entry.report === undefined ? undefined : nonEmptyString(entry.report, `${base}.report`, 'report')
@@ -1662,6 +1681,16 @@ function parseCommands(value: unknown): Record<string, ProfileCommand> {
     commands[name] = { run, about, filter, report: report as ReportFormat, ...extras }
   }
   return commands
+}
+
+/** A declared command's "ran nothing" exit code (#529): a whole number from 3 to 125. */
+function parseNotRunExit(value: unknown, field: string): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < NOT_RUN_EXIT_MIN || value > NOT_RUN_EXIT_MAX)
+    fail(
+      field,
+      `notRunExit ${JSON.stringify(value)} must be an exit code from ${NOT_RUN_EXIT_MIN} to ${NOT_RUN_EXIT_MAX}: 0 is a pass, 1 and 2 are what any program exits with when it fails or is misused, and 126 and above mean the command could not run or was killed`,
+    )
+  return value
 }
 
 /**

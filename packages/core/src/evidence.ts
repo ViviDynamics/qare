@@ -57,7 +57,7 @@ function failedReason(criterion: CriterionResult): string {
   return ''
 }
 
-type UnverifiedCause = 'waived' | 'quarantine' | 'verifier' | 'thin' | 'planning' | 'environment'
+type UnverifiedCause = 'waived' | 'quarantine' | 'verifier' | 'thin' | 'planning' | 'ran-nothing' | 'environment'
 
 /**
  * How a run starts the reason of a criterion that nothing could check because
@@ -66,6 +66,13 @@ type UnverifiedCause = 'waived' | 'quarantine' | 'verifier' | 'thin' | 'planning
  * have. The pipeline's execute job reads the same three openings.
  */
 const PLANNING_PREFIXES = ['the planner could not plan it', 'the planned command cannot run', 'check could not start']
+
+/**
+ * How a run starts the reason of a criterion whose check said, by the exit
+ * its declared command names, that it ran nothing (#529). The pipeline's
+ * execute job reads the same opening.
+ */
+const RAN_NOTHING_PREFIX = 'the check ran nothing'
 
 /** How the verifier starts a finding that left a proven criterion unverified (judge's consumeVerifierFindings). */
 const THIN_EVIDENCE_PREFIX = 'verifier: '
@@ -82,6 +89,7 @@ function unverifiedCause(criterion: CriterionResult): UnverifiedCause {
   if (reason.startsWith(THIN_EVIDENCE_PREFIX)) return 'thin'
   if (reason.startsWith('verifier ')) return 'verifier'
   if (PLANNING_PREFIXES.some((prefix) => reason.startsWith(prefix))) return 'planning'
+  if (reason.startsWith(RAN_NOTHING_PREFIX)) return 'ran-nothing'
   return 'environment'
 }
 
@@ -93,7 +101,7 @@ function outcomeReason(criterion: CriterionResult): string {
     if (cause === 'verifier') return `not independently checked: ${criterion.reason}`
     if (cause === 'thin') return `thin evidence: ${criterion.reason.slice(THIN_EVIDENCE_PREFIX.length)}`
     // The reason already says it in plain words (#472).
-    if (cause === 'planning') return criterion.reason
+    if (cause === 'planning' || cause === 'ran-nothing') return criterion.reason
     return `could not verify (environment): ${criterion.reason}`
   }
   return failedReason(criterion)
@@ -690,6 +698,11 @@ export function renderComment(result: RunResult, links: EvidenceLinks = { kind: 
     lines.push(
       '',
       'Criteria the planner could not plan, or whose planned check could not run here, are a gap in what this run could check, not a code defect.',
+    )
+  if (causes.has('ran-nothing'))
+    lines.push(
+      '',
+      'Criteria whose check ran nothing say why in their reason: the check found nothing to run here, so nothing was disproven, and that is not a code defect.',
     )
   if (causes.has('environment'))
     lines.push('', 'Unverified criteria could not verify (environment) — that is not a code defect.')
