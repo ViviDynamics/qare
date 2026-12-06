@@ -624,9 +624,9 @@ things hold:
   service compose starts by default (#510): a background worker, a scheduler
   or a queue consumer depends on the app, never the other way round, and
   runs anyway. A service held back by a compose `profiles:` entry stays
-  down, as it does under a plain `docker compose up`. A further service that
-  does not start ends the boot `blocked`, naming the compose call, with each
-  service's state and log in the evidence. In a contained stack each one
+  down, as it does under a plain `docker compose up`.
+  A further service that does not start ends the boot `blocked`, naming the
+  compose call, with each service's state and log in the evidence. In a contained stack each one
   joins the contained networks and resolves through the run's resolver like
   the rest.
 - **Images are built before the health deadline starts.** A compose file

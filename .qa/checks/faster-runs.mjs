@@ -151,7 +151,8 @@ try {
           base: { repoPath: repo('base') },
         },
       )
-      const ups = calls.filter((args) => args.includes('up'))
+      // Each side's boot is the up that waits (#510): the rest of the stack starts after it.
+      const ups = calls.filter((args) => args.includes('up') && args.includes('--wait'))
       const builds = calls.filter((args) => args.includes('build'))
       observed[label] = {
         dockerCalls: docker,
