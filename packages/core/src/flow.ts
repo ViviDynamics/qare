@@ -426,6 +426,12 @@ export interface OrderJudgement {
   observed: string[]
   /** The snapshot cut to the container, its ancestors kept: the evidence. */
   scope: SnapshotNode
+  /**
+   * The path of the container the items were counted in, when it is not the
+   * whole page: the one `within` names, or, for a position with no `within`,
+   * the innermost list, table or landmark holding every named item (#518).
+   */
+  countedIn?: string
 }
 
 /** An order assertion as a reader would say it. */
@@ -496,6 +502,78 @@ export function absenceMatches(root: SnapshotNode, assertion: AbsenceAssertion):
 }
 
 /**
+ * The roles a position with no `within` is counted in (#518): a list, a table
+ * or a group of its rows, or a landmark. A row, a cell or a list item holds one
+ * item, never the list it sits in.
+ */
+const POSITION_CONTAINERS: ReadonlySet<string> = new Set([
+  'list',
+  'table',
+  'grid',
+  'treegrid',
+  'rowgroup',
+  'listbox',
+  'tree',
+  'menu',
+  'menubar',
+  'tablist',
+  'radiogroup',
+  'feed',
+  'main',
+  'navigation',
+  'banner',
+  'contentinfo',
+  'complementary',
+  'region',
+  'form',
+  'search',
+])
+
+/** The items of `role` under `container`, in document order, each with its ancestors from the root. */
+function itemsOf(container: SnapshotNode, role: string, above: readonly SnapshotNode[] = []): Array<{ node: SnapshotNode; chain: SnapshotNode[] }> {
+  // An item's own items (a nested list's) are not counted, and a table's
+  // header row is not one of its rows.
+  const items: Array<{ node: SnapshotNode; chain: SnapshotNode[] }> = []
+  const collect = (node: SnapshotNode, chain: SnapshotNode[]): void => {
+    for (const child of node.children) {
+      if (child.role === role) {
+        if (!isHeaderRow(child)) items.push({ node: child, chain: [...chain, node] })
+        continue
+      }
+      collect(child, [...chain, node])
+    }
+  }
+  collect(container, [...above])
+  return items
+}
+
+/**
+ * Where a position with no `within` is counted (#518): the innermost list,
+ * table, row group or landmark that holds every item the names answer, so
+ * the first task in a table is task 1 and not link 11 behind the header's
+ * links. None, or a name no item or two items answer, leaves the whole page,
+ * where the judgement says so.
+ */
+function positionContainer(root: SnapshotNode, role: string, names: readonly string[]): { node: SnapshotNode; chain: SnapshotNode[] } | undefined {
+  const items = itemsOf(root, role)
+  const chains: SnapshotNode[][] = []
+  for (const name of names) {
+    const matched = answering(items, name, (item) => labelOf(item.node))
+    if (matched.length !== 1) return undefined
+    chains.push((matched[0] as { chain: SnapshotNode[] }).chain)
+  }
+  const [first, ...rest] = chains
+  if (first === undefined) return undefined
+  let shared = 0
+  while (shared < first.length && rest.every((chain) => chain[shared] === first[shared])) shared += 1
+  for (let at = shared - 1; at > 0; at -= 1) {
+    const node = first[at] as SnapshotNode
+    if (POSITION_CONTAINERS.has(node.role)) return { node, chain: first.slice(0, at) }
+  }
+  return undefined
+}
+
+/**
  * Judge an order assertion against one snapshot (#498), in code. A name no
  * item answers, or a container that is not there, fails: what it named was
  * not there. A name two items answer equally, or two containers, is
@@ -525,22 +603,20 @@ export function orderMismatch(root: SnapshotNode, assertion: OrderAssertion): Or
     // The container and the chain of ancestors up to the root, nothing else.
     scope = only.chain.reduceRight<SnapshotNode>((inner, ancestor) => ({ ...ancestor, states: { ...ancestor.states }, children: [inner] }), copySubtree(only.node))
   }
-  // The items, in document order: an item's own items (a nested list's) are
-  // not counted, and a table's header row is not one of its rows.
-  const items: SnapshotNode[] = []
-  const collect = (node: SnapshotNode): void => {
-    for (const child of node.children) {
-      if (child.role === role) {
-        if (!isHeaderRow(child)) items.push(child)
-        continue
-      }
-      collect(child)
-    }
+  // A position counted on the whole page counts the header's and the
+  // navigation's items too (#518): with no container named, it is counted in
+  // the one that holds the named items.
+  const held = within === undefined && position !== undefined ? positionContainer(root, role, names) : undefined
+  if (held !== undefined) {
+    container = held.node
+    scope = held.chain.reduceRight<SnapshotNode>((inner, ancestor) => ({ ...ancestor, states: { ...ancestor.states }, children: [inner] }), copySubtree(held.node))
   }
-  collect(container)
+  const items = itemsOf(container, role).map((item) => item.node)
   const observed = items.map(labelOf)
-  const where = within === undefined ? 'on the page' : `in ${within.role} ${JSON.stringify(within.name)}`
-  const judged = (verdict: OrderJudgement['verdict'], detail: string): OrderJudgement => ({ verdict, detail, observed, scope })
+  const where =
+    within !== undefined ? `in ${within.role} ${JSON.stringify(within.name)}` : held !== undefined ? `in the ${held.node.role} at ${held.node.path}` : 'on the page'
+  const countedIn = container === root ? undefined : container.path
+  const judged = (verdict: OrderJudgement['verdict'], detail: string): OrderJudgement => ({ verdict, detail, observed, scope, ...(countedIn === undefined ? {} : { countedIn }) })
   const indexes: number[] = []
   let ambiguous: string | undefined
   for (const name of names) {
@@ -876,6 +952,7 @@ export async function runFlowCheck(opts: FlowCheckOpts): Promise<FlowCheckResult
         ...(assertion.within === undefined ? {} : { within: assertion.within }),
         ...(assertion.position === undefined ? {} : { position: assertion.position }),
       },
+      ...(judged.countedIn === undefined ? {} : { countedIn: judged.countedIn }),
       observed: judged.observed,
       snapshot: judged.scope,
       findings,
@@ -884,7 +961,9 @@ export async function runFlowCheck(opts: FlowCheckOpts): Promise<FlowCheckResult
     try {
       await writeFile(join(outDir, name), redactLog === undefined ? serialized : redactLog(serialized))
       evidence.push(name)
-      log.push(`snapshot ${name}: ${judged.scope.path}, ${judged.observed.length} ${assertion.role}s read in order: ${listed(judged.observed)}`)
+      log.push(
+        `snapshot ${name}: ${judged.scope.path}, ${judged.observed.length} ${assertion.role}s${judged.countedIn === undefined ? '' : ` in ${judged.countedIn}`} read in order: ${listed(judged.observed)}`,
+      )
       for (const finding of findings) log.push(finding)
     } catch (error) {
       log.push(`snapshot failed: ${String(error)}`)
