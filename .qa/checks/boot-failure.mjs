@@ -84,7 +84,8 @@ try {
     const stand = compose()
     const outcome = await bootApp(profile(), { runCompose: stand.runCompose, runDocker: async () => ({ code: 0, stdout: '', stderr: '' }), isolation: await isolateRun(), egressImage: IMAGE, pollIntervalMs: 1 })
     assert.equal(outcome.kind, 'blocked')
-    assert.equal(outcome.reason, 'compose up exited 1')
+    // The reason quotes the last lines compose said (#412).
+    assert.equal(outcome.reason, 'compose up exited 1; its output ended: container web-1 exited (1)')
     const VERBS = ['build', 'config', 'up', 'ps', 'logs', 'down', 'exec']
     const verbs = stand.calls.map((args) => args.slice(args.findIndex((arg) => VERBS.includes(arg))).join(' '))
     const up = verbs.findIndex((verb) => verb.startsWith('up -d --wait'))

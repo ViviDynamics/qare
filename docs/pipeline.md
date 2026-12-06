@@ -619,6 +619,16 @@ things hold:
 - **Paths are the runner's.** The workspace is mounted at its own path, so a
   bind mount or a build context a compose file names resolves for the daemon
   exactly as it does for the run.
+- **The whole stack boots.** The run starts `app.boot.service` and the
+  services it depends on, waits for them, and then starts every other
+  service compose starts by default (#510): a background worker, a scheduler
+  or a queue consumer depends on the app, never the other way round, and
+  runs anyway. A service held back by a compose `profiles:` entry stays
+  down, as it does under a plain `docker compose up`.
+  A further service that does not start ends the boot `blocked`, naming the
+  compose call, with each service's state and log in the evidence. In a contained stack each one
+  joins the contained networks and resolves through the run's resolver like
+  the rest.
 - **Images are built before the health deadline starts.** A compose file
   that builds its images is built first, as its own step, bounded by
   `app.boot.build.timeout` (15m by default). `app.health.timeout` times only
@@ -1032,7 +1042,7 @@ and whether it was used, with the reason when it was not.
 
 It works for both boot forms. For a compose boot the run adds an override
 that sets the service's `image`, resets its `build` (`!reset`, which needs
-compose 2.24 or later) and turns pulls off; the service's dependencies are
+compose 2.24 or later) and turns pulls off; the stack's other services are
 still built. For a command boot the project the run writes names the image
 in place of its build, so the image must hold the app as the build would:
 the checkout at `/app` on top of `app.boot.image`. The head is always built

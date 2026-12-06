@@ -606,7 +606,16 @@ function egressImageOf(opts: Pick<BootOpts, 'egressImage'>): string {
 }
 
 /** Contained, the forwards the relay is handed once the stack is up; or why the stack boots as it is; or what blocks the boot. */
-type Contained = { app: ComposeApp; egress: StackEgress; forwards?: RelayPlan[]; browserHosts?: BrowserHost[] } | { blocked: string; logs: string }
+type Contained =
+  | {
+      app: ComposeApp
+      egress: StackEgress
+      forwards?: RelayPlan[]
+      browserHosts?: BrowserHost[]
+      /** Contained, the stack's services the boot does not start itself (#510): every one but the boot service and the stubs, started once the relay is up. */
+      others?: string[]
+    }
+  | { blocked: string; logs: string }
 
 /**
  * Contain the stack before it boots (#382): read it as compose resolves it,
@@ -668,7 +677,10 @@ async function containStack(
   const second = dnsOverrideFile(isolation.project)
   await writeFile(second, dnsOverride(plan.services, address), { mode: 0o600 })
   const resolving: ComposeApp = { ...held, overrides: [...(held.overrides ?? []), second] }
-  const contained: Contained = { app: resolving, egress: { containment: 'contained' }, forwards: plan.forwards, ...(plan.browser.length === 0 ? {} : { browserHosts: plan.browser }) }
+  // Every service the stack declares, not only the ones the boot service depends on (#510), by name: a bare up would start the resolver and the relay again.
+  const boot = app.boot.service
+  const others = Object.keys(config.services ?? {}).filter((name) => name !== boot && !plan.stubServices.includes(name))
+  const contained: Contained = { app: resolving, egress: { containment: 'contained' }, forwards: plan.forwards, others, ...(plan.browser.length === 0 ? {} : { browserHosts: plan.browser }) }
   if (plan.stubServices.length === 0) return contained
 
   // The stubs are up, and the resolver knows where they are, before anything that may dial them starts (#408).
@@ -1033,16 +1045,6 @@ async function probeClient(client: ProfileClient, opts: BootOpts): Promise<BootO
 type ComposeResult = { code: number; stdout: string; stderr: string }
 
 /**
- * Whether compose itself refused `--with-dependencies` (#241). Its option
- * parser answers before any build starts: nothing on stdout, and the refusal
- * as the first thing on stderr. The same words further down a build's output
- * are some tool of the build's own talking, and that build failed.
- */
-function flagUnknown(result: ComposeResult): boolean {
-  return result.stdout.trim() === '' && /^unknown flag: --with-dependencies\b/.test(result.stderr.trimStart())
-}
-
-/**
  * Build the images the boot is about to start, before the health deadline
  * begins (#241). `compose up` builds a missing image itself, so on a runner
  * with no layer cache a cold build used to be timed by `app.health.timeout`
@@ -1050,11 +1052,10 @@ function flagUnknown(result: ComposeResult): boolean {
  * build is its own step with its own bound, and what the deadline then times
  * is the boot.
  *
- * The service and what it depends on are built, which is what the `up` that
- * follows would have built. A compose that predates `--with-dependencies`
- * builds the service alone, and its dependencies are built by the `up`, as
- * they always were. A compose file that builds nothing has nothing to do
- * here, and says so at once.
+ * Every service of the stack is built, which is what the boot that follows
+ * starts (#510): the boot service and what it depends on, and every other
+ * service compose starts by default, such as a worker. A compose file that
+ * builds nothing has nothing to do here, and says so at once.
  *
  * Returns nothing when the images are there, and what to block with when
  * they are not: the reason names the build, never the health check, and the
@@ -1103,8 +1104,7 @@ async function buildImages(
   })
   let built: ComposeResult | 'watchdog'
   try {
-    built = await attempt(['--with-dependencies', app.boot.service])
-    if (built !== 'watchdog' && built.code !== 0 && flagUnknown(built)) built = await attempt([app.boot.service])
+    built = await attempt([])
   } catch (error) {
     return { reason: `compose build failed to start: ${String(error)}`, logs: '' }
   }
@@ -1324,6 +1324,23 @@ export async function bootApp(profile: QaProfile, opts: BootOpts = {}): Promise<
       isolation,
       egress,
     })
+  }
+
+  // The rest of the stack (#510): `up --wait <service>` starts the boot
+  // service and what it depends on, and a worker depends on the app, never
+  // the other way round. A contained stack names its services, so the
+  // resolver and the relay are left as they are; an uncontained one holds
+  // neither, and starts what compose starts by default. A command boot's
+  // project is the app alone.
+  if (!isCommandBoot(profile.app.boot)) {
+    const others = egress.containment === 'contained' ? contained.others : undefined
+    if (others === undefined || others.length > 0) {
+      const rest = await runCompose(['-p', isolation.project, ...composeFiles(app), 'up', '-d', '--no-recreate', ...(others ?? [])], timeoutMs, env)
+      if (rest.code !== 0) {
+        const what = others === undefined ? "the stack's other services" : `the stack's other services (${others.join(', ')})`
+        return failed({ kind: 'blocked', reason: withErrorTail(`${what} did not start: compose up exited ${rest.code}`, `${rest.stdout}${rest.stderr}`), logs: `${rest.stdout}${rest.stderr}`, isolation, egress })
+      }
+    }
   }
 
   if (await waitForHealth(app.health.http, timeoutMs, opts)) return { kind: 'up', logs: up.stdout, isolation, egress, ...(browserHosts === undefined ? {} : { browserHosts }) }

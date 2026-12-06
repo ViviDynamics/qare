@@ -761,7 +761,7 @@ test('an app run records its isolation, boots under its own project, and mints a
   // One id per run: the compose project and the mail address name the same run.
   expect(values.id).toBe(isolation?.runId)
   // The build, then the up (#241): both under the run's project and environment.
-  expect(captured.calls.map((call) => call.args?.find((arg) => arg === 'build' || arg === 'up'))).toEqual(['build', 'up'])
+  expect(captured.calls.map((call) => call.args?.find((arg) => arg === 'build' || arg === '--wait' || arg === '--no-recreate'))).toEqual(['build', '--wait', '--no-recreate'])
   for (const call of captured.calls) {
     expect(call.args?.[0]).toBe('-p')
     expect(call.args?.[1]).toBe(isolation?.project)
@@ -890,10 +890,10 @@ test('a canceled run stops its own compose project before exiting', async () => 
   })
   try {
     process.emit('SIGINT')
-    await new Promise((resolve) => setTimeout(resolve, 10))
+    // Waited for, not slept on: the down and the exit settle on the event loop, which a loaded runner slows.
+    await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(4), { timeout: 5000 })
 
     expect(composeArgs).toEqual([['-p', 'qare-run-1', '-f', 'compose.qa.yaml', 'down']])
-    expect(exit).toHaveBeenCalledWith(4)
   } finally {
     cleanup()
     exit.mockRestore()
@@ -960,7 +960,7 @@ test('one SIGINT cancels every run in the process, and the exit waits for every 
   })
   try {
     process.emit('SIGINT')
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    await vi.waitFor(() => expect(exit).toHaveBeenCalled(), { timeout: 5000 })
 
     // Both downs ran, and the process exited once — after the last down, not
     // after the first.

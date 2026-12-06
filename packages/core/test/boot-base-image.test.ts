@@ -50,8 +50,9 @@ test('a compose boot runs the prebuilt image as its service: the build is reset,
   const override = baseImageOverrideFile(run.project)
   // The service's dependencies are still built; the service itself has no build left to run.
   expect(calls.map((call) => call.args)).toEqual([
-    ['-p', run.project, '-f', 'compose.qa.yaml', '-f', override, 'build', '--with-dependencies', 'admin'],
+    ['-p', run.project, '-f', 'compose.qa.yaml', '-f', override, 'build'],
     ['-p', run.project, '-f', 'compose.qa.yaml', '-f', override, 'up', '-d', '--wait', 'admin'],
+    ['-p', run.project, '-f', 'compose.qa.yaml', '-f', override, 'up', '-d', '--no-recreate'],
   ])
   expect(calls[0]?.files[0]).toBe(baseImageOverride('admin', IMAGE))
   expect(baseImageOverride('admin', IMAGE)).toBe(`services:\n  "admin":\n    image: "${IMAGE}"\n    pull_policy: never\n    build: !reset null\n`)
@@ -75,7 +76,7 @@ test('a command boot names the prebuilt image in its project in place of the bui
   const outcome = await bootApp(command, { runCompose, probe: async () => ({ ok: true }), pollIntervalMs: 1, isolation: run, root })
   expect(outcome).toMatchObject({ kind: 'up' })
   const file = join(tmpdir(), `${run.project}.compose.json`)
-  expect(calls[0]?.args).toEqual(['-p', run.project, '-f', file, 'build', '--with-dependencies', 'app'])
+  expect(calls[0]?.args).toEqual(['-p', run.project, '-f', file, 'build'])
   expect(JSON.parse(calls[0]?.files[0] ?? '{}')).toEqual({
     services: {
       app: {
@@ -94,7 +95,7 @@ test('without a prebuilt image a compose boot writes no override (#381)', async 
   const run = isolation()
   const { calls, runCompose } = recorder()
   await bootApp(await composeProfile(), { runCompose, probe: async () => ({ ok: true }), pollIntervalMs: 1, isolation: run })
-  expect(calls[0]?.args).toEqual(['-p', run.project, '-f', 'compose.qa.yaml', 'build', '--with-dependencies', 'admin'])
+  expect(calls[0]?.args).toEqual(['-p', run.project, '-f', 'compose.qa.yaml', 'build'])
   expect(existsSync(baseImageOverrideFile(run.project))).toBe(false)
 })
 
