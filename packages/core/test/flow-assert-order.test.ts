@@ -179,6 +179,87 @@ test('a nested list\'s items are not counted among the outer list\'s (#498)', ()
   expect(outcome.observed).toHaveLength(2)
 })
 
+// #518: on the proving ground's planted-regression scenario, a position with
+// no within was counted among every link on the page, so the first task, the
+// table's first link, was link 11 behind the header's and the filters' links.
+// The tasks table has no name, so within could not have named it.
+function signedInTasks(titles: readonly string[]): string {
+  return [
+    '- banner:',
+    '  - link "Taskboard":',
+    '    - /url: /',
+    '  - navigation "Main":',
+    '    - link "Tasks":',
+    '      - /url: /tasks',
+    '    - link "Exports":',
+    '      - /url: /exports',
+    '- main:',
+    '  - heading "Your tasks" [level=1]',
+    '  - paragraph:',
+    '    - text: "Sort:"',
+    '    - link "Due date":',
+    '      - /url: /tasks?sort=due',
+    '    - link "Title":',
+    '      - /url: /tasks?sort=title',
+    '  - table:',
+    '    - rowgroup:',
+    '      - row "Title Due Status":',
+    '        - columnheader "Title":',
+    '          - link "Title":',
+    '            - /url: /tasks?sort=title',
+    '        - columnheader "Due"',
+    '    - rowgroup:',
+    ...titles.flatMap((title, index) => [
+      `      - row ${JSON.stringify(`${title} Open`)}:`,
+      `        - cell ${JSON.stringify(title)}:`,
+      `          - link ${JSON.stringify(title)}:`,
+      `            - /url: /tasks/${index + 1}`,
+      '        - cell "Open"',
+    ]),
+  ].join('\n')
+}
+
+test('a position with no within is counted in the list, table or landmark holding the named items, not on the whole page (#518)', () => {
+  const titleLinks = { role: 'link', names: [...TITLE_ORDER], position: 1 }
+  const head = orderMismatch(snap(signedInTasks(TITLE_ORDER)), titleLinks)
+  expect(head.detail).toBe('')
+  expect(head.verdict).toBe('held')
+  expect(head.observed).toEqual(TITLE_ORDER)
+  expect(head.countedIn).toBe('document/main/table/rowgroup[2]')
+  // The planted regression still fails, counted in the same place.
+  const base = orderMismatch(snap(signedInTasks(BASE_ORDER)), titleLinks)
+  expect(base.verdict).toBe('failed')
+  expect(base.detail).toContain('link 1 is "Renew the team\'s domain", not the one "Book the room for the planning day" names, which is link 4')
+  // One name is held to its place in the same way.
+  expect(orderMismatch(snap(signedInTasks(TITLE_ORDER)), { role: 'link', names: ['Order new laptop chargers'], position: 2 }).verdict).toBe('held')
+  // Links in the navigation are counted in the navigation.
+  const nav = orderMismatch(snap(signedInTasks(TITLE_ORDER)), { role: 'link', names: ['Tasks', 'Exports'], position: 1 })
+  expect(nav.verdict).toBe('held')
+  expect(nav.countedIn).toBe('document/banner/navigation "Main"')
+})
+
+test('without a position, or with within, an order is judged as before (#518)', () => {
+  const page = snap(signedInTasks(TITLE_ORDER))
+  const relative = orderMismatch(page, { role: 'link', names: ['Book the room', 'Write the release notes'] })
+  expect(relative.verdict).toBe('held')
+  expect(relative.countedIn).toBeUndefined()
+  expect(relative.observed[0]).toBe('Taskboard')
+  const named = snap(
+    ['- banner:', '  - link "Home"', '- list "Recent":', '  - listitem: Apple', '  - listitem: Zebra'].join('\n'),
+  )
+  const within = orderMismatch(named, { role: 'listitem', names: ['Apple'], within: { role: 'list', name: 'Recent' }, position: 1 })
+  expect(within.verdict).toBe('held')
+  expect(within.countedIn).toBe('document/list "Recent"')
+})
+
+test('a flow logs and records where a position was counted (#518)', async () => {
+  const { result, log, dir } = await assertOn([signedInTasks(TITLE_ORDER)], { action: 'assertOrder', role: 'link', names: [...TITLE_ORDER], position: 1 })
+  expect(result.outcome).toBe('passed')
+  expect(log).toContain('4 links in document/main/table/rowgroup[2] read in order')
+  const record = JSON.parse(await readFile(join(dir, 'assert-1.json'), 'utf8')) as { countedIn?: string }
+  expect(record.countedIn).toBe('document/main/table/rowgroup[2]')
+})
+
 /** A page whose snapshot is each of `snapshots` in turn, then the last for good. */
 function pageShowing(snapshots: readonly string[], opts: { unreadable?: boolean; noSnapshot?: boolean } = {}): { page: FlowPage; reads: () => number } {
   let reads = 0
@@ -305,6 +386,8 @@ test('the planner is offered assertOrder and told to use it for a criterion abou
   const [request] = runner.requests
   expect(request?.prompt).toContain('assertOrder asserts where named items of one role sit')
   expect(request?.prompt).toContain('A criterion about order or position')
+  // #518: how a position with no container is counted.
+  expect(request?.prompt).toContain('Without "within", a position is counted in the innermost list, table, row group or landmark')
   const action = (JSON.parse(request?.outputSchema ?? '{}') as { properties: { criteria: { items: { properties: { checks: { items: { properties: { actions: { items: { properties: Record<string, unknown> } } } } } } } } } })
     .properties.criteria.items.properties.checks.items.properties.actions.items.properties
   expect(action.role).toEqual({ type: 'string' })
