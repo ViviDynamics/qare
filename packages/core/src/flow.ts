@@ -9,6 +9,7 @@ import {
   findCandidates,
   identityOfPath,
   identityText,
+  withTerminalName,
   type FlowRepairRecord,
 } from './locator.js'
 import { makeFlowRecorder, type FlowRecorder, type FlowRecordingOpts } from './flow-recording.js'
@@ -65,6 +66,26 @@ export type FlowAction =
    * ever carrying the password.
    */
   | { action: 'password'; element: FlowElement }
+
+/**
+ * The flow as the base side runs it (#504). A control the change renames is
+ * named by the head's label, with `renamedFrom` the label the base showed:
+ * at the base every action that reaches a control (a click, typing, a
+ * choice, a wait) reaches it by its old label, so a flow that only passes
+ * through the control still runs there and the base can be compared. An
+ * assertion is never relabelled: it asserts what the head must show, and the
+ * base failing it is the comparison it exists for.
+ */
+export function atBaseLabels(actions: readonly FlowAction[]): FlowAction[] {
+  return actions.map((action) => {
+    if (action.action === 'assertElement' || !('element' in action)) return action
+    const element = action.element
+    if ('testId' in element || element.renamedFrom === undefined) return action
+    const { renamedFrom, ...head } = element
+    const base: FlowElement = { ...head, name: renamedFrom, ...(head.at === undefined ? {} : { at: withTerminalName(head.at, renamedFrom) }) }
+    return { ...action, element: base } as FlowAction
+  })
+}
 
 /**
  * What an `assertOrder` holds the page to (#498): the items of `role` in the
