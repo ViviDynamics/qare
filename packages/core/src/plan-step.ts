@@ -1330,6 +1330,38 @@ function presenceOnlyOrderGap(plan: Plan, inputs: PlanInputs): string | undefine
   )
 }
 
+/**
+ * A flow that names a control by a label the change takes away and adds
+ * nowhere (#504): the flow runs against the change, which may no longer show
+ * it, and a flow that cannot find a renamed control fails a criterion the
+ * change meets. A nudge, not a refusal: a removed line can be a document or a
+ * test, not the page, so the answer to it stands either way.
+ */
+function removedLabelGap(plan: Plan, inputs: PlanInputs): string | undefined {
+  if (inputs.diff === undefined) return undefined
+  const { removed, added } = changedLines(inputs.diff)
+  if (removed.length === 0) return undefined
+  for (const criterion of plan.criteria) {
+    if (!('checks' in criterion)) continue
+    for (const check of criterion.checks) {
+      const actions = check.kind === 'flow' || check.kind === 'a11y' ? (check.actions ?? []) : []
+      for (const action of actions) {
+        if (!('element' in action)) continue
+        const element = action.element
+        if ('testId' in element || element.renamedFrom !== undefined) continue
+        if (!removed.some((line) => holdsLabel(line, element.name)) || added.some((line) => holdsLabel(line, element.name))) continue
+        return (
+          `criterion ${criterion.id} check "${check.name}" ${action.action} names ${JSON.stringify(element.role)} ${JSON.stringify(element.name)}, ` +
+          'a label the change removes and adds nowhere, and the flow runs against the change, which may no longer show it. ' +
+          `If the change renames the control, name it by its new label with "renamedFrom":${JSON.stringify(element.name)}; ` +
+          'if the label stays where the flow reaches it, keep it'
+        )
+      }
+    }
+  }
+  return undefined
+}
+
 /** A criterion whose text ends in the (http) tag, the proof type its author named (#423). */
 const HTTP_TAG = /\(\s*http\s*\)[\s.]*$/i
 
@@ -2322,7 +2354,7 @@ async function planTurns(
     }
     // A nudge, not a refusal (#414), and last, so it never spends the one
     // correction a refusing gap needs: on the last attempt the answer stands.
-    const nudges = attempt === 0 ? [unnamedFilteredSuiteGap(plan, inputs), presenceOnlyOrderGap(plan, inputs)].filter((nudge): nudge is string => nudge !== undefined) : []
+    const nudges = attempt === 0 ? [unnamedFilteredSuiteGap(plan, inputs), presenceOnlyOrderGap(plan, inputs), removedLabelGap(plan, inputs)].filter((nudge): nudge is string => nudge !== undefined) : []
     if (nudges.length > 0) {
       correction = nudges.map((nudge) => `${nudge}.`).join(' ')
       nudged = plan

@@ -204,3 +204,20 @@ test('a rename the snapshot or the diff does not back is corrected once, naming 
     expect((plan.criteria[0] as { unplannable?: string }).unplannable, said).toContain(said)
   }
 })
+
+test('a flow that names a control by a label the change only takes away is asked about once, and the second answer stands (#504)', async () => {
+  const OLD = { role: 'button', name: 'Sign out', at: SIGN_OUT_AT, page: '/tasks' }
+  const runner = new FakeAgentRunner([completed(logOutPlan(OLD)), completed(logOutPlan(OLD))])
+  const plan = await planRun(runner, renamedInputs())
+  expect(runner.requests).toHaveLength(2)
+  expect(runner.requests[1]?.prompt).toContain('names "button" "Sign out", a label the change removes and adds nowhere')
+  expect(runner.requests[1]?.prompt).toContain('"renamedFrom":"Sign out"')
+  // A nudge, not a refusal: the second answer stands.
+  expect(plan.criteria[0]?.checks?.[0]).toMatchObject({ actions: [{ action: 'open' }, { action: 'click', element: OLD }, { action: 'assertUrl' }] })
+
+  // A label the change moves (removed on one line, added on another) is still there.
+  const moved = [RENAME_DIFF, '+        <p>Sign out of every device</p>', '+        <button type="submit">Sign out</button>'].join('\n')
+  const kept = new FakeAgentRunner([completed(logOutPlan(OLD))])
+  await planRun(kept, renamedInputs(moved))
+  expect(kept.requests).toHaveLength(1)
+})
