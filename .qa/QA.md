@@ -47,6 +47,7 @@ command: no network and a read-only checkout.
   `qa-pack-workspace` (the build job's pack, which reads git); in cli
   `ledger-command`, `pipeline-defaults`, `pipeline-explore`,
   `pipeline-main-lane`, `pipeline-pr-profile`, `pipeline-publishing`,
+  `pipeline-ran-nothing`,
   `pipeline-runner-safety`, `pipeline-summaries`, `run-cache`,
   `run-quarantine`, `sweep-workflow` and `workflow-boundaries`; in action
   `requeue`. The node --test files under `plugin/` and `examples/test/` are
