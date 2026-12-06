@@ -98,3 +98,34 @@ test('the verifier is told what a flow that falls short of its criterion leaves 
   expect(instructions).toContain('a criterion about every page of a kind')
   expect(instructions).toContain('unless an assertAbsent held the old text gone')
 })
+
+// #512: a proofNote that skips a page ends the every-page nudge, unless a page
+// the planner was shown links to the page it skips.
+const NOTE = 'The flow does not visit a task detail page, because no seeded task id is named in the criterion.'
+const FOUR = [...visit('/tasks'), ...visit('/tasks/new'), ...visit('/exports'), ...visit('/account')]
+
+async function askedExplored(links: string[], proofNote = NOTE): Promise<string[]> {
+  const runner = new FakeAgentRunner([completed(answer(EVERY, FOUR, proofNote)), completed(answer(EVERY, FOUR, proofNote))])
+  const explored = () => [{ page: '/tasks', paths: ['document'], links }, { page: '/account', paths: ['document'] }]
+  const plan = await planRun(runner, { ...inputs(EVERY), exploration: { endpoint: ['http:', '//127.0.0.1:41000/'].join(''), explored } })
+  // Asked once more at most: the second answer stands, its proofNote with it.
+  expect(plan.criteria[0]).toMatchObject({ checks: [{ kind: 'flow' }], proofNote })
+  return runner.requests.slice(1).map((request) => request.prompt)
+}
+
+test('a proofNote that skips a page an explored page links to does not end the every-page nudge: it is asked once more, naming the link (#512)', async () => {
+  const [again] = await askedExplored(['/tasks/new', '/tasks/1', '/tasks/2'])
+  expect(again).toContain(
+    'criterion c1 is about every page, and its proofNote leaves out /tasks/<id> of the pages QA.md lists, but the explored page /tasks links to /tasks/1: open it (or click its link and assertUrl the path) and assert what the criterion says there',
+  )
+})
+
+test('a proofNote that skips a page no explored page links to still ends the nudge (#512)', async () => {
+  expect(await askedExplored(['/tasks/new', '/exports'])).toEqual([])
+  expect(await askedExplored([])).toEqual([])
+})
+
+test('a page QA.md lists by its own path never stands in for a placeholder page, so a flow that skips the task page is asked about (#512)', async () => {
+  const [again] = await asked(EVERY, FOUR)
+  expect(again).toContain('criterion c1 is about every page, and its flows reach none of /tasks/<id> of the pages QA.md lists')
+})

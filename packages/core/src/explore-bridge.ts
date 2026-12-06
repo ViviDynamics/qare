@@ -28,6 +28,8 @@ export const EXPLORATION_BRIDGE_ALIAS = 'explore'
 export interface ExploredPage {
   page: string
   paths: string[]
+  /** The paths on the app the page links to (#512), in document order, each once; absent when it links to none. */
+  links?: string[]
 }
 
 export interface ExplorationBridge {
@@ -79,7 +81,7 @@ export function startExplorationBridge(
 ): Promise<ExplorationBridge> {
   if (!isExplorableUrl(endpoint)) return Promise.reject(new ExplorationError('the exploration endpoint must be an absolute http URL'))
   const { host = '127.0.0.1', port = 0 } = options
-  const explored = new Map<string, string[]>()
+  const explored = new Map<string, { paths: string[]; links: string[] }>()
   let origin: string | undefined
 
   // Where the app is: the origin the page stood on when the bridge first
@@ -112,7 +114,7 @@ export function startExplorationBridge(
         // Only a page of the app is a page a plan may name.
         if (where.page !== undefined) {
           explored.delete(where.page)
-          explored.set(where.page, pathsOf(snapshot))
+          explored.set(where.page, { paths: pathsOf(snapshot), links: origin === undefined ? [] : linksOf(snapshot, where.url, origin) })
         }
         return { ...(where.page === undefined ? {} : { page: where.page }), snapshot }
       }
@@ -173,7 +175,7 @@ export function startExplorationBridge(
       resolve({
         url: `http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${bound}/`,
         tools: [...EXPLORATION_BRIDGE_TOOLS],
-        explored: () => [...explored].map(([page, paths]) => ({ page, paths: [...paths] })),
+        explored: () => [...explored].map(([page, { paths, links }]) => ({ page, paths: [...paths], ...(links.length === 0 ? {} : { links: [...links] }) })),
         close: () =>
           new Promise<void>((done, failed) => {
             server.closeAllConnections?.()
@@ -182,6 +184,29 @@ export function startExplorationBridge(
       })
     })
   })
+}
+
+/**
+ * The paths on the app a snapshot links to (#512): each link's target
+ * resolved against the page it was taken on, kept when it stands on the
+ * app's own origin, without its query or fragment, each once.
+ */
+function linksOf(node: SnapshotNode, pageUrl: string, origin: string): string[] {
+  const links = new Set<string>()
+  const walk = (at: SnapshotNode): void => {
+    if (typeof at?.url === 'string' && at.role !== '/url') {
+      let target: URL | undefined
+      try {
+        target = new URL(at.url, pageUrl)
+      } catch {
+        target = undefined
+      }
+      if (target !== undefined && target.origin === origin) links.add(target.pathname)
+    }
+    for (const child of Array.isArray(at?.children) ? at.children : []) walk(child)
+  }
+  walk(node)
+  return [...links]
 }
 
 /** Every node path a snapshot holds, root first, in document order. */

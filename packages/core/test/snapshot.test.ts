@@ -198,3 +198,12 @@ test('the required-name role set is complete, scrollbar and listbox included (#8
     'accessibility finding: document/main/gridcell has no accessible name',
   ])
 })
+
+// #512: a link keeps where it goes, so code can tell which pages an explored page links to.
+test('a link keeps its target from the driver\'s /url line, and the line is never the page\'s text (#512)', () => {
+  const snapshot = normaliseAriaSnapshot(['- main:', '  - link "Buy milk":', '    - /url: /tasks/3', '  - link "Help"'].join('\n'))
+  const [milk, help] = snapshot.children[0]?.children ?? []
+  expect(milk?.url).toBe('/tasks/3')
+  expect(milk?.text).toBeUndefined()
+  expect(help?.url).toBeUndefined()
+})

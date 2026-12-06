@@ -129,3 +129,25 @@ test('a tool the bridge does not serve, a page elsewhere, and a bad argument com
   expect(navigated).toEqual([])
   expect(bridge.explored()).toEqual([])
 })
+
+// #512: the bridge records where each explored page links, as paths on the app.
+test('a snapshot\'s links are recorded as paths on the app, and a link elsewhere is not (#512)', async () => {
+  const link = (name: string, target: string): SnapshotNode => ({ role: 'link', name, url: target, states: {}, path: `document/link ${JSON.stringify(name)}`, children: [] })
+  const page: ExplorationPage = {
+    observe: async () => ({ url: `${APP}/tasks`, title: 'App' }),
+    snapshot: async () => ({
+      role: 'document',
+      states: {},
+      path: 'document',
+      children: [link('Buy milk', '/tasks/3?from=list'), link('Renew', `${APP}/tasks/4#top`), link('Docs', url('docs.example/help', 'https')), link('Mail', 'mailto:help@qa.example'), link('Top', '#top')],
+    }),
+    navigate: async () => {},
+    capture: async () => Buffer.from('png'),
+  }
+  const server = await startExplorationServer(page)
+  open.push(server)
+  const bridge = await startExplorationBridge(server.url)
+  open.push(bridge)
+  await rpc(bridge, 'tools/call', { name: 'snapshot', arguments: {} })
+  expect(bridge.explored()).toEqual([expect.objectContaining({ page: '/tasks', links: ['/tasks/3', '/tasks/4', '/tasks'] })])
+})

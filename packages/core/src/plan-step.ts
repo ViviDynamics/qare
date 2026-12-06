@@ -1615,10 +1615,40 @@ function reachedPath(action: FlowActionStep): string | undefined {
   return path?.split(/[?#]/)[0]
 }
 
+/** Whether a page QA.md lists names a placeholder segment (`<id>`, `{id}`, `:id`), which any one segment fills. */
+function hasPlaceholder(page: string): boolean {
+  return page.split('/').some((segment) => /^(?:<[^>]+>|\{[^}]+\}|:\w+)$/.test(segment))
+}
+
+/**
+ * Whether a path reaches a page QA.md lists (#512): as `reachesPage`, except
+ * that a path which is another listed page by its own literal path
+ * (`/tasks/new`) never stands in for a placeholder page (`/tasks/<id>`).
+ */
+function reachesListedPage(path: string, page: string, pages: readonly string[]): boolean {
+  if (!reachesPage(path, page)) return false
+  return !hasPlaceholder(page) || !pages.some((other) => other !== page && !hasPlaceholder(other) && reachesPage(path, other))
+}
+
+/**
+ * The first page left out that a page the planner was shown links to (#512):
+ * the page QA.md lists, the explored page, and the linked path.
+ */
+function linkedMissingPage(missing: readonly string[], pages: readonly string[], inputs: PlanInputs): { page: string; from: string; link: string } | undefined {
+  const explored = inputs.exploration?.explored?.() ?? []
+  for (const page of missing)
+    for (const shown of explored)
+      for (const link of shown.links ?? [])
+        if (reachesListedPage(link, page, pages)) return { page, from: shown.page, link }
+  return undefined
+}
+
 /**
  * A criterion about every page whose flows reach fewer of the pages QA.md
  * lists (#503): three pages of five do not show "every". A nudge naming the
- * pages left out; a proofNote saying why some cannot be reached ends it.
+ * pages left out; a proofNote saying why some cannot be reached ends it,
+ * unless a page the planner was shown links to one it leaves out (#512):
+ * then the note is not true of what the planner saw, and it is asked again.
  */
 function everyPageGap(plan: Plan, inputs: PlanInputs): string | undefined {
   if (inputs.qaMd === undefined) return undefined
@@ -1626,12 +1656,20 @@ function everyPageGap(plan: Plan, inputs: PlanInputs): string | undefined {
   if (pages.length < 2) return undefined
   for (const criterion of plan.criteria) {
     const asked = inputs.criteria.find((entry) => entry.id === criterion.id)
-    if (asked === undefined || !EVERY_PAGE.test(asked.text) || !('checks' in criterion) || criterion.proofNote !== undefined) continue
+    if (asked === undefined || !EVERY_PAGE.test(asked.text) || !('checks' in criterion)) continue
     const actions = flowActionsOf(criterion)
     if (actions.length === 0) continue
     const reached = actions.map(reachedPath).filter((path): path is string => path !== undefined)
-    const missing = pages.filter((page) => !reached.some((path) => reachesPage(path, page)))
+    const missing = pages.filter((page) => !reached.some((path) => reachesListedPage(path, page, pages)))
     if (missing.length === 0) continue
+    if (criterion.proofNote !== undefined) {
+      const linked = linkedMissingPage(missing, pages, inputs)
+      if (linked === undefined) continue
+      return (
+        `criterion ${criterion.id} is about every page, and its proofNote leaves out ${linked.page} of the pages QA.md lists, but the explored page ${linked.from} links to ${linked.link}: ` +
+        'open it (or click its link and assertUrl the path) and assert what the criterion says there, or write in "proofNote" why that page does not count'
+      )
+    }
     return (
       `criterion ${criterion.id} is about every page, and its flows reach none of ${missing.join(', ')} of the pages QA.md lists: ` +
       'visit each (open it, or click to it and assertUrl the path it lands on) and assert what the criterion says there, ' +
