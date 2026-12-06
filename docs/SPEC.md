@@ -1044,7 +1044,14 @@ every run of digits shaped like a one-time code is swept from the subject and
 the body, whether or not the check declared a code; the sender stays, because
 it is the app's own sending identity; and the body is never stored whole, only
 the excerpt. The first link, which a later check may follow, is swept as the
-secret it is (single-use artefacts, below). A message that never arrives, and a mailbox that cannot be reached, are
+secret it is (single-use artefacts, below). The record also says where the
+message went (#515): `address`, the address the check waited at, and `to` and
+`cc`, the recipients the message's own headers name, as the source reports
+them. The address waited at is the run's minted one or a QA user's (#494), so
+it is shown as the run's rules leave it, as is a recipient that is that
+address; any other recipient is swept like an address in the body, since it
+may be a person's, and an address a redaction rule names is redacted in all
+of them. A message that never arrives, and a mailbox that cannot be reached, are
 both `unverified` with the reason naming the mailbox — neither is a product
 failure, and neither may be reported as one. The two are told apart by what the
 mailbox did (#495): a wait whose last poll the check's own deadline cut off,

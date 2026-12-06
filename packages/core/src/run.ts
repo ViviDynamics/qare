@@ -32,7 +32,7 @@ import { feedRunLedger } from './ledger-feed.js'
 import { FileLedgerStore } from './ledger.js'
 import { mailReader, mailSourceOf, type DeclaredMailSource, type MailSource } from './mail-source.js'
 import { assessDelivery } from './mail-auth.js'
-import { extractCode, mailEvidence, runMailCheck, type MailProof, type ReadMail } from './mailbox.js'
+import { extractCode, mailEvidence, recipientsOf, runMailCheck, type MailProof, type ReadMail } from './mailbox.js'
 import { connectMcpDriver, connectMcpServer, evaluateToolAssertions, mcpDriverCapabilities, mcpDriverServer, type McpToolResult } from './mcp.js'
 import { ProfileMissingError, clientExecutableName, isCommandBoot, loadProfile, loginSecrets, pathOnTarget, validateProfileConfig, type ProfileClient, type ProfileCommand, type ProfileLogin, type ReportFormat, type ProfileMcpServer, type ProfileSuite, type ProfileTarget, type QaProfile } from './profile.js'
 import { BUILTIN_REDACTION_RULES, REDACTED, decodeText, redactResult, redactText, mailEvidenceRules, redactValue, redactionRules, valueRules, type RedactionRule } from './redact.js'
@@ -2962,17 +2962,30 @@ async function runCriterion(
         // app's own sending identity, which the evidence shows. The artefact
         // a later check reads stays the link and the code as they were sent.
         const mailRules = [...sweepRules, ...mailEvidenceRules()]
+        // Where the message went (#515): the address the check waited at, the
+        // minted one or a QA user's (#494), is the run's own and is shown as
+        // the run's rules leave it, as is a recipient the message names that
+        // is that address. Any other recipient is swept like an address in
+        // the body: it may be a person's.
+        const waitedAt = substituted.address.trim().toLowerCase()
+        const recipient = (address: string): string => redactText(address, address.trim().toLowerCase() === waitedAt ? sweepRules : mailRules)
+        const recipients = recipientsOf(outcome.message)
         const swept = redactValue(
-          mailEvidence(
-            {
-              ...outcome.message,
-              from: redactText(outcome.message.from, sweepRules),
-              subject: redactText(outcome.message.subject, mailRules),
-              body: redactText(outcome.message.body, mailRules),
-            },
-            outcome.waitMs,
-            outcome.polls,
-          ),
+          {
+            address: redactText(substituted.address, sweepRules),
+            ...mailEvidence(
+              {
+                ...outcome.message,
+                to: recipients.to.map(recipient),
+                cc: recipients.cc.map(recipient),
+                from: redactText(outcome.message.from, sweepRules),
+                subject: redactText(outcome.message.subject, mailRules),
+                body: redactText(outcome.message.body, mailRules),
+              },
+              outcome.waitMs,
+              outcome.polls,
+            ),
+          },
           sweepRules,
         )
         // How the message was delivered, when the check asserts it (#218): the
@@ -2987,6 +3000,9 @@ async function runCriterion(
         const deliveryLine = delivery.summary === undefined ? undefined : redactText(delivery.summary, sweepRules)
         criterionMail.push({
           check: substituted.name ?? String(index),
+          address: swept.address,
+          ...(swept.to === undefined ? {} : { to: swept.to }),
+          ...(swept.cc === undefined ? {} : { cc: swept.cc }),
           from: swept.from,
           subject: swept.subject,
           excerpt: swept.excerpt,
