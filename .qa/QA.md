@@ -37,10 +37,14 @@ command: no network and a read-only checkout.
   criterion, not the file's common word.
 - Give the check `timeoutMs` 180000: unpacking the build takes seconds.
 - What cannot run here: a test that spawns git, jq, docker, npm or pnpm,
-  which the image does not carry. Such a file that fails comes back
-  unverified, never failed, but it proves nothing, so prefer another file.
+  which the image does not carry. Such a file comes back unverified, never
+  failed, but it decides nothing and leaves the run red as an environment
+  fault, so never name one: name another file that covers the behaviour, or
+  mark the criterion unplannable naming the file and the program it needs.
   Files known to: in core `base-checkout`, `base-side`, `cache`,
-  `client-run`, `command-run`, `ledger` and `readiness`; in cli
+  `client-run`, `command-run`, `ledger`, `readiness` and
+  `qa-unit-test-check` (the unit-test command's own tests, which build a git
+  repository); in cli
   `ledger-command`, `pipeline-defaults`, `pipeline-explore`,
   `pipeline-main-lane`, `pipeline-pr-profile`, `pipeline-publishing`,
   `pipeline-runner-safety`, `pipeline-summaries`, `run-cache`,

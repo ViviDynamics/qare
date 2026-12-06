@@ -49,6 +49,9 @@ test("qare's own profile runs a package's vitest file through the contained unit
   expect(instructions).toContain('Plan it before any grep of the source')
   expect(instructions).toContain('node -- .qa/checks/unit-test.mjs packages/<package>/test/<name>.test.ts <pattern>')
   expect(instructions).toContain('it must select at least one and fewer than all of them')
+  // A file that spawns a program the image lacks decides nothing and leaves the run red: the planner is told never to name one.
+  expect(instructions).toContain('so never name one')
+  expect(instructions).toContain('`qa-unit-test-check` (the unit-test command\'s own tests, which build a git repository)')
   expect(unit?.about).toContain('{{file}} as packages/<package>/test/<name>.test.ts')
   // A pattern ending in a dot and a word reads as a file name to the plan step's run-input gate.
   expect(unit?.about).toContain('write a space as . and end the pattern with .*')
