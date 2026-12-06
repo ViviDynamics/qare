@@ -2,11 +2,11 @@ import { NareRunnerError, modelCallFailure, outputBudget, stopDetail, stoppedRun
 import { DRIVER_CHECK_KINDS, undeclaredCheckKinds, type FlowDriverCapabilities } from './flow.js'
 import { EXPLORATION_TOOLS, isExplorableUrl, type ExplorationTool } from './explore.js'
 import { EXPLORATION_BRIDGE_ALIAS, type ExploredPage } from './explore-bridge.js'
-import { withTerminalName } from './locator.js'
+import { identityOfPath, withTerminalName } from './locator.js'
 import { nareNameProblem, nareToolName } from './mcp.js'
 import type { ProfileCommand } from './profile.js'
 import { sumUsage, type ModelUsage } from './metrics.js'
-import { FLOW_ACTION_KINDS, PLAN_SCHEMA_VERSION, parsePlan, type Plan, type PlanBatchTiming } from './plan.js'
+import { FLOW_ACTION_KINDS, PLAN_SCHEMA_VERSION, parsePlan, type FlowActionStep, type Plan, type PlanBatchTiming } from './plan.js'
 import { placeholderValue, shellCharacter, tokenFillsTemplate } from './run.js'
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { relative, resolve } from 'node:path'
@@ -595,6 +595,11 @@ function explorationPrompt(allowlist: readonly string[], held: boolean, signedIn
           'the label the snapshot showed: {"role":"button","name":"Log out","at":"document/banner/button \\"Log out\\"","page":"/tasks","renamedFrom":"Sign out"}.',
           'Code holds "renamedFrom" to the snapshot and both labels to the diff. Never name a control by a label the change takes away. Where the',
           'base still shows the old label, the base side clicks or types into the control by it, and an assertion always asserts the new label.',
+          // #503: a control the change adds is in no snapshot of the base, and a flow that opens its target instead does not do what the criterion names.
+          'A control the change adds (an added line of the diff holds its label) is in no snapshot of the base: name it by its role and the label the',
+          'change gives it, on the page the flow names it on, with "added":true and no "at": {"role":"link","name":"Title","page":"/tasks","added":true}.',
+          'Code holds it to the diff, and to a snapshot of that page that does not already show it. Click it when the criterion says to click it,',
+          'never open the page it leads to in its place.'
         ]
       : []),
     ...(signedInAs === undefined
@@ -677,7 +682,7 @@ function criterionGap(
     const actions = check.actions
     if (!Array.isArray(actions)) continue
     for (const action of actions as { action?: unknown; element?: unknown }[]) {
-      const element = action?.element as { role?: string; name?: string; testId?: string; at?: string; page?: string; renamedFrom?: string } | undefined
+      const element = action?.element as { role?: string; name?: string; testId?: string; at?: string; page?: string; renamedFrom?: string; added?: boolean } | undefined
       if (element === undefined || element === null) continue
       const where = `criterion "${criterion.id}" check "${check.name}" ${String(action.action)}`
       if (element.testId !== undefined)
@@ -685,6 +690,11 @@ function criterionGap(
       const label = `${where} names ${JSON.stringify(element.role)} ${JSON.stringify(element.name)}, which`
       if (pages.size === 0)
         return `${label} cannot have been read from the app: no page was snapshotted. Navigate to the page the flow is on and snapshot it before naming its elements`
+      if (element.added === true) {
+        const added = addedGap(label, element as { role: string; name: string; page?: string }, pages, changed)
+        if (added !== undefined) return added
+        continue
+      }
       if (element.page === undefined || element.at === undefined)
         return `${label} carries no page or no snapshot path: give it "page" and "at" from the snapshot it was read from (pages snapshotted: ${named})`
       const paths = pages.get(element.page)
@@ -699,6 +709,32 @@ function criterionGap(
         return `${label} is not in the snapshot of ${element.page}: no node sits at ${element.at}. Name an element that snapshot showed, at the path it showed it`
     }
   }
+  return undefined
+}
+
+/**
+ * A control the change adds (#503): the base the session explored cannot show
+ * it, so it is held to the diff instead (an added line holds its label), and
+ * to the snapshot of its page, which must not already show a control of that
+ * role and name (one it shows is named from the snapshot, as any other). A
+ * page nobody snapshotted may be one the change adds too.
+ */
+function addedGap(
+  label: string,
+  element: { role: string; name: string; page?: string },
+  pages: Map<string, Set<string>>,
+  changed: { removed: string[]; added: string[] } | undefined,
+): string | undefined {
+  if (element.page === undefined) return `${label} carries no page: give it "page", the page the flow names it on`
+  if (changed === undefined) return `${label} is said to be added by the change, and there is no change under test to add it`
+  if (!changed.added.some((line) => holdsLabel(line, element.name)))
+    return `${label} is said to be added by the change, and the change adds no line that holds ${JSON.stringify(element.name)}: name a control the snapshot showed, or mark the criterion unplannable`
+  const shown = [...(pages.get(element.page) ?? [])].find((path) => {
+    const identity = identityOfPath(path)
+    return identity.role === element.role && identity.name === element.name
+  })
+  if (shown !== undefined)
+    return `${label} is said to be added by the change, but the snapshot of ${element.page} already shows a ${element.role} ${JSON.stringify(element.name)} at ${shown}: name it from the snapshot, with its "at"`
   return undefined
 }
 
@@ -932,6 +968,7 @@ function planSchemaOver(checkKinds: string[], kinds: string[]) {
                           at: { type: 'string' },
                           page: { type: 'string' },
                           renamedFrom: { type: 'string' },
+                          added: { type: 'boolean' },
                         },
                       },
                       value: { type: 'string' },
@@ -1018,7 +1055,13 @@ function planSchemaOver(checkKinds: string[], kinds: string[]) {
 
 export const PLAN_OUTPUT_SCHEMA = planOutputSchema()
 
-const QA_MD_LIMIT = 4000
+/**
+ * How much of QA.md the planner reads (#156). 16000 characters since #503: a
+ * real app's QA.md (the proving ground's runs past 7000) kept its page list
+ * past the old 4000, so a criterion about every page was planned against a
+ * list the planner was never shown.
+ */
+const QA_MD_LIMIT = 16000
 
 function cappedQaMd(qaMd: string): string {
   if (qaMd.length <= QA_MD_LIMIT) return qaMd
@@ -1222,6 +1265,14 @@ function prompt(inputs: PlanInputs, correction?: string): string {
                 'criterion names a place ("the first row"), give the position too, or a list that kept those two in order behind another passes.',
               ]
             : []),
+          ...(flowActionKinds.includes('assertAbsent')
+            ? [
+                'assertAbsent asserts no node of the page holds a text, judged by the harness from the page\'s accessibility snapshot:',
+                '{"action":"assertAbsent","text":"Sign out"}, with "role":"button" beside it to look only at nodes of that role. It follows an assertion that',
+                `the page shows something (${['assertText', 'assertElement', 'assertOrder', 'waitFor'].filter((kind) => flowActionKinds.includes(kind)).join(', ')}), with nothing that acts on the page between them, so the page it`,
+                'reads has rendered. A criterion that says one text replaces another ("X where it showed Y", "X instead of Y") asserts X there and Y absent.',
+              ]
+            : []),
           'A totp action types the second-factor code the harness generates from the profile\'s seeded login.totp secret:',
           '{"action":"totp","element":{"role":"textbox","name":"Verification code"}}. A backupCode action types the profile\'s seeded',
           'backup code the same way. Never write a secret, a code or a recovery value into the plan: the profile seeds them.',
@@ -1299,6 +1350,16 @@ function prompt(inputs: PlanInputs, correction?: string): string {
           'A full URL in an open action is refused. An element is looked for in every window the application has open, newest first,',
           'so a flow follows the application into a window it opens.',
           '',
+        ]),
+    // #503: a flow that checks less than its criterion names is evidence the verifier rightly calls thin.
+    ...(noBrowser !== undefined
+      ? []
+      : [
+          'A flow does what its criterion names, at the scope it names. It clicks the control the criterion says to click, never opens the page',
+          'that control leads to in its place. A criterion about every page of a kind (every signed-in page, each page) visits each such page' +
+            (inputs.qaMd === undefined ? '' : ' the QA.md above lists') +
+            ' and asserts the criterion there.',
+          'Where a flow cannot do all of that, write in the criterion\'s "proofNote" what it leaves out.',
         ]),
     'Mark a check "inferred": true when the criterion did not state how it should be proven.',
     `Answer with schemaVersion "${PLAN_SCHEMA_VERSION}".`,
@@ -1428,6 +1489,140 @@ function removedLabelGap(plan: Plan, inputs: PlanInputs): string | undefined {
           'if the label stays where the flow reaches it, keep it'
         )
       }
+    }
+  }
+  return undefined
+}
+
+/** The flow actions of a planned criterion's checks that drive a page (#503). */
+function flowActionsOf(criterion: Plan['criteria'][number]): FlowActionStep[] {
+  if (!('checks' in criterion)) return []
+  return criterion.checks.flatMap((check) => (check.kind === 'flow' || check.kind === 'a11y' ? (check.actions ?? []) : []))
+}
+
+/** Case and spacing aside, as a driver reference reads a name. */
+function foldedText(text: string): string {
+  return text.replace(/\s+/g, ' ').trim().toLowerCase()
+}
+
+/** The quoted controls a criterion says to click, press or tap (#503), read from the criterion as asked. */
+const CLICKED = /\b(?:click(?:s|ing|ed)?|press(?:es|ing|ed)?|tap(?:s|ping|ped)?)\s+(?:on\s+)?(?:the\s+)?(?:(?:button|link|tab|menu item)\s+)?["“]([^"”]+)["”]/gi
+
+/**
+ * A criterion that says to click a control whose flows never click an element
+ * of that name (#503): opening the page the control leads to shows where it
+ * goes, never that clicking it works, which is what the criterion names. A
+ * nudge, not a refusal: the words are read with a pattern. A proofNote saying
+ * why the flow does not click it ends it.
+ */
+function clickedControlGap(plan: Plan, inputs: PlanInputs): string | undefined {
+  for (const criterion of plan.criteria) {
+    const asked = inputs.criteria.find((entry) => entry.id === criterion.id)
+    if (asked === undefined || !('checks' in criterion) || criterion.proofNote !== undefined) continue
+    const actions = flowActionsOf(criterion)
+    if (actions.length === 0) continue
+    const clicked = actions.flatMap((action) => (action.action === 'click' && !('testId' in action.element) ? [foldedText(action.element.name)] : []))
+    for (const match of asked.text.matchAll(CLICKED)) {
+      const name = match[1]!
+      if (clicked.some((held) => held === foldedText(name) || held.includes(foldedText(name)))) continue
+      return (
+        `criterion ${criterion.id} says clicking ${JSON.stringify(name)}, and no flow of it clicks an element named ${JSON.stringify(name)}: ` +
+        'click the control the criterion names, rather than opening the page it leads to (a control the change adds is named with "added":true), ' +
+        'or write in "proofNote" why the flow cannot'
+      )
+    }
+  }
+  return undefined
+}
+
+/** A criterion about every page of a kind (#503): "every signed-in page", "each page", "all pages". */
+const EVERY_PAGE = /\b(?:every|each|all)\b(?:\s+[\w'-]+){0,3}?\s+pages?\b/i
+
+/**
+ * The pages QA.md lists (#503): the bullet lines that start with a backticked
+ * path, under a heading that names pages, or anywhere when no heading does.
+ */
+function qaMdPages(qaMd: string): string[] {
+  const lines = qaMd.split('\n')
+  const bullet = /^\s*[-*]\s+`(\/[^`\s]*)`/
+  const sections: { pages: boolean; paths: string[] }[] = [{ pages: false, paths: [] }]
+  for (const line of lines) {
+    if (/^#{1,6}\s/.test(line)) sections.push({ pages: /\bpages?\b/i.test(line), paths: [] })
+    const path = bullet.exec(line)?.[1]
+    if (path !== undefined) sections.at(-1)!.paths.push(path.split('?')[0]!)
+  }
+  const named = sections.filter((section) => section.pages)
+  const paths = (named.length > 0 ? named : sections).flatMap((section) => section.paths)
+  return [...new Set(paths)]
+}
+
+/** Whether a path a flow reached is the page QA.md lists, a placeholder segment (`<id>`, `{id}`, `:id`) matching any one. */
+function reachesPage(path: string, page: string): boolean {
+  const trim = (value: string): string[] => value.replace(/\/+$/, '').split('/')
+  const got = trim(path)
+  const want = trim(page)
+  return got.length === want.length && want.every((segment, index) => /^(?:<[^>]+>|\{[^}]+\}|:\w+)$/.test(segment) || segment === got[index])
+}
+
+/** The path an open action or an assertUrl lands on (#503): a path, or the path of a full address. */
+function reachedPath(action: FlowActionStep): string | undefined {
+  if (action.action === 'assertUrl') return action.path
+  if (action.action !== 'open') return undefined
+  const url = action.url
+  const path = url.startsWith('/') ? url : /^[a-z][a-z0-9+.-]*:\/\/[^/]+(\/[^?#]*)?/i.exec(url)?.[1]
+  return path?.split(/[?#]/)[0]
+}
+
+/**
+ * A criterion about every page whose flows reach fewer of the pages QA.md
+ * lists (#503): three pages of five do not show "every". A nudge naming the
+ * pages left out; a proofNote saying why some cannot be reached ends it.
+ */
+function everyPageGap(plan: Plan, inputs: PlanInputs): string | undefined {
+  if (inputs.qaMd === undefined) return undefined
+  const pages = qaMdPages(inputs.qaMd)
+  if (pages.length < 2) return undefined
+  for (const criterion of plan.criteria) {
+    const asked = inputs.criteria.find((entry) => entry.id === criterion.id)
+    if (asked === undefined || !EVERY_PAGE.test(asked.text) || !('checks' in criterion) || criterion.proofNote !== undefined) continue
+    const actions = flowActionsOf(criterion)
+    if (actions.length === 0) continue
+    const reached = actions.map(reachedPath).filter((path): path is string => path !== undefined)
+    const missing = pages.filter((page) => !reached.some((path) => reachesPage(path, page)))
+    if (missing.length === 0) continue
+    return (
+      `criterion ${criterion.id} is about every page, and its flows reach none of ${missing.join(', ')} of the pages QA.md lists: ` +
+      'visit each (open it, or click to it and assertUrl the path it lands on) and assert what the criterion says there, ' +
+      'or write in "proofNote" which pages the criterion leaves out and why'
+    )
+  }
+  return undefined
+}
+
+/** The text a criterion says is replaced (#503): "X where it showed Y", "X instead of Y", "rather than Y", "in place of Y". */
+const REPLACED = /\b(?:where it (?:used to )?(?:show|showed|shows|said|says|read|reads)|instead of|rather than|in place of|replac(?:es|ing))\s+(?:the\s+)?(?:[\w-]+\s+)?["“]([^"”]+)["”]/gi
+
+/**
+ * A criterion that says one text replaces another whose flows never assert
+ * the old text gone (#503): the new text being there holds beside the old
+ * one, so half the criterion is unchecked. A nudge naming assertAbsent.
+ */
+function replacedTextGap(plan: Plan, inputs: PlanInputs): string | undefined {
+  const driver = effectiveDriver(inputs)
+  if (inputs.noBrowser !== undefined || (driver !== undefined && !driver.actions.includes('assertAbsent'))) return undefined
+  for (const criterion of plan.criteria) {
+    const asked = inputs.criteria.find((entry) => entry.id === criterion.id)
+    if (asked === undefined || !('checks' in criterion) || criterion.proofNote !== undefined) continue
+    const actions = flowActionsOf(criterion)
+    if (actions.length === 0) continue
+    const absent = actions.flatMap((action) => (action.action === 'assertAbsent' ? [foldedText(action.text)] : []))
+    for (const match of asked.text.matchAll(REPLACED)) {
+      const old = match[1]!
+      if (absent.some((held) => held === foldedText(old) || foldedText(old).includes(held))) continue
+      return (
+        `criterion ${criterion.id} says ${JSON.stringify(old)} is replaced, and no flow of it asserts ${JSON.stringify(old)} absent with an assertAbsent: ` +
+        'assert the new text there and the old one absent where the criterion says, or write in "proofNote" why the flow cannot'
+      )
     }
   }
   return undefined
@@ -2425,7 +2620,7 @@ async function planTurns(
     }
     // A nudge, not a refusal (#414), and last, so it never spends the one
     // correction a refusing gap needs: on the last attempt the answer stands.
-    const nudges = attempt === 0 ? [unnamedFilteredSuiteGap(plan, inputs), presenceOnlyOrderGap(plan, inputs), removedLabelGap(plan, inputs), filterPathGap(plan, inputs)].filter((nudge): nudge is string => nudge !== undefined) : []
+    const nudges = attempt === 0 ? [unnamedFilteredSuiteGap(plan, inputs), presenceOnlyOrderGap(plan, inputs), removedLabelGap(plan, inputs), filterPathGap(plan, inputs), clickedControlGap(plan, inputs), everyPageGap(plan, inputs), replacedTextGap(plan, inputs)].filter((nudge): nudge is string => nudge !== undefined) : []
     if (nudges.length > 0) {
       correction = nudges.map((nudge) => `${nudge}.`).join(' ')
       nudged = plan

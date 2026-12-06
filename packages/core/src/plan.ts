@@ -629,8 +629,25 @@ export function parseToolAssertions(value: unknown, base: string): ToolAssertion
  */
 export function parseFlowActions(value: unknown, base: string, extraFlowActions: readonly string[] = []): FlowActionStep[] {
   if (!Array.isArray(value)) fail(base, 'actions must be an array of typed actions')
-  return value.map((entry, index) => parseFlowAction(entry, `${base}[${index}]`, extraFlowActions))
+  const actions = value.map((entry, index) => parseFlowAction(entry, `${base}[${index}]`, extraFlowActions))
+  // An absence read off a page nothing was seen on yet holds for a page still
+  // rendering (#503): it follows an assertion that the page shows something,
+  // with nothing that acts on the page between them.
+  let seen = false
+  for (const [index, action] of actions.entries()) {
+    if (POSITIVE_ASSERTIONS.includes(action.action)) seen = true
+    else if (action.action === 'assertAbsent' && !seen)
+      fail(
+        `${base}[${index}]`,
+        'an assertAbsent follows an assertion that the page shows something (assertText, assertElement, assertOrder or waitFor), with nothing that acts on the page between them: a page that has not rendered holds no text at all',
+      )
+    else if (action.action !== 'assertAbsent' && action.action !== 'assertUrl' && action.action !== 'capture') seen = false
+  }
+  return actions
 }
+
+/** The assertions that show the page has rendered something (#503). */
+const POSITIVE_ASSERTIONS: readonly string[] = ['assertText', 'assertElement', 'assertOrder', 'waitFor']
 
 export const FLOW_ACTION_KINDS = [
   'open',
@@ -642,6 +659,7 @@ export const FLOW_ACTION_KINDS = [
   'assertElement',
   'assertUrl',
   'assertOrder',
+  'assertAbsent',
   'capture',
   'totp',
   'backupCode',
@@ -774,6 +792,12 @@ function parseFlowAction(value: unknown, base: string, extraFlowActions: readonl
       }
       return { action: 'assertOrder', role, names, ...(within === undefined ? {} : { within }), ...(position === undefined ? {} : { position }) }
     }
+    case 'assertAbsent': {
+      // A text no node of the page holds (#503), of one role or of any.
+      const text = nonEmptyString(value.text, `${base}.text`, 'text that must not be on the page')
+      const role = value.role === undefined ? undefined : nonEmptyString(value.role, `${base}.role`, 'role of the nodes the text must not be in')
+      return { action: 'assertAbsent', text, ...(role === undefined ? {} : { role }) }
+    }
     case 'capture':
       return { action: 'capture' }
     case 'totp': {
@@ -808,6 +832,7 @@ function parseFlowElement(value: unknown, base: string): FlowElement {
     if (value.at !== undefined) fail(`${base}.at`, 'a test-id reference carries no snapshot path: a test id needs no repair')
     if (value.page !== undefined) fail(`${base}.page`, 'a test-id reference names no explored page: a snapshot shows roles and names, never a test id')
     if (value.renamedFrom !== undefined) fail(`${base}.renamedFrom`, 'a test-id reference names no label it was renamed from: a test id is no label')
+    if (value.added !== undefined) fail(`${base}.added`, 'a test-id reference is never one the change adds: name the control by its role and the label the change gives it')
     return { testId: nonEmptyString(value.testId, `${base}.testId`, 'test id') }
   }
   if (!hasRole || !hasName)
@@ -843,12 +868,19 @@ function parseFlowElement(value: unknown, base: string): FlowElement {
   const renamedFrom = value.renamedFrom === undefined ? undefined : nonEmptyString(value.renamedFrom, `${base}.renamedFrom`, 'label it was renamed from')
   if (renamedFrom === name)
     fail(`${base}.renamedFrom`, 'renamedFrom names the label the snapshot showed before the change, so it differs from name, the label the change gives it')
+  // A control the change adds (#503): no snapshot of the base showed it, so
+  // it has no path there, and it was not renamed from anything.
+  if (value.added !== undefined && value.added !== true) fail(`${base}.added`, 'added is true, or left out')
+  const added = value.added === true
+  if (added && at !== undefined) fail(`${base}.at`, 'an element the change adds carries no snapshot path: no snapshot showed it')
+  if (added && renamedFrom !== undefined) fail(`${base}.renamedFrom`, 'an element the change adds was renamed from nothing: say added or renamedFrom, not both')
   return {
     role,
     name,
     ...(at === undefined ? {} : { at }),
     ...(page === undefined ? {} : { page }),
     ...(renamedFrom === undefined ? {} : { renamedFrom }),
+    ...(added ? { added: true as const } : {}),
   }
 }
 

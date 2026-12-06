@@ -361,7 +361,7 @@ test('the order words are read from the criterion as asked, outside its quotes (
     ['results are sorted by price', true],
     ['the third item is "Milk"', true],
     ['the list is alphabetical', true],
-    ['clicking "Sort" opens the "Order history" page', false],
+    ['the "Sort" menu opens the "Order history" page', false],
     ['signing in first shows the dashboard', false],
     ['the order form saves the order', false],
   ]
