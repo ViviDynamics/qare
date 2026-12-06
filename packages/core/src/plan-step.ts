@@ -1018,7 +1018,13 @@ function planSchemaOver(checkKinds: string[], kinds: string[]) {
 
 export const PLAN_OUTPUT_SCHEMA = planOutputSchema()
 
-const QA_MD_LIMIT = 4000
+/**
+ * How much of QA.md the planner reads (#156). 16000 characters since #503: a
+ * real app's QA.md (the proving ground's runs past 7000) kept its page list
+ * past the old 4000, so a criterion about every page was planned against a
+ * list the planner was never shown.
+ */
+const QA_MD_LIMIT = 16000
 
 function cappedQaMd(qaMd: string): string {
   if (qaMd.length <= QA_MD_LIMIT) return qaMd

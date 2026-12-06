@@ -927,15 +927,23 @@ test('the prompt carries the profile QA.md instructions, redacted (#156)', async
   expect(request.prompt).not.toContain('ghp_AAAABBBBCCCCDDDDEEEE')
 })
 
-test('a QA.md past 4000 characters is carried truncated, with a visible note (#156)', async () => {
+test('a QA.md past 16000 characters is carried truncated, with a visible note (#156, #503)', async () => {
   const runner = new FakeAgentRunner([completed(planned())])
 
-  await planRun(runner, { ...INPUTS, qaMd: 'x'.repeat(5000) })
+  await planRun(runner, { ...INPUTS, qaMd: 'x'.repeat(17000) })
 
   const [request] = runner.requests
-  expect(request.prompt).toContain('QA.md was truncated at 4000 characters')
-  expect(request.prompt).not.toContain('x'.repeat(5000))
-  expect(request.prompt).toContain('x'.repeat(4000))
+  expect(request.prompt).toContain('QA.md was truncated at 16000 characters')
+  expect(request.prompt).not.toContain('x'.repeat(17000))
+  expect(request.prompt).toContain('x'.repeat(16000))
+})
+
+test('a QA.md of a real app, its page list past 4000 characters, reaches the planner whole (#503)', async () => {
+  const runner = new FakeAgentRunner([completed(planned())])
+  const qaMd = `${'Signing in and the users the seed plants. '.repeat(100)}\n\n## Pages\n\n- \`/account\`, heading "Account".`
+  await planRun(runner, { ...INPUTS, qaMd })
+  expect(runner.requests[0]?.prompt).toContain('- `/account`, heading "Account".')
+  expect(runner.requests[0]?.prompt).not.toContain('QA.md was truncated')
 })
 
 test('the prompt carries the commands the profile declared, with their purpose (#156)', async () => {
