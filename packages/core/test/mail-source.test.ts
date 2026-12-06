@@ -28,6 +28,8 @@ test('the Mailpit adapter lists what was sent to one address after a moment, and
     body: BODY,
     // When the catcher received it, not the Date header the sender wrote.
     received_at: '2026-10-03T16:52:30.702Z',
+    // Whom the message is addressed to, as the catcher reports it (#515).
+    to: ['qare-abc@localhost'],
   })
   expect(source.describe).toBe(`mailpit at ${MAILPIT_URL}`)
 })
