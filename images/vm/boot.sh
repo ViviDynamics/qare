@@ -41,7 +41,7 @@ trap cleanup EXIT
 
 # The files, out of the image, each held to VM.json.
 cid="$(docker create --platform linux/amd64 "$vm_image" /none)"
-for f in VM.json vmlinux rootfs.img firecracker jailer kernel.config; do
+for f in VM.json vmlinux rootfs.img firecracker jailer kernel.config qare-vm-run; do
   docker cp -q "$cid:/$f" "$work/$f"
 done
 docker rm "$cid" > /dev/null
