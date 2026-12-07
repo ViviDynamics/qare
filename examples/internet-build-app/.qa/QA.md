@@ -1,4 +1,4 @@
-# QA for fetch-build-app
+# QA for internet-build-app
 
 A page behind an HTTP server, built from a Dockerfile whose `RUN` step
 fetches a page from the internet. It exists so qare's own CI shows what a

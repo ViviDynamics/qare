@@ -170,5 +170,5 @@ test('CI runs the booted examples on the runner and in the VM through the pipeli
   expect(script).toContain('QARE_VM_READY_BUDGET_S=1 run_plan block')
   // Phase 3: the stacks that build, seed, run a suite in a service and are refused by their own record.
   expect(script).toContain('compared=(examples/command-app examples/compose-app examples/pinned-app examples/egress-app)')
-  expect(script).toContain('run_plan block examples/fetch-build-app vm-run/fetch-build-app-vm')
+  expect(script).toContain('run_plan block examples/internet-build-app vm-run/internet-build-app-vm')
 })

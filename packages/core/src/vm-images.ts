@@ -11,7 +11,7 @@ import { isAbsolute, join, resolve } from 'node:path'
  * directive names, a command boot's image, and `base.image` for the base side.
  *
  * What cannot be read without running the build (a build argument with no
- * default, a context fetched from elsewhere) is named, never guessed: the
+ * default, a remote build context) is named, never guessed: the
  * build then fails inside the VM, and the run says which image it needed.
  */
 
@@ -261,7 +261,7 @@ async function buildImages(build: unknown, needer: string, opts: { read: ReadTex
   }
   const context = typeof spec.context === 'string' ? spec.context : '.'
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(context) || context.startsWith('git@')) {
-    opts.into.unresolve(needer, `it builds from ${context}, a context fetched from elsewhere, so its Dockerfile cannot be read before the build runs`)
+    opts.into.unresolve(needer, `it builds from ${context}, a remote context, so its Dockerfile cannot be read before the build runs`)
     return
   }
   const dockerfile = typeof spec.dockerfile === 'string' ? spec.dockerfile : 'Dockerfile'

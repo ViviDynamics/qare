@@ -117,7 +117,7 @@ test('a build from a remote context, or a Dockerfile that is not there, is named
   const list = into.list()
   expect(list.images).toEqual([{ ref: 'ghcr.io/acme/tools:3', for: ['base service named, its build context tools'] }])
   expect(list.unresolved).toEqual([
-    { for: 'base service remote', reason: `it builds from ${REMOTE}, a context fetched from elsewhere, so its Dockerfile cannot be read before the build runs` },
+    { for: 'base service remote', reason: `it builds from ${REMOTE}, a remote context, so its Dockerfile cannot be read before the build runs` },
     { for: 'base service missing', reason: 'its Dockerfile /repo/gone/Dockerfile could not be read' },
     { for: 'base service weird (image)', reason: '"/app:" is not an image reference' },
   ])

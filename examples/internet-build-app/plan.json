@@ -8,7 +8,7 @@
         {
           "kind": "command",
           "name": "page-has-greeting",
-          "command": "node examples/compose-app/page-has.mjs http://localhost:{{run.app_port}}/ Hello-from-fetch-build"
+          "command": "node examples/compose-app/page-has.mjs http://localhost:{{run.app_port}}/ Hello-from-internet-build"
         }
       ]
     }

@@ -156,8 +156,8 @@ arguments and the values compose passes, `COPY --from`, `RUN --mount
 from=`, and the frontend a `syntax` directive names), read on the head and
 on the base side, with compose resolving the file itself through the
 runner's compose plugin; and `base.image` for the base commit. What cannot
-be known before a build runs (a build argument with no default, a context
-fetched from elsewhere) is named, not guessed.
+be known before a build runs (a build argument with no default, a remote
+build context) is named, not guessed.
 
 `qare-vm-run` pulls each of them on the runner, whatever the runner already
 holds, so what goes in is what the registry serves, and records the digest
@@ -202,7 +202,7 @@ holds the two to the same verdict, outcomes and egress record
 build, and a suite that runs `docker compose exec` in the booted service),
 `pinned-app` (a build, pinned addresses, a seed through `docker compose
 exec`, a stub) and `egress-app` (refused for its undeclared vendor by the
-stack's own record, on both sides). `fetch-build-app` runs in the guest
+stack's own record, on both sides). `internet-build-app` runs in the guest
 alone: its base image is pinned by tag and digest and handed in, its `RUN`
 step fetches from the internet, and the run is blocked naming the build. It
 also withholds `/dev/kvm` and starves the guest's ready budget, and holds

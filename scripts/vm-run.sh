@@ -13,7 +13,7 @@
 # service; pinned-app builds, pins addresses, seeds through `docker compose
 # exec` and answers a vendor with a stub; egress-app is refused for the
 # vendor no stub declares, by the stack's own record, on both sides. Then
-# fetch-build-app, inside the VM only: its build fetches from the internet,
+# internet-build-app, inside the VM only: its build fetches from the internet,
 # and the VM has no network, so the run is blocked naming the build.
 #
 # local: images built from this tree (CI). An image built here has no
@@ -146,7 +146,7 @@ list_images() {
 }
 
 compared=(examples/command-app examples/compose-app examples/pinned-app examples/egress-app)
-for example in "${compared[@]}" examples/fetch-build-app; do
+for example in "${compared[@]}" examples/internet-build-app; do
   while IFS= read -r ref; do
     [ -n "$ref" ] && docker pull -q --platform linux/amd64 "$ref" > /dev/null
   done < <(list_images "$example" | jq -r '.images[].ref')
@@ -199,15 +199,15 @@ done
 # the step that fetched. Its base image is pinned by tag and digest and must
 # have been handed in, or the build would have failed on it before the RUN.
 before="$(compose_containers)"
-run_plan block examples/fetch-build-app vm-run/fetch-build-app-vm
-fetch_wall="$wall"
-[ "$code" -eq 2 ] || fail "fetch-build-app in the VM left the run step exiting $code, not 2 (blocked)"
+run_plan block examples/internet-build-app vm-run/internet-build-app-vm
+internet_wall="$wall"
+[ "$code" -eq 2 ] || fail "internet-build-app in the VM left the run step exiting $code, not 2 (blocked)"
 jq -e '.verdict == "blocked" and ([.criteria[] | .outcome == "unverified" and ((.reason // "") | contains("compose build exited") and contains("wget"))] | all)' \
-  vm-run/fetch-build-app-vm/result.json > /dev/null || fail "fetch-build-app was not blocked naming its build and the step that fetched: $(jq -c '[.criteria[] | {outcome, reason}]' vm-run/fetch-build-app-vm/result.json)"
+  vm-run/internet-build-app-vm/result.json > /dev/null || fail "internet-build-app was not blocked naming its build and the step that fetched: $(jq -c '[.criteria[] | {outcome, reason}]' vm-run/internet-build-app-vm/result.json)"
 jq -e '[.images[] | select(.ref == "busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662" and .handedIn)] | length == 1' \
-  vm-run/fetch-build-app-vm/boundary.json > /dev/null || fail "fetch-build-app's base image, pinned by digest, was not handed in: $(jq -c '.images' vm-run/fetch-build-app-vm/boundary.json)"
-[ "$(compose_containers)" = "$before" ] || fail "fetch-build-app in the VM left a compose container on the runner's daemon"
-echo "vm-run: fetch-build-app's build could not fetch inside the VM, and the run was blocked naming the build: $(jq -r '.criteria[0].reason' vm-run/fetch-build-app-vm/result.json | head -c 400)"
+  vm-run/internet-build-app-vm/boundary.json > /dev/null || fail "internet-build-app's base image, pinned by digest, was not handed in: $(jq -c '.images' vm-run/internet-build-app-vm/boundary.json)"
+[ "$(compose_containers)" = "$before" ] || fail "internet-build-app in the VM left a compose container on the runner's daemon"
+echo "vm-run: internet-build-app's build could not fetch inside the VM, and the run was blocked naming the build: $(jq -r '.criteria[0].reason' vm-run/internet-build-app-vm/result.json | head -c 400)"
 
 {
   echo "### qare's booted examples, on the runner and inside the VM ($mode images)"
@@ -215,7 +215,7 @@ echo "vm-run: fetch-build-app's build could not fetch inside the VM, and the run
   echo "| Example | On the runner | Inside the VM | \"Run the plan\" on the runner | Inside the VM | Overhead | Inside the VM step, in seconds (guest_ values are the guest's uptime) |"
   echo "| --- | --- | --- | --- | --- | --- | --- |"
   printf '%s\n' "${rows[@]}"
-  echo "| fetch-build-app | not run | $(jq -r .verdict vm-run/fetch-build-app-vm/result.json), naming the build | | ${fetch_wall} s | | \`$(jq -c . vm-run/fetch-build-app-vm.timings.json)\` |"
+  echo "| internet-build-app | not run | $(jq -r .verdict vm-run/internet-build-app-vm/result.json), naming the build | | ${internet_wall} s | | \`$(jq -c . vm-run/internet-build-app-vm.timings.json)\` |"
 } | tee -a vm-run/timings.md >> "$GITHUB_STEP_SUMMARY"
 
 [ "$mode" = local ] || exit 0

@@ -594,12 +594,12 @@ What phase 3 changed from this plan:
   the stack writes, whatever its daemon already holds, and the runner's
   `boundary.json` names the digest each pull resolved; an image the stack
   pins by digest is pulled and handed in by that digest
-  (`examples/fetch-build-app` pins its base by tag and digest and gets past
+  (`examples/internet-build-app` pins its base by tag and digest and gets past
   its `FROM` in the guest).
 - **Beyond `FROM`:** a build's `COPY --from`, `RUN --mount from=`, a named
   context of `docker-image://`, and the frontend a `syntax` directive names
   are pulled too, since each is a pull the build would make. A build
-  argument with no default, or a context fetched from elsewhere, is named in
+  argument with no default, or a remote build context, is named in
   `boundary.json` as `unresolvedImages` and in the job summary, and the
   build fails in the guest, naming the image.
 - **`base.image` is optional.** It is the one image the run can do without:
@@ -609,13 +609,13 @@ What phase 3 changed from this plan:
   the run is told its images were handed in (`QARE_IMAGES_HANDED_IN=1`), so
   the base side reads `base.image` from its own daemon rather than asking a
   registry; this is the one place qare's code learns that it runs in the VM.
-- **A new example, `examples/fetch-build-app`,** is the build that fetches.
+- **A new example, `examples/internet-build-app`,** is the build that fetches.
   It runs only in the VM in CI, where the run is blocked with `compose build
   exited` and the `RUN` step in its reason.
 - **The proof** is `scripts/vm-run.sh` again, in CI's `vm-image` job and the
   release's `vm-check`: `command-app`, `compose-app`, `pinned-app` and
   `egress-app` on the runner and in the VM, held to the same verdict,
-  criterion outcomes and stack egress record, then `fetch-build-app` in the
+  criterion outcomes and stack egress record, then `internet-build-app` in the
   VM.
 
 **Phase 4: the network boundary.**

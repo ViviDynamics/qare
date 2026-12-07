@@ -1,4 +1,4 @@
-# The stack the fetch-build example boots: one service, built from this
+# The stack the internet-build example boots: one service, built from this
 # directory by a Dockerfile whose RUN step fetches from the internet.
 services:
   web:
