@@ -33,6 +33,9 @@ import {
   renderUncheckableComment,
   NareAgentRunner,
   ProfileMissingError,
+  collectEvidence,
+  isCommandBoot,
+  refuseWholeRun,
   BUILTIN_REDACTION_RULES,
   BROWSER_FLOW_DRIVER,
   loadProfile,
@@ -160,6 +163,9 @@ export async function main(
   if (argv[0] === 'sweep') return sweepCommand(argv.slice(1), out, err)
   if (argv[0] === 'metrics') return metricsCommand(argv.slice(1), out, err)
   if (argv[0] === 'reap') return reapCommand(out, err, argv.slice(1), boot)
+  // The runner's side of the VM boundary (#314): run by the execute job on the
+  // runner, outside the VM, in this image with no network, never by a person.
+  if (argv[0] === 'boundary') return boundaryCommand(argv.slice(1), out, err, stdin)
   if (argv[0] === 'explore') return exploreCommand(argv.slice(1), out, err, { boot })
   // The two halves of a client build's cell (#223): started by the run, from
   // the image it is in, never by a person, so the usage below does not list it.
@@ -534,6 +540,97 @@ async function jobSummaryCommand(argv: string[], out: Writer, err: Writer): Prom
     err.write(`${formatError(error)}\n`)
     return 4
   }
+}
+
+/**
+ * `qare boundary <refuse|collect|images>` (#314, ADR-0014): what the execute
+ * job runs on the runner, outside the VM, in the flavour image with no network
+ * and no docker socket.
+ *
+ * - `refuse --verdict refused|blocked --reason <text> <qare run arguments>`
+ *   writes the result of a run that never started inside its VM: every
+ *   criterion the run would have checked is unverified, naming the reason, and
+ *   `environment.boundary` says the run had no VM. It exits as `qare run`
+ *   would have for that verdict.
+ * - `collect --output <disk> --evidence <dir> --monitor <name>
+ *   --monitor-version <version> --vm-image <ref>` reads the guest's output
+ *   disk after the VM stopped, holds the evidence stream to the extractor's
+ *   rules, writes it to `<dir>` (which must not exist), writes the runner's
+ *   own boundary.json, and records the boundary in result.json. It prints one
+ *   JSON line: `{"ok":true,"verdict":...,"exit":...}`, or `{"ok":false,
+ *   "reason":...}` for a run that must be blocked, and exits 0 either way.
+ * - `images --profile <dir>` prints the images the guest needs beside the
+ *   flavour image, one a line: phase 2 hands in the image a command boot
+ *   names (`app.boot.image`).
+ */
+async function boundaryCommand(argv: string[], out: Writer, err: Writer, stdin: Readable): Promise<number> {
+  const [kind, ...rest] = argv
+  try {
+    if (kind === 'refuse') {
+      const verdict = flag(rest, '--verdict')
+      const reason = flag(rest, '--reason')
+      if (verdict !== 'refused' && verdict !== 'blocked') throw new Error('qare boundary refuse requires --verdict refused or --verdict blocked')
+      if (reason === undefined || reason.trim() === '') throw new Error('qare boundary refuse requires --reason <text>, naming why the run never started in its VM')
+      const runArgs = withoutFlags(rest, ['--verdict', '--reason', '--vm-image'])
+      const job = await jobFromRunArgs(runArgs, err, stdin)
+      const image = flag(rest, '--vm-image')
+      const result = await refuseWholeRun(job, verdict, reason, { mode: 'block', boundary: 'none', ...(image === undefined ? {} : { image }) })
+      err.write(`${reason}\n`)
+      out.write(`verdict ${result.verdict}; evidence ${job.evidenceDir}\n`)
+      return exitCodeFor(result.verdict)
+    }
+    if (kind === 'collect') {
+      for (const name of ['--output', '--evidence', '--monitor', '--monitor-version', '--vm-image'])
+        if (flag(rest, name) === undefined) throw new Error(`qare boundary collect requires ${name}`)
+      const outcome = await collectEvidence({
+        output: resolve(flag(rest, '--output') as string),
+        evidenceDir: resolve(flag(rest, '--evidence') as string),
+        boundary: {
+          mode: 'block',
+          boundary: 'vm',
+          network: 'none',
+          monitor: { name: flag(rest, '--monitor') as string, version: flag(rest, '--monitor-version') as string },
+          image: flag(rest, '--vm-image') as string,
+        },
+      })
+      out.write(
+        `${JSON.stringify(outcome.ok
+          ? { ok: true, verdict: outcome.verdict, exit: exitCodeFor(outcome.verdict as RunVerdict), guestExit: outcome.guestExit, written: outcome.written, dropped: outcome.dropped }
+          : { ok: false, reason: outcome.reason, ...(outcome.guestExit === undefined ? {} : { guestExit: outcome.guestExit }) })}\n`,
+      )
+      return 0
+    }
+    if (kind === 'images') {
+      const dir = flag(rest, '--profile')
+      if (dir === undefined) throw new Error('qare boundary images requires --profile <dir>')
+      let profile: QaProfile
+      try {
+        profile = await loadProfile(resolve(dir))
+      } catch (error) {
+        if (error instanceof ProfileMissingError) return 0
+        throw error
+      }
+      if (profile.app !== undefined && isCommandBoot(profile.app.boot)) out.write(`${profile.app.boot.image}\n`)
+      return 0
+    }
+    throw new Error('usage: qare boundary refuse --verdict <refused|blocked> --reason <text> <qare run arguments> | qare boundary collect --output <disk> --evidence <dir> --monitor <name> --monitor-version <version> --vm-image <ref> | qare boundary images --profile <dir>')
+  } catch (error) {
+    err.write(`${formatError(error)}\n`)
+    return 4
+  }
+}
+
+/** The arguments with each named flag and its value left out. */
+function withoutFlags(argv: string[], names: string[]): string[] {
+  const kept: string[] = []
+  for (let index = 0; index < argv.length; index++) {
+    if (names.includes(argv[index] as string)) {
+      index++
+      continue
+    }
+    kept.push(argv[index] as string)
+  }
+  return kept
 }
 
 /**
@@ -2363,6 +2460,79 @@ function jobIdOf(result: unknown): string | undefined {
 const SELECT_FLAGS: readonly string[] = ['--ledger', '--diff', '--paths', '--budget', '--smoke', '--out']
 
 /**
+ * The job `qare run` is asked for, from its arguments: a job file (or stdin),
+ * a plan with the run's own facts, or a named subset of the ledger's criteria.
+ * `qare boundary refuse` builds the same job from the same arguments, so a run
+ * that never started in its VM refuses exactly the criteria it would have run.
+ */
+async function jobFromRunArgs(argv: string[], err: Writer, stdin: Readable): Promise<Job> {
+  const jobFlag = argv.indexOf('--job')
+  const jobSpec = jobFlag === -1 ? undefined : argv[jobFlag + 1]
+  const planSpec = flag(argv, '--plan')
+  const criteriaSpec = flag(argv, '--criteria')
+  if (jobSpec === undefined && planSpec === undefined && criteriaSpec === undefined)
+    throw new Error(
+      'qare run requires --job <path|-> (pass "-" for stdin), --plan <path>, or --criteria <ids>, with the run context',
+    )
+  const sources = [jobSpec, planSpec, criteriaSpec].filter((spec) => spec !== undefined)
+  if (sources.length > 1)
+    throw new Error('qare run takes one of --job, --plan or --criteria; pass exactly one')
+  let job: Job
+  if (planSpec !== undefined) {
+    // A plan is the same wherever it runs; these are the facts about this
+    // run, and they come from the caller rather than from the model.
+    const missing = ['--id', '--repo', '--base', '--head', '--evidence'].filter(
+      (name) => flag(argv, name) === undefined,
+    )
+    if (missing.length > 0)
+      throw new Error(`qare run --plan also requires ${missing.join(', ')}`)
+    // The plan loads against the driver the profile maps (#94): a plan
+    // naming only mapped intents is refused before anything runs.
+    const singleProfile = flag(argv, '--profile')
+    const plan = loadPlan(await readFile(resolve(planSpec), 'utf8'), [], await driverForPlan(singleProfile))
+    // A plan that names its profiles carries them (repo-relative), so the
+    // single-profile flag has nothing to attach to (#55).
+    if (singleProfile !== undefined && plan.profiles !== undefined)
+      throw new Error(
+        'this plan already names the profiles it is planned against; qare run --plan takes no --profile',
+      )
+    if (singleProfile === undefined && plan.profiles === undefined)
+      throw new Error('qare run --plan also requires --profile')
+    const built = jobFromPlan(plan, runContextFrom(argv, singleProfile))
+    // On stderr, not swallowed: a criterion nothing can check still has to
+    // be visible to whoever reads the run.
+    for (const note of built.notes) err.write(`${note}\n`)
+    job = built.job
+  } else if (criteriaSpec !== undefined) {
+    // A named subset (#46): the orchestrator hands over the criterion ids
+    // one card is responsible for, the ledger says what they are, and the
+    // run asks for exactly those. Unknown, retired and superseded ids fail
+    // loudly (all-or-nothing) rather than being skipped.
+    const ids = criteriaSpec.split(',').map((id) => id.trim())
+    const empty = ids.find((id) => id === '')
+    if (empty !== undefined)
+      throw new Error('qare run --criteria takes comma-separated criterion ids, and one of them is empty')
+    const missing = ['--id', '--repo', '--base', '--head', '--evidence', '--profile'].filter(
+      (name) => flag(argv, name) === undefined,
+    )
+    if (missing.length > 0)
+      throw new Error(`qare run --criteria also requires ${missing.join(', ')}`)
+    const repoPath = resolve(flag(argv, '--repo') as string)
+    // The ledger lives in the repository the run checks, unless the caller
+    // points at one elsewhere, as qare's own ledger commands do.
+    const ledgerDir = resolve(flag(argv, '--ledger') ?? join(repoPath, '.qa'))
+    const entries = await new FileLedgerStore(ledgerDir).load()
+    const resolved = resolveCriteriaSubset(entries, ids)
+    const built = jobFromPlan(criteriaSubsetPlan(resolved), runContextFrom(argv, flag(argv, '--profile')))
+    for (const note of built.notes) err.write(`${note}\n`)
+    job = built.job
+  } else {
+    job = jobSpec === '-' ? loadJobFromText(await readStdin(stdin)) : await loadJobFromFile(jobSpec as string)
+  }
+  return job
+}
+
+/**
  * Every select flag takes a value, so the values are consumed positionally:
  * a missing value, a stray positional argument, and an unknown flag are all
  * invocation errors rather than a quietly misread selection.
@@ -2439,69 +2609,7 @@ async function runCommand(
   stdin: Readable,
 ): Promise<number> {
   try {
-    const jobFlag = argv.indexOf('--job')
-    const jobSpec = jobFlag === -1 ? undefined : argv[jobFlag + 1]
-    const planSpec = flag(argv, '--plan')
-    const criteriaSpec = flag(argv, '--criteria')
-    if (jobSpec === undefined && planSpec === undefined && criteriaSpec === undefined)
-      throw new Error(
-        'qare run requires --job <path|-> (pass "-" for stdin), --plan <path>, or --criteria <ids>, with the run context',
-      )
-    const sources = [jobSpec, planSpec, criteriaSpec].filter((spec) => spec !== undefined)
-    if (sources.length > 1)
-      throw new Error('qare run takes one of --job, --plan or --criteria; pass exactly one')
-    let job: Job
-    if (planSpec !== undefined) {
-      // A plan is the same wherever it runs; these are the facts about this
-      // run, and they come from the caller rather than from the model.
-      const missing = ['--id', '--repo', '--base', '--head', '--evidence'].filter(
-        (name) => flag(argv, name) === undefined,
-      )
-      if (missing.length > 0)
-        throw new Error(`qare run --plan also requires ${missing.join(', ')}`)
-      // The plan loads against the driver the profile maps (#94): a plan
-      // naming only mapped intents is refused before anything runs.
-      const singleProfile = flag(argv, '--profile')
-      const plan = loadPlan(await readFile(resolve(planSpec), 'utf8'), [], await driverForPlan(singleProfile))
-      // A plan that names its profiles carries them (repo-relative), so the
-      // single-profile flag has nothing to attach to (#55).
-      if (singleProfile !== undefined && plan.profiles !== undefined)
-        throw new Error(
-          'this plan already names the profiles it is planned against; qare run --plan takes no --profile',
-        )
-      if (singleProfile === undefined && plan.profiles === undefined)
-        throw new Error('qare run --plan also requires --profile')
-      const built = jobFromPlan(plan, runContextFrom(argv, singleProfile))
-      // On stderr, not swallowed: a criterion nothing can check still has to
-      // be visible to whoever reads the run.
-      for (const note of built.notes) err.write(`${note}\n`)
-      job = built.job
-    } else if (criteriaSpec !== undefined) {
-      // A named subset (#46): the orchestrator hands over the criterion ids
-      // one card is responsible for, the ledger says what they are, and the
-      // run asks for exactly those. Unknown, retired and superseded ids fail
-      // loudly (all-or-nothing) rather than being skipped.
-      const ids = criteriaSpec.split(',').map((id) => id.trim())
-      const empty = ids.find((id) => id === '')
-      if (empty !== undefined)
-        throw new Error('qare run --criteria takes comma-separated criterion ids, and one of them is empty')
-      const missing = ['--id', '--repo', '--base', '--head', '--evidence', '--profile'].filter(
-        (name) => flag(argv, name) === undefined,
-      )
-      if (missing.length > 0)
-        throw new Error(`qare run --criteria also requires ${missing.join(', ')}`)
-      const repoPath = resolve(flag(argv, '--repo') as string)
-      // The ledger lives in the repository the run checks, unless the caller
-      // points at one elsewhere, as qare's own ledger commands do.
-      const ledgerDir = resolve(flag(argv, '--ledger') ?? join(repoPath, '.qa'))
-      const entries = await new FileLedgerStore(ledgerDir).load()
-      const resolved = resolveCriteriaSubset(entries, ids)
-      const built = jobFromPlan(criteriaSubsetPlan(resolved), runContextFrom(argv, flag(argv, '--profile')))
-      for (const note of built.notes) err.write(`${note}\n`)
-      job = built.job
-    } else {
-      job = jobSpec === '-' ? loadJobFromText(await readStdin(stdin)) : await loadJobFromFile(jobSpec as string)
-    }
+    const job = await jobFromRunArgs(argv, err, stdin)
     // A run caches when the caller names a directory for it (#47), resolved
     // like every other path the run carries. Off by default: an uncached run
     // re-runs every check. A run also repeats a failing check as many times
