@@ -566,8 +566,8 @@ nothing in these lines.
 Its proven-or-failed rate (#373) is all-time: every run ever recorded,
 reruns included. Beside it the standing report gives the rate over its last
 30 days, counted as the fleet report counts its rate (the latest run of each pull request once, see "How the rate is counted"), naming the window;
-the rate on the latest released version with runs over at least five pull
-requests, counted the same way, naming the version; and the window's
+the rate on the latest released version that has at least five runs
+recorded, counted the same way, naming the version; and the window's
 unverified criteria by reason class: planning gap, check ran nothing, environment, model call failed, verifier finding, refused, and,
 only when one falls there, waived, quarantined or reason not recorded (#547). The class is read in code
 from the start of each criterion's recorded reason, which the run's

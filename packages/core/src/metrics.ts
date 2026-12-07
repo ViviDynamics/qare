@@ -217,8 +217,8 @@ export interface MetricsSummary {
 
 /** How many days back the standing report's windowed rate reaches, today included (#547). */
 export const RATE_WINDOW_DAYS = 30
-/** The fewest pull requests a version's rate must rest on before the report names it (#547). */
-export const VERSION_MIN_PULL_REQUESTS = 5
+/** The fewest runs recorded on a version before the report names its rate (#547). */
+export const VERSION_MIN_RUNS = 5
 
 /**
  * The proven-or-failed rate counted the fleet report's way (#465): each pull
@@ -241,8 +241,8 @@ export interface StandingRates {
   /** The last `RATE_WINDOW_DAYS` whole UTC days, today included. */
   window: FleetWindow
   windowed: StandingRate
-  /** The latest released version with at least `VERSION_MIN_PULL_REQUESTS` pull requests counted; absent when none has. */
-  version?: StandingRate & { version: string }
+  /** The latest released version with at least `VERSION_MIN_RUNS` runs recorded on it; absent when none has. */
+  version?: StandingRate & { version: string; runs: number }
 }
 
 /** How many runs each window of a job's wall clock line covers (#381). */
@@ -333,17 +333,17 @@ export function standingRateWindow(now: Date): FleetWindow {
 
 /**
  * The rates beside the all-time count (#547): over the window, and on the
- * latest released version whose runs, counted the same way, rest on at least
- * `VERSION_MIN_PULL_REQUESTS` pull requests. A version's rate is over every
- * run recorded on it, in the window or not: the version is what bounds it.
+ * latest released version with at least `VERSION_MIN_RUNS` runs recorded on
+ * it, counted the same way. A version's rate is over every run recorded on
+ * it, in the window or not: the version is what bounds it.
  */
 function standingRates(runs: RunMetricsRecord[], now: Date): StandingRates {
   const window = standingRateWindow(now)
   const rates: StandingRates = { window, windowed: standingRateOf(runs, window) }
   const versions = [...new Set(runs.map((run) => run.qareVersion).filter((version): version is string => typeof version === 'string' && RELEASED_VERSION.test(version)))]
   for (const version of versions.sort((a, b) => compareVersions(b, a))) {
-    const rate = standingRateOf(runs.filter((run) => run.qareVersion === version))
-    if (rate.pullRequests >= VERSION_MIN_PULL_REQUESTS) return { ...rates, version: { ...rate, version } }
+    const on = runs.filter((run) => run.qareVersion === version)
+    if (on.length >= VERSION_MIN_RUNS) return { ...rates, version: { ...standingRateOf(on), version, runs: on.length } }
   }
   return rates
 }
@@ -454,8 +454,8 @@ function standingRateLines(rates: StandingRates): string[] {
   const lines = [`proven or failed ${window}: ${standingRateText(rates.windowed)}`]
   lines.push(
     rates.version === undefined
-      ? `proven or failed on the latest released version: no released version has runs recorded with their version over at least ${VERSION_MIN_PULL_REQUESTS} pull requests`
-      : `proven or failed on ${rates.version.version}, the latest released version with runs over at least ${VERSION_MIN_PULL_REQUESTS} pull requests: ${standingRateText(rates.version)}`,
+      ? `proven or failed on the latest released version: no released version has at least ${VERSION_MIN_RUNS} runs recorded with their version`
+      : `proven or failed on ${rates.version.version}, the latest released version with at least ${VERSION_MIN_RUNS} runs recorded (${rates.version.runs}): ${standingRateText(rates.version)}`,
   )
   const unverified = rates.windowed.unverified
   const named = UNVERIFIED_REASON_CLASSES.map(([key, words]) => `${words} ${unverified[key]}`)

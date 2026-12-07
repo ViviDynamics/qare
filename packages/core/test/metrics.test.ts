@@ -294,12 +294,14 @@ test('the all-time line stays beside the windowed one, worded as all-time (#547)
   expect(lines.findIndex((line) => line.startsWith('proven or failed, all time'))).toBeLessThan(lines.findIndex((line) => line.startsWith('proven or failed over the last 30 days')))
 })
 
-test('the standing report gives the rate on the latest released version with runs over at least five pull requests, naming it (#547)', () => {
+test('the standing report gives the rate on the latest released version that has at least five runs, naming it (#547)', () => {
   const runs = [
-    // 2026.12.30: five pull requests, one checked twice.
-    ...[11, 12, 13, 14, 15].map((pr) => prRun(`v30-${pr}`, pr, '2026-12-01T10:00:00.000Z', ['proven', 'unverified'], '2026.12.30')),
+    // 2026.12.30: five runs, of three pull requests, two of them checked twice.
+    // The version needs five runs, and its rate counts the latest run of each pull request.
+    ...[11, 12, 13].map((pr) => prRun(`v30-${pr}`, pr, '2026-12-01T10:00:00.000Z', ['proven', 'unverified'], '2026.12.30')),
     prRun('v30-11-again', 11, '2026-12-02T10:00:00.000Z', ['proven', 'proven'], '2026.12.30'),
-    // 2026.12.31: newer, but only four pull requests, so it is not named yet.
+    prRun('v30-12-again', 12, '2026-12-02T10:00:00.000Z', ['failed', 'unverified'], '2026.12.30'),
+    // 2026.12.31: newer, but only four runs, so it is not named yet.
     ...[21, 22, 23, 24].map((pr) => prRun(`v31-${pr}`, pr, '2026-12-03T10:00:00.000Z', ['proven'], '2026.12.31')),
     // A development build is no release, however many runs it has.
     ...[31, 32, 33, 34, 35, 36].map((pr) => prRun(`dev-${pr}`, pr, '2026-12-03T10:00:00.000Z', ['unverified'], '0.0.0-dev')),
@@ -307,13 +309,13 @@ test('the standing report gives the rate on the latest released version with run
     ...[41, 42, 43, 44, 45].map((pr) => prRun(`v4-${pr}`, pr, '2026-11-01T10:00:00.000Z', ['failed'], '2026.12.4')),
   ]
   expect(standing(runs)).toContain(
-    'proven or failed on 2026.12.30, the latest released version with runs over at least 5 pull requests: 6 of 10 criteria (60.0%), over 5 pull requests, counting the latest run of each',
+    'proven or failed on 2026.12.30, the latest released version with at least 5 runs recorded (5): 4 of 6 criteria (66.6%), over 3 pull requests, counting the latest run of each',
   )
 })
 
-test('with no released version over five pull requests the report says so rather than naming one (#547)', () => {
+test('with no released version that has five runs the report says so rather than naming one (#547)', () => {
   const lines = standing(WINDOW_RUNS)
-  expect(lines).toContain('proven or failed on the latest released version: no released version has runs recorded with their version over at least 5 pull requests')
+  expect(lines).toContain('proven or failed on the latest released version: no released version has at least 5 runs recorded with their version')
 })
 
 test('the window\'s unverified criteria are listed by the class of their recorded reason, counted in code (#547)', () => {

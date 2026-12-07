@@ -149,7 +149,7 @@ over the latest ten runs beside the ten before (#381), read from the `jobs`
 publish adds to the run's metrics record.
 
 Beside the all-time rate the standing report gives three counts (#547), each counted as the fleet report counts its rate (#465), the latest run of each pull request once:
-the proven-or-failed rate over its last 30 days, naming the window; the rate on the latest released version whose runs rest on at least five pull requests, naming the version;
+the proven-or-failed rate over its last 30 days, naming the window; the rate on the latest released version that has at least five runs recorded, naming the version;
 and the window's unverified criteria by reason class (planning gap, check ran nothing, environment, model call failed, verifier finding, refused), counted in code from each criterion's recorded reason.
 A run's metrics record carries the reason of each unverified criterion and the qare version that ran it, so these are counts of what was recorded, never a model's reading.
 A record written before reasons were recorded counts as `reason not recorded`, and one with no version counts for no version.

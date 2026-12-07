@@ -638,7 +638,7 @@ export {
   RUNS_FILE,
   standingRateWindow,
   summarizeMetrics,
-  VERSION_MIN_PULL_REQUESTS,
+  VERSION_MIN_RUNS,
   sumUsage,
 } from './metrics.js'
 export type { MetricsNote, MetricsNoteKind, MetricsStore, MetricsSummary, ModelUsage, RunJobTiming, RunMetricsRecord, StandingRate, StandingRates } from './metrics.js'
