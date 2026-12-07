@@ -109,11 +109,14 @@ RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends e2fsprogs jq \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=rootfs / /rootfs/
-# A build bind-mounts these two over the stage it runs, so they are set here,
-# in the copy: the guest's resolver file lives on its /run tmpfs.
-RUN rm -f /rootfs/etc/resolv.conf /rootfs/etc/hostname \
+# A build bind-mounts these three over the stage it runs, so they are set
+# here, in the copy: the guest's resolver file lives on its /run tmpfs, and
+# its hosts file names localhost, which a run on the guest's own network
+# (#314) reaches its app at.
+RUN rm -f /rootfs/etc/resolv.conf /rootfs/etc/hostname /rootfs/etc/hosts \
  && ln -s /run/resolv.conf /rootfs/etc/resolv.conf \
- && echo qare-vm > /rootfs/etc/hostname
+ && echo qare-vm > /rootfs/etc/hostname \
+ && printf '127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n127.0.1.1\tqare-vm\n' > /rootfs/etc/hosts
 COPY --from=kernel /out/ /out/
 COPY --from=monitor /out/ /out/
 COPY --chmod=0755 run.sh /out/qare-vm-run
