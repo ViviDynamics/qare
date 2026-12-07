@@ -3035,6 +3035,12 @@ generator, Argos for visual review, API before/after on Go services.
   beside the ledger, on the `qa-assets` branch, by the judge side, and never
   in the ledger. Provisional, pending the owner's confirmation.
   ([ADR-0009](./decisions/adr-0009-passes-on-main-beside-the-ledger.md))
+- **Execute on hosted runners:** the execute job runs pull request code in a
+  Firecracker VM inside the GitHub-hosted runner, and firewall rules and a
+  resolver on the runner, outside the VM, hold what leaves it to an allow
+  list derived from the profile. Decided by the owner on 2026-12-07 (#314);
+  built in phases, and not yet in the pipeline.
+  ([ADR-0014](./decisions/adr-0014-execute-in-a-vm-on-hosted-runners.md))
 
 ## Open questions
 

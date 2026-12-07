@@ -1,7 +1,13 @@
 # ADR-0005: execute is handed the runner's docker, and the machine is the boundary
 
 Date: 2026-10-03
-Status: accepted
+Status: accepted. Revised by
+[ADR-0014](./adr-0014-execute-in-a-vm-on-hosted-runners.md) for
+GitHub-hosted runners (2026-12-07): there, execute runs in a VM of its own,
+the daemon this record hands over is the VM's, and the runner outside the
+VM is the boundary. This record stays as written for `execute-vm: off` and
+for self-hosted runners. ADR-0014 is built in phases; until execute boots
+the VM, this record describes every run.
 
 ## Context
 
