@@ -2261,4 +2261,52 @@ contains, found by comparing it with qare's releases through the GitHub API.
 A commit that contains none of the 20 newest, or a run that cannot read the
 releases, falls back to the version in that commit's `package.json`. Either
 way the run summary names the images' version, and says when it is older than
-the latest release.
+the newest published release.
+
+## Releases and the gate
+
+Every green merge to qare's main is tagged and published as a release, with
+its images under the version tag. A release is not qare's *latest* until it
+clears the release gate (#483). Latest is what moves with it: the GitHub
+release marked latest (which `releases/latest/download/install.sh` in the
+quickstart serves), and the `latest` and month-line (`2026.12`) tags of every
+image. A pin to a release tag works from the moment the release is published,
+gate or no gate.
+
+**The rule.** The
+[proving ground](https://github.com/ViviDynamics/qare-proving-ground) runs
+the full pipeline on known-answer scenarios, pinned to a release, and
+publishes the score as `results/<release>.json` in its own public
+repository. A release clears the gate when that score covers every scenario
+the proving ground holds and lists no false proven: no criterion came out
+`proven` that a correct run does not prove, in any of a scenario's runs. A
+false proven is never outvoted by the runs that got it right. A score that
+leaves out a scenario clears nothing; a release with no score waits.
+
+**Who decides.** The Promote workflow (`.github/workflows/promote.yml`) runs
+`scripts/release-gate.mjs` hourly. Among the published releases newer than
+the latest, it promotes the newest that clears the gate: it marks the release
+latest and moves the image aliases to it. Releases it passes over stay
+published and pinnable. It reads the proving ground's score through the GitHub
+API with its own workflow token, and the proving ground reads qare's public
+releases on its own schedule (it scores the newest once a day), so neither
+repository holds a credential for the other. Latest therefore trails the
+newest release by up to a day, the time the proving ground takes to score it.
+The run's summary says which release it promoted, which it passed over
+for a false proven (naming the scenario and the criterion), and which wait
+for a score.
+
+**The override.** A false proven blocks the release until the owner overrides
+it. A repository admin runs the Promote workflow by hand with `release` set to
+the release and `override` naming every scenario whose false proven they
+accept, separated by spaces:
+
+```sh
+gh workflow run promote.yml -R ViviDynamics/qare -f release=2026.12.40 -f override="token-api"
+```
+
+The gate refuses an override that leaves out a scenario with a false proven,
+names one without, comes from anyone but an admin, or is for a release whose
+score does not cover every scenario. A granted override is recorded in the
+release's notes under "Release gate": the scenarios, who overrode them, the
+date and the score.
