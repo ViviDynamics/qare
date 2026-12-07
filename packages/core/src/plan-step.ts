@@ -1,4 +1,4 @@
-import { NareRunnerError, modelCallFailure, outputBudget, stopDetail, stoppedRunFailure, type AgentBudget, type AgentMcpChannel, type AgentRunner, type AgentToolChannel } from './runner.js'
+import { NareRunnerError, modelCallFailure, modelRetryLines, outputBudget, stopDetail, stoppedRunFailure, type AgentBudget, type AgentMcpChannel, type AgentRunner, type AgentToolChannel } from './runner.js'
 import { DRIVER_CHECK_KINDS, undeclaredCheckKinds, type FlowDriverCapabilities, type FlowElement } from './flow.js'
 import { EXPLORATION_TOOLS, isExplorableUrl, type ExplorationTool } from './explore.js'
 import { EXPLORATION_BRIDGE_ALIAS, type ExploredPage } from './explore-bridge.js'
@@ -180,6 +180,13 @@ export interface PlanInputs {
    * order they end, each under its own place among the batches.
    */
   onBatch?: (report: PlanBatchReport) => void
+  /**
+   * Told each time a planning turn is tried again (#545): a model request
+   * nare resent after a passing failure, an answer nare asked for again
+   * because it broke its schema, and a turn cut off at its budget that is
+   * asked again for a compact plan. One line each, by class, for the run's log.
+   */
+  onRetry?: (line: string) => void
   /** The clock batches are timed by (#418); the wall clock unless a test names one. */
   now?: () => number
 }
@@ -3017,7 +3024,10 @@ async function planTurns(
     // same as an accepted one, and the plan's usage says what the plan really
     // cost, not what the lucky attempt did.
     spend(run.usage, run.turns)
+    const asked = `planning ${inputs.criteria.map((criterion) => criterion.id).join(', ')}`
+    for (const line of modelRetryLines(run)) inputs.onRetry?.(`${asked}: ${line}`)
     if (run.stopReason === 'max_tokens' && attempt === 0) {
+      inputs.onRetry?.(`${asked}: the turn was cut off at max_tokens, so it is asked again once for a compact plan`)
       correction = 'The previous turn exhausted its output-token budget. Write a compact complete plan: ' +
         'use the minimum checks needed for each criterion, short check names, and no explanatory prose outside the JSON. ' +
         'Keep every requested criterion and all required assertions; mark a criterion unplannable if no executable check can prove it.'
