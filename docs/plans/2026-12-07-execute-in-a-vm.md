@@ -212,9 +212,9 @@ address before anything else, and why the CI proof in phase 4 tries both.
 
 **The guest image's size,** for this upper-bound guest: a 614 MB tree, an
 ext4 image of 682 MB, 230 MB compressed with zstd at level 3, decompressed in
-1.2 s. The purpose-built guest's budget is proposed at 300 MB uncompressed,
-120 MB compressed, which the static engine, compose and buildx binaries
-make room for.
+1.2 s. The purpose-built guest of phase 1 (#539) came out at a root tree of
+about 400 MB (the static engine, compose and buildx are most of it) and an
+image docker reports as 161 MB; `images/vm/size-budget` holds it to 200 MB.
 
 **The budget this gives, per execute job, on top of today's:**
 
@@ -495,20 +495,24 @@ The execute job records the input and the outcome in `result.json` under
 Each phase ships alone, changes nothing for a caller who does not opt in,
 and is proven in CI on `ubuntu-latest`.
 
-**Phase 1: the guest image.**
+**Phase 1: the guest image.** Done in #539. In CI on `ubuntu-latest`, with
+two vCPUs and 4 GiB under the jailer, the purpose-built guest (Linux 6.18.67,
+no initramfs) started init at 1.1 s, docker answered at 1.8 s, the core image
+loaded from its disk by 6.7 s and `qare --version` had run by 7.4 s, all in
+guest uptime; 7.9 s wall from the jailer's start to its exit.
 
-- [ ] `images/vm/` builds a kernel and a root filesystem from pinned
+- [x] `images/vm/` builds a kernel and a root filesystem from pinned
   sources, and the release publishes `ghcr.io/vividynamics/qare-vm:<version>`
   with Firecracker and its jailer, each checked against committed SHA-256s,
   and attests the image's build provenance.
-- [ ] CI boots the image on `ubuntu-latest` under the jailer, loads the
+- [x] CI boots the image on `ubuntu-latest` under the jailer, loads the
   core image from an image disk, runs `qare --version` in the guest, and
   holds the boot to a budget it records.
-- [ ] The image holds a size budget, enforced in CI.
-- [ ] The guest offers no virtualisation, loads no module, and has no
+- [x] The image holds a size budget, enforced in CI.
+- [x] The guest offers no virtualisation, loads no module, and has no
   network interface unless one is attached: a CI check in the guest says
   so.
-- [ ] No pipeline behaviour changes.
+- [x] No pipeline behaviour changes.
 
 **Phase 2: a command profile runs in the VM.**
 
