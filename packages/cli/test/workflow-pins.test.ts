@@ -92,6 +92,8 @@ const NODE24_MAJOR: Record<string, number> = {
   'docker/setup-buildx-action': 4,
   'docker/login-action': 4,
   'docker/build-push-action': 7,
+  // A composite action: v4 runs actions/attest v4, which is node24 (#539).
+  'actions/attest-build-provenance': 4,
 }
 
 // The caller snippets in the docs are copied as they stand, so they are held
@@ -286,6 +288,9 @@ test('the release workflow reads by default, and only the job that creates the r
   expect(release.jobs.release?.permissions).toEqual({ contents: 'write' })
   // The images job pushes packages and nothing else.
   expect(release.jobs.images?.permissions).toEqual({ contents: 'read', packages: 'write' })
+  // The guest's job pushes one package and attests it (#539); its check reads.
+  expect(release.jobs['vm-image']?.permissions).toEqual({ contents: 'read', packages: 'write', 'id-token': 'write', attestations: 'write' })
+  expect(release.jobs['vm-check']?.permissions).toEqual({ contents: 'read', attestations: 'read', packages: 'read' })
   // No checkout leaves a token in .git/config: nothing here pushes with git.
   let checkouts = 0
   for (const [id, job] of Object.entries(release.jobs))
@@ -295,7 +300,7 @@ test('the release workflow reads by default, and only the job that creates the r
       expect(step.with?.['persist-credentials'], `release.yml ${id}`).toBe(false)
       expect(JSON.stringify(job.steps), `release.yml ${id} pushes with git`).not.toMatch(/git push/)
     }
-  expect(checkouts).toBe(3)
+  expect(checkouts).toBe(5)
 })
 
 test('a manual run of auto-tag starts the tagging job for main alone', () => {

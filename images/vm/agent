@@ -1,0 +1,111 @@
+#!/bin/sh
+# qare-agent: PID 1 of the qare-vm guest (#539, ADR-0014).
+#
+# It holds no policy: nothing in the guest is trusted once pull request code
+# runs there, so every rule lives on the runner. It mounts what the guest
+# writes to, starts docker, does what the kernel command line asks, reports
+# on the serial console, and powers the VM off.
+#
+# Each report is one line, `QARE-VM <key> <value>`, with the guest's uptime
+# in seconds where the key ends in `_s`. The runner reads them from the
+# console it captured.
+#
+# The disks, in the order the runner attaches them:
+#   /dev/vda  this root filesystem, read-only
+#   /dev/vdb  scratch: an empty ext4 for docker's state, discarded afterwards
+#   /dev/vdc  optional: a `docker save` stream to load
+#
+# Kernel command line keys:
+#   qare.mode=check      phase 1: report the guest's facts, start docker,
+#                        load /dev/vdc, run qare.image's `qare --version`
+#   qare.image=<ref>     the image to run in check mode
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+up() { cut -d' ' -f1 /proc/uptime; }
+report() { echo "QARE-VM $1 $2"; }
+fail() { report error "$(printf '%s' "$1" | tr '\n' ' ')"; finish 1; }
+finish() {
+  report exit "$1"
+  sync
+  umount /var/lib/docker /var/lib/containerd /mnt/scratch 2>/dev/null
+  # Firecracker ends the VM when the guest resets (reboot=k on the command
+  # line), and has no power-off device to ask instead.
+  echo b > /proc/sysrq-trigger
+  sleep 60
+}
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+mkdir -p /dev/pts /dev/shm
+mount -t devpts devpts /dev/pts
+mount -t tmpfs -o mode=1777 tmpfs /dev/shm
+mount -t tmpfs -o mode=0755 tmpfs /run
+mount -t tmpfs -o mode=1777 tmpfs /tmp
+mount -t tmpfs -o mode=0755 tmpfs /var/log
+mount -t cgroup2 cgroup2 /sys/fs/cgroup
+report init_s "$(up)"
+
+arg() {
+  for word in $(cat /proc/cmdline); do
+    case "$word" in "$1"=*) echo "${word#*=}"; return ;; esac
+  done
+}
+mode="$(arg qare.mode)"
+image="$(arg qare.image)"
+
+# The facts the runner holds the guest to: what it cannot do.
+report kernel "$(uname -r)"
+report kvm "$(if [ -e /dev/kvm ]; then echo present; else echo absent; fi)"
+report modules "$(if [ -e /proc/modules ]; then echo loadable; else echo none; fi)"
+report devmem "$(if [ -e /dev/mem ]; then echo present; else echo absent; fi)"
+nets="$(ls /sys/class/net | grep -vx lo | paste -sd, -)"
+report net "${nets:-none}"
+report cpus "$(nproc)"
+report mem_mb "$(awk '/MemTotal/ { print int($2 / 1024) }' /proc/meminfo)"
+report root "$(awk '$2 == "/" { print $4 }' /proc/mounts | cut -d, -f1)"
+
+hostname qare-vm
+ip link set lo up
+: > /run/resolv.conf
+
+mount /dev/vdb /mnt/scratch || fail "the scratch disk (/dev/vdb) does not mount"
+mkdir -p /mnt/scratch/docker /mnt/scratch/containerd
+mount --bind /mnt/scratch/docker /var/lib/docker
+mount --bind /mnt/scratch/containerd /var/lib/containerd
+
+dockerd --data-root /var/lib/docker --exec-root /run/docker --pidfile /run/docker.pid > /var/log/dockerd.log 2>&1 &
+i=0
+until docker version > /dev/null 2>&1; do
+  i=$((i + 1))
+  if [ "$i" -gt 600 ]; then
+    tail -n 40 /var/log/dockerd.log
+    fail "docker did not answer within 60 seconds"
+  fi
+  sleep 0.1
+done
+report docker_s "$(up)"
+report docker "$(docker version --format '{{.Server.Version}} {{.Server.Os}}/{{.Server.Arch}}' | tr ' ' _)"
+report docker_info "$(docker info --format '{{.Driver}}_cgroup{{.CgroupVersion}}' 2>/dev/null)"
+
+case "$mode" in
+  check)
+    if [ -b /dev/vdc ]; then
+      docker load -q -i /dev/vdc > /var/log/load.log 2>&1 || { cat /var/log/load.log; fail "docker load from /dev/vdc failed"; }
+      report loaded_s "$(up)"
+      report loaded "$(tr '\n' ' ' < /var/log/load.log | sed 's/Loaded image: //g; s/ *$//; s/ /,/g')"
+    fi
+    if [ -n "$image" ]; then
+      # On docker's default bridge, so the guest kernel's veth, bridge and
+      # NAT are exercised; no interface leads anywhere from there.
+      report ran "docker run --rm ${image} qare --version"
+      version="$(docker run --rm "$image" qare --version 2>&1)" || fail "qare --version failed in $image: $version"
+      report qare_version "$version"
+      report ran_s "$(up)"
+    fi
+    finish 0
+    ;;
+  *)
+    fail "qare.mode '${mode}' is not a mode this agent knows"
+    ;;
+esac
