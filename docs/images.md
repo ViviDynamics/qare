@@ -98,6 +98,41 @@ virtualisation and must pass, and the same image must refuse before booting
 on a host that has none, naming the requirement it misses. A release that
 cannot run the family's checks is refused rather than shipped.
 
+## The guest image, `qare-vm`
+
+`ghcr.io/vividynamics/qare-vm` is not a container to run (#539,
+[ADR-0014](decisions/adr-0014-execute-in-a-vm-on-hosted-runners.md)). It is
+an image built `FROM scratch` that carries the files the execute job will
+boot inside a GitHub-hosted runner, so that it is tagged, resolved to a
+digest and pulled like the rest of the family:
+
+| File | What it is |
+| --- | --- |
+| `vmlinux` | The guest kernel, built by the release from a pinned upstream longterm tarball (its SHA-256 committed in `images/vm/Dockerfile`), from `x86_64_defconfig` with `kvm_guest.config` and `images/vm/kernel.fragment` merged in. It loads no modules, has no initramfs and no `/dev/mem`, and offers no virtualisation to the guest. The build fails if any line of the fragment did not take (`images/vm/check-kconfig.sh`) |
+| `kernel.config` | The configuration it was built with |
+| `rootfs.img` | The guest root filesystem, read-only ext4: Debian slim pinned by digest, iptables and iproute2 from Debian's archive at that digest, docker's static engine and the compose and buildx plugins, each pinned by version and SHA-256, and `qare-agent`, the guest's PID 1 |
+| `firecracker`, `jailer` | The monitor and its jailer, from one pinned Firecracker release, the tarball and both binaries checked against committed SHA-256s |
+| `VM.json` | Every version above and the SHA-256 of every file, read by whatever boots the image |
+
+It is published for amd64 only, under the version tag only: there is no
+`latest` or month line for it, because nothing should boot a guest other
+than the one its release names. Every release builds it, boots it on a
+hosted runner before it pushes it, attests its build provenance, and then
+boots the published image by digest after verifying the attestation
+(`gh attestation verify oci://ghcr.io/vividynamics/qare-vm@<digest> --repo
+ViviDynamics/qare`). A release whose guest does not verify and boot is not
+released. CI builds and boots it on every pull request, and
+`images/vm/size-budget` bounds its size.
+
+`images/vm/boot.sh <qare-vm image> <qare image> [version]` is that boot:
+the files held to `VM.json`, Firecracker started by its jailer as a user of
+its own with no network interface, the qare image loaded into the guest's
+docker from a disk, and `qare --version` run in it. The guest reports that
+it has no `/dev/kvm`, no module loading, no `/dev/mem`, no network
+interface and a read-only root, and the boot fails if it says otherwise.
+
+Nothing in the pipeline boots it yet. Phase 2 of #314 does.
+
 ## Building a flavour
 
 A flavour declares its base through one argument, so the same recipe builds

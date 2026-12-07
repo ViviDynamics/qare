@@ -147,8 +147,119 @@ jobs:
             exit 1
           fi
 
+  # The guest the execute job will boot (#539, ADR-0014), built for this
+  # release and booted before it is pushed: under Firecracker's jailer, with
+  # no network interface, loading the core image this release published and
+  # running its qare. Only the image that booted is pushed, under the version
+  # tag alone, and its build provenance is attested, so execute can check
+  # where the guest it boots came from. amd64 only: Firecracker's guests here
+  # are x86_64.
+  vm-image:
+    name: vm-image (built, booted, pushed, attested)
+    needs: [images]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate the tag is CalVer (YYYY.M.PATCH)
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^20[0-9]{2}\.[0-9]+\.[0-9]+$ ]]; then
+            echo "tag '$GITHUB_REF_NAME' is not CalVer YYYY.M.PATCH (e.g. 2026.9.0)" >&2
+            exit 1
+          fi
+      - name: Build the guest
+        run: |
+          docker build -f images/vm/Dockerfile --build-arg QARE_VERSION="$GITHUB_REF_NAME" \
+            -t "ghcr.io/vividynamics/qare-vm:$GITHUB_REF_NAME" images/vm
+      - name: Boot it before it is pushed
+        run: |
+          set -euo pipefail
+          core="ghcr.io/vividynamics/qare-core:$GITHUB_REF_NAME"
+          docker pull --platform linux/amd64 "$core"
+          images/vm/boot.sh "ghcr.io/vividynamics/qare-vm:$GITHUB_REF_NAME" "$core" "$GITHUB_REF_NAME"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push the image that booted
+        id: push
+        run: |
+          set -euo pipefail
+          ref="ghcr.io/vividynamics/qare-vm:$GITHUB_REF_NAME"
+          docker push "$ref"
+          digest="$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')"
+          if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo "the registry returned no valid digest for $ref" >&2
+            exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "qare-vm $GITHUB_REF_NAME published as ghcr.io/vividynamics/qare-vm@$digest" >> "$GITHUB_STEP_SUMMARY"
+      - name: Attest the guest's build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/vividynamics/qare-vm
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+  # The published guest, booted as execute will boot it (#539): pulled by the
+  # digest the release pushed, its provenance attestation verified against
+  # this repository's release workflow, and its files held to VM.json. A
+  # release whose published guest does not verify and boot is not released.
+  vm-check:
+    name: vm-check (the published guest verifies and boots)
+    needs: [vm-image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      attestations: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A new package's visibility is the registry's default until it is set
+      # by hand, so the pull is authenticated whatever it is.
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify the published guest's provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ needs.vm-image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          gh attestation verify "oci://ghcr.io/vividynamics/qare-vm@$DIGEST" \
+            --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+      - name: Boot the published guest by its digest
+        env:
+          DIGEST: ${{ needs.vm-image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          core="ghcr.io/vividynamics/qare-core:$GITHUB_REF_NAME"
+          docker pull --platform linux/amd64 "$core"
+          images/vm/boot.sh "ghcr.io/vividynamics/qare-vm@$DIGEST" "$core" "$GITHUB_REF_NAME"
+      - name: Upload the guest's console
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vm-boot
+          path: vm-boot/
+          if-no-files-found: ignore
+
   release:
-    needs: [derived-image, android-check]
+    needs: [derived-image, android-check, vm-check]
     runs-on: ubuntu-latest
     # The one job that writes the repository: it creates the GitHub release,
     # through the API with the token its last step is handed. It restores no
