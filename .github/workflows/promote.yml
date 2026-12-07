@@ -1,0 +1,118 @@
+name: Promote
+
+# The release gate (#483): a release becomes qare's latest only once the
+# proving ground has scored it on every scenario with no false proven in any
+# run, or the owner overrides a false proven by naming its scenarios.
+#
+# The release workflow publishes each release with --latest=false and moves
+# no shared image alias. This workflow reads the proving ground's public
+# score (results/<release>.json in ViviDynamics/qare-proving-ground, which
+# that repository's Score workflow writes on its own schedule) with this
+# workflow's own token, so no credential crosses between the repositories.
+# When scripts/release-gate.mjs names a release, the release is marked latest
+# and the images' latest and month-line aliases move to it. docs/pipeline.md
+# ("Releases and the gate") describes the rule and the override.
+#
+# Hourly, it promotes the newest cleared release newer than the latest. By
+# hand, `release` names one release, and `override` (a repository admin
+# only) names every scenario whose false proven the owner accepts for it.
+
+on:
+  schedule:
+    - cron: '47 * * * *'
+  workflow_dispatch:
+    inputs:
+      release:
+        description: The release to promote (YYYY.M.PATCH); the newest cleared release when empty
+        required: false
+        default: ''
+      override:
+        description: Every scenario whose false proven you accept for this release, separated by spaces (repository admins only)
+        required: false
+        default: ''
+
+permissions: {}
+
+# Its own group: the release group keeps one pending run, which an hourly run
+# here would supersede. Only this workflow moves latest and the aliases, so
+# one promotion at a time keeps them in order.
+concurrency:
+  group: promote
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: promote a cleared release
+    if: github.repository == 'ViviDynamics/qare' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      # contents: write marks the release latest and notes an override in its
+      # notes; packages: write moves the shared image aliases. The workflow's
+      # own token is the only credential.
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - id: gate
+        name: Read the proving ground's score
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ github.event.inputs.release || '' }}
+          OVERRIDE: ${{ github.event.inputs.override || '' }}
+          ACTOR: ${{ github.actor }}
+        run: node scripts/release-gate.mjs --release "$RELEASE" --override "$OVERRIDE" --actor "$ACTOR"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: steps.gate.outputs.promote != ''
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: steps.gate.outputs.promote != ''
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Move the shared image aliases
+        if: steps.gate.outputs.promote != ''
+        env:
+          PROMOTE: ${{ steps.gate.outputs.promote }}
+          LINE: ${{ steps.gate.outputs.line }}
+        run: |
+          set -euo pipefail
+          # The release's images are published under its version tag; the
+          # aliases are copies of those manifests, nothing is rebuilt. The
+          # gate promotes only a release newer than the latest, so the month
+          # line it names never moves backward.
+          for image in qare-core qare-web qare-android qare-desktop-linux; do
+            docker buildx imagetools create \
+              --tag "ghcr.io/vividynamics/$image:$LINE" \
+              --tag "ghcr.io/vividynamics/$image:latest" \
+              "ghcr.io/vividynamics/$image:$PROMOTE"
+          done
+          echo "moved latest and $LINE to $PROMOTE" >> "$GITHUB_STEP_SUMMARY"
+      - name: Mark the release latest
+        if: steps.gate.outputs.promote != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PROMOTE: ${{ steps.gate.outputs.promote }}
+          OVERRIDDEN: ${{ steps.gate.outputs.override }}
+          SCORE_URL: ${{ steps.gate.outputs.score_url }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          if [ -n "$OVERRIDDEN" ]; then
+            # The override is recorded where everyone who takes the release
+            # reads it: its notes name the scenarios, who overrode and the score.
+            notes="$(mktemp)"
+            gh release view "$PROMOTE" --json body --jq .body > "$notes"
+            printf '\n\n### Release gate\n\nPublished as latest over a false proven in %s on the proving ground, overridden by %s on %s. Score: %s\n' \
+              "$OVERRIDDEN" "$ACTOR" "$(date -u +%Y-%m-%d)" "$SCORE_URL" >> "$notes"
+            gh release edit "$PROMOTE" --notes-file "$notes"
+          fi
+          gh release edit "$PROMOTE" --latest
+          echo "marked $PROMOTE latest" >> "$GITHUB_STEP_SUMMARY"

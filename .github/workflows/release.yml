@@ -17,11 +17,8 @@ permissions:
   contents: read
 
 concurrency:
-  # A global group orders releases through completion: the image steps push
-  # version tags before the final image step updates shared aliases (latest and
-  # the month line), and per-ref groups would let
-  # two close releases build concurrently and let the older one finish last,
-  # rolling the aliases backward. One running and one pending run survive,
+  # A global group orders releases through completion, so two close releases
+  # never build at once. One running and one pending run survive,
   # so a burst supersedes a pending release; rerunning the release's
   # auto-tag run re-dispatches it.
   group: release
@@ -31,9 +28,10 @@ jobs:
   # The image family's publication (#88): a release tag is what the registry
   # sees. The core image builds first; web, android and desktop-linux build
   # FROM it. Each is published under the version tag, for amd64 and arm64
-  # where supported. The final image step checks default-branch ancestry and
-  # version order before updating latest and the month line. The pipeline
-  # pulls version tags, so a missing release image fails by name.
+  # where supported. The shared aliases (latest and the month line) are not
+  # moved here: the Promote workflow moves them once the proving ground has
+  # scored the release with no false proven (#483). The pipeline pulls
+  # version tags, so a missing release image fails by name.
   images:
     name: images (the family)
     runs-on: ubuntu-latest
@@ -65,8 +63,6 @@ jobs:
             echo "tag '$GITHUB_REF_NAME' is not CalVer YYYY.M.PATCH (e.g. 2026.9.0)" >&2
             exit 1
           fi
-          # The line tag the contract documents: the release without its patch.
-          echo "CALVER_LINE=$(cut -d. -f1,2 <<< "$GITHUB_REF_NAME")" >> "$GITHUB_ENV"
       - name: Stamp the version from the tag
         run: node scripts/sync-version.mjs "$GITHUB_REF_NAME"
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -121,55 +117,6 @@ jobs:
             QARE_IMAGE=ghcr.io/vividynamics/qare-core@${{ steps.core.outputs.digest }}
           tags: |
             ghcr.io/vividynamics/qare-desktop-linux:${{ github.ref_name }}
-      - name: Promote the shared aliases
-        run: |
-          set -euo pipefail
-          # The builds push the version tag only: latest and the month line
-          # are shared, and the concurrency group orders by dispatch time, so
-          # a recovery rerun of an older release builds last and must not
-          # finish by rolling the aliases back to it. latest follows the
-          # newest release on the default branch, and the month line follows
-          # the newest release on its own line: a recovered September release
-          # still publishes 2026.9 after October's release exists. The
-          # promotion copies the built manifest without rebuilding it.
-          # Nothing local needs updating: the walk reads ls-remote against
-          # origin and ancestry against the full checkout. A quiet fetch of
-          # the tags whose updates git rejects would exit 1 printing nothing,
-          # so the release would fail without a word of why.
-          newest=""
-          newest_on_line=""
-          while IFS=$'\t' read -r name sha; do
-            if git merge-base --is-ancestor "$sha" "origin/${{ github.event.repository.default_branch }}"; then
-              newest="$name"
-              case "$name" in
-                "$CALVER_LINE".*) newest_on_line="$name" ;;
-              esac
-            fi
-          done < <(git ls-remote --tags origin 'refs/tags/*.*.*' | grep -E 'refs/tags/20[0-9]{2}\.[0-9]+\.[0-9]+(\^\{\})?$' | awk '{ref=$2; sub(/\^\{\}$/, "", ref); sub(/^refs\/tags\//, "", ref); shas[ref]=$1} END{for (r in shas) print r "\t" shas[r]}' | sort -V)
-          promote_latest=false
-          promote_line=false
-          if [ "$GITHUB_REF_NAME" = "$newest" ]; then
-            promote_latest=true
-          fi
-          if [ "$GITHUB_REF_NAME" = "$newest_on_line" ]; then
-            promote_line=true
-          fi
-          if [ "$promote_latest" = "false" ] && [ "$promote_line" = "false" ]; then
-            echo "the newest release is $newest: leaving the shared aliases there" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          for image in qare-core qare-web qare-android qare-desktop-linux; do
-            args=()
-            if [ "$promote_line" = "true" ]; then
-              args+=(--tag "ghcr.io/vividynamics/$image:$CALVER_LINE")
-            fi
-            if [ "$promote_latest" = "true" ]; then
-              args+=(--tag "ghcr.io/vividynamics/$image:latest")
-            fi
-            docker buildx imagetools create "${args[@]}" "ghcr.io/vividynamics/$image:$GITHUB_REF_NAME"
-          done
-          echo "promoted the aliases earned by $GITHUB_REF_NAME" >> "$GITHUB_STEP_SUMMARY"
-
   # The android flavour's release guard (#89): the published image's preboot
   # check must pass on a hosted runner that has hardware virtualisation, and
   # the same image must refuse before booting on a host that does not, naming
@@ -255,8 +202,11 @@ jobs:
           fi
       - name: Exercise setup on a fresh repository using the published image
         run: sh scripts/test-install.sh "$GITHUB_REF_NAME"
+      # Published, not latest (#483): the Promote workflow marks a release
+      # latest once the proving ground has scored it on every scenario with
+      # no false proven, or the owner overrides one naming its scenarios.
       - name: Create the GitHub release
-        run: gh release create "$GITHUB_REF_NAME" scripts/install.sh --verify-tag --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" scripts/install.sh --verify-tag --generate-notes --latest=false
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
