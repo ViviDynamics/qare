@@ -265,6 +265,25 @@ test('the qare the pipeline runs is built from the repository own workspace (#88
   }
 })
 
+// #486: every step that pushes to qa-assets runs qare-action in the image,
+// which names its path on the branch after the workflow run and attempt it
+// reads from its environment. Without them every run writes under
+// unidentified-run-1, and a re-run overwrites the screenshots an earlier
+// comment links to.
+test('the steps that push to qa-assets hand their container the workflow run id and attempt (#486)', () => {
+  for (const [job, command] of [
+    ['publish', 'post-evidence'],
+    ['main_publish', 'main-findings'],
+  ] as const) {
+    const text = section(job)
+    const at = text.indexOf(`/opt/qare/lib/packages/action/dist/index.js ${command}`)
+    expect(at, `${job} runs ${command}`).toBeGreaterThan(0)
+    const run = text.slice(text.lastIndexOf('docker run', at), at)
+    expect(run, `${job}: ${command}`).toMatch(/\n\s*-e GITHUB_RUN_ID \\\n/)
+    expect(run, `${job}: ${command}`).toMatch(/\n\s*-e GITHUB_RUN_ATTEMPT \\\n/)
+  }
+})
+
 test('judge posts the evidence with the token alone, linking only to the uploaded artifact', () => {
   const judge = section('publish')
   const start = judge.indexOf('- name: Post the evidence')
@@ -592,30 +611,23 @@ test('auto-tag no-ops when the validated commit is already tagged (#230)', () =>
   expect(autoTag).toMatch(/echo "tagged=false" >> "\$GITHUB_ENV"/)
 })
 
-test('releases serialize, so an older release cannot finish last and roll the aliases back', () => {
+test('releases serialize, and only the Promote workflow moves the shared aliases, never backward (#483)', () => {
   const release = readFileSync(join(repoRoot, '.github', 'workflows', 'release.yml'), 'utf8')
   // A global concurrency group orders releases through completion.
   expect(release).toContain('group: release\n')
   expect(release).not.toMatch(/group: release-\$\{\{ github\.ref \}\}/)
-  // Serialization orders by dispatch time, not by version: the shared
-  // aliases are promoted after the images build. latest follows the newest
-  // release overall, and the month line follows the newest release on its
-  // own line, so a recovery rerun of a superseded September release still
-  // publishes 2026.9 after October's release exists.
-  expect(release).toContain('Promote the shared aliases')
-  expect(release).toContain('imagetools create')
-  expect(release).toContain('if [ "$GITHUB_REF_NAME" = "$newest_on_line" ]')
-  expect(release).toContain('if [ "$GITHUB_REF_NAME" = "$newest" ]')
-  expect(release).not.toContain('ghcr.io/vividynamics/qare-core:${{ env.CALVER_LINE }}')
-  expect(release).not.toContain('ghcr.io/vividynamics/qare-web:${{ env.CALVER_LINE }}')
-  expect(release).not.toContain('ghcr.io/vividynamics/qare-android:${{ env.CALVER_LINE }}')
-  expect(release).not.toContain('ghcr.io/vividynamics/qare-desktop-linux:${{ env.CALVER_LINE }}')
-  // The promotion walk reads ls-remote and ancestry only, and the quiet tag
-  // update whose rejections git prints nothing for stays out for good.
-  expect(release).not.toContain(['git ', 'fe', 'tch --quiet'].join(''))
-  const promote = release.indexOf('- name: Promote the shared aliases')
-  const desktop = release.indexOf('- name: Build and push the desktop-linux flavour from it')
-  expect(promote, 'aliases are promoted after every image built').toBeGreaterThan(desktop)
+  // The release pushes version tags only. latest and the month line move
+  // when the release gate clears a release (#483), in the Promote workflow,
+  // which promotes only a release newer than the latest, so neither alias
+  // can roll back to an older release a recovery rerun finished last.
+  expect(release).not.toContain('imagetools create')
+  expect(release).not.toContain('CALVER_LINE')
+  const promote = readFileSync(join(repoRoot, '.github', 'workflows', 'promote.yml'), 'utf8')
+  expect(promote).toContain('docker buildx imagetools create')
+  expect(promote).toContain('--tag "ghcr.io/vividynamics/$image:$LINE"')
+  expect(promote).toContain('--tag "ghcr.io/vividynamics/$image:latest"')
+  expect(promote).toContain('for image in qare-core qare-web qare-android qare-desktop-linux; do')
+  expect(promote).toContain('group: promote\n')
 })
 
 test('auto-tag dispatches the release on the tag and verifies the run started (#188)', () => {

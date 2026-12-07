@@ -1810,15 +1810,32 @@ jobs:
             # The report step below says why, per criterion (#472).
             exit 0
           fi
+          # A check that ran nothing (#529) said so by the exit its declared
+          # command names: no build to run from, no test to run. Each such
+          # criterion gets a warning on the run, naming it and why, whatever
+          # the run's exit. The reason is the run's text, escaped as the
+          # runner reads a command's message, so it stays one annotation.
+          if [ -f evidence/result.json ]; then
+            jq -r '
+              .criteria[]?
+              | select(.outcome == "unverified" and ((.reason // "") | startswith("the check ran nothing")))
+              | "criterion \(.id): \(.reason)"
+              | gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A")
+            ' evidence/result.json 2>/dev/null | while IFS= read -r line; do
+              printf '::warning title=QARE check ran nothing::%s\n' "$line"
+            done
+          fi
           # 2 is blocked: nothing was disproven, but something was left
           # unverified. When every unverified criterion is one the planner
           # could not plan, whose planned command cannot run without a
           # shell, or whose check could not start at all (the planner named
           # an executable the runner does not have), the gap is in the
-          # planning vocabulary rather than in the change (#64): judge
-          # reports each criterion by name, and the pipeline stays green. Any
-          # other blocked run — a check that could not reach the app, an
-          # environment that would not boot — is a fault and stays red.
+          # planning vocabulary rather than in the change (#64). A check
+          # that ran nothing and said why (#529), with the warning above, is
+          # the same: nothing about the change was tested. judge reports
+          # each criterion by name, and the pipeline stays green. Any other
+          # blocked run, a check that could not reach the app or an
+          # environment that would not boot, is a fault and stays red.
           if [ "$code" -eq 2 ] && [ -f evidence/result.json ] && jq -e '
             .verdict == "blocked" and
             ([.criteria[] | select(.outcome == "unverified")] | length) > 0 and
@@ -1826,7 +1843,8 @@ jobs:
               | (.reason // "")
               | startswith("the planner could not plan it")
                 or startswith("the planned command cannot run")
-                or startswith("check could not start")] | all)
+                or startswith("check could not start")
+                or startswith("the check ran nothing")] | all)
           ' evidence/result.json > /dev/null; then
             # The report step below names each criterion and its reason
             # (#472), never the rule that chose this exit.
@@ -2469,6 +2487,8 @@ jobs:
             -e QARE_APP_TOKEN_EXPIRES_AT \
             -e QARE_GITHUB_TOKEN \
             -e GITHUB_REPOSITORY \
+            -e GITHUB_RUN_ID \
+            -e GITHUB_RUN_ATTEMPT \
             -v "$PWD:$PWD" -w "$PWD" \
             --entrypoint node \
             "$IMAGE_REF" /opt/qare/lib/packages/action/dist/index.js post-evidence \
@@ -3838,6 +3858,8 @@ jobs:
             -e QARE_APP_TOKEN_EXPIRES_AT \
             -e QARE_GITHUB_TOKEN \
             -e GITHUB_REPOSITORY \
+            -e GITHUB_RUN_ID \
+            -e GITHUB_RUN_ATTEMPT \
             -v "$PWD:$PWD" -w "$PWD" \
             --entrypoint node \
             "$IMAGE_REF" /opt/qare/lib/packages/action/dist/index.js main-findings \

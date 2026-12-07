@@ -35,6 +35,7 @@ import { assessDelivery } from './mail-auth.js'
 import { extractCode, mailEvidence, recipientsOf, runMailCheck, type MailProof, type ReadMail } from './mailbox.js'
 import { connectMcpDriver, connectMcpServer, evaluateToolAssertions, mcpDriverCapabilities, mcpDriverServer, type McpToolResult } from './mcp.js'
 import { ProfileMissingError, clientExecutableName, isCommandBoot, loadProfile, loginSecrets, pathOnTarget, validateProfileConfig, type ProfileClient, type ProfileCommand, type ProfileLogin, type ReportFormat, type ProfileMcpServer, type ProfileSuite, type ProfileTarget, type QaProfile } from './profile.js'
+import { mostlyBinary, renderPieces, splitBinary, type StreamPiece } from './binary-output.js'
 import { BUILTIN_REDACTION_RULES, REDACTED, decodeText, redactResult, redactText, mailEvidenceRules, redactValue, redactionRules, valueRules, type RedactionRule } from './redact.js'
 import { BOOT_TAIL_LINES, RESULT_SCHEMA_VERSION, type CriterionBase, type CriterionResult, type RunBase, type RunBaseImage, type RunBootFailure, type RunBootService, type RunEgress, type RunProfileSummary, type RunRepairRecord, type RunResult, type RunVerdict } from './result.js'
 import { shardCriteria, type LanePlan } from './shards.js'
@@ -3275,9 +3276,15 @@ async function runCriterion(
       // command without the repository's own files, and mount its
       // repository-relative scratch below the subdirectory (#224).
       const cwdRel = cwd === job.repoPath ? undefined : relative(job.repoPath, cwd)
-      const outcome = contained
+      const ran = contained
         ? await runContainedCommandCheck(resolved.check, cwd, job.repoPath, cwdRel, timeoutMs, execution, selection, flow.commands!, containment.scratch, join(job.evidenceDir, checkDir), sweepRules)
         : await runCommandCheck(resolved.check, cwd, timeoutMs, execution, selection)
+      // A command that says, by the exit its declaration names, that it ran
+      // nothing has disproven nothing (#529). What it said is its own words,
+      // so the reason is swept like its streams. Never cached: what was
+      // missing (a build, a program) is the run's, not the change's.
+      const outcome = ranNothing(ran, declared[0])
+      if (outcome !== ran) notCacheable = true
       await mkdir(join(job.evidenceDir, checkDir), { recursive: true })
       // Output that is not text is saved as a note in its place (#470): the
       // sweep before the upload refuses a file it cannot read, and one noisy
@@ -3319,7 +3326,7 @@ async function runCriterion(
       // command's own failure, and the next run re-judges it from scratch:
       // what the gate refused depends on where the run happens to land.
       if (outcome.refused === true) notCacheable = true
-      return { status: outcome.status, reason: outcome.reason }
+      return { status: outcome.status, reason: outcome.reason === undefined ? undefined : redactText(outcome.reason, sweepRules) }
     }, policy.attempts)
     foldCriterion(fold)
   }
@@ -3658,12 +3665,12 @@ async function runFlowCheckJob(
     // other evidence file, and bounded with the end kept.
     const truncatedOut = outcome.stdoutTruncated === true
     const truncatedErr = outcome.stderrTruncated === true
-    // Output that is not text is saved as a note in its place (#470), like a
-    // command check's.
+    // Output that is not text keeps its text and has its binary spans saved
+    // as notes (#470, #524), like a command check's.
     const who = `suite ${suite.name} at ${checkDir}`
     const swept = {
-      stdout: redactText(binaryNote(outcome.stdout, who, 'stdout', truncatedOut ? 'last' : undefined) ?? suiteStream(outcome.stdout, truncatedOut), rules),
-      stderr: redactText(binaryNote(outcome.stderr, who, 'stderr', truncatedErr ? 'last' : undefined) ?? suiteStream(outcome.stderr, truncatedErr), rules),
+      stdout: redactText(suiteSaved(outcome, 'stdout', who), rules),
+      stderr: redactText(suiteSaved(outcome, 'stderr', who), rules),
     }
     await writeFile(join(dir, 'stdout.txt'), swept.stdout)
     await writeFile(join(dir, 'stderr.txt'), swept.stderr)
@@ -4292,6 +4299,13 @@ interface CheckOutcome {
   stderr: string
   stdoutTruncated?: boolean
   stderrTruncated?: boolean
+  /**
+   * The bytes the streams were read from, as the command wrote them (#524):
+   * a stream that is partly binary is saved from these, so each binary
+   * span's note counts the bytes the command wrote, not their decoding.
+   */
+  stdoutBytes?: Buffer
+  stderrBytes?: Buffer
   code?: number
   selected?: string[]
   /** The gate refused a destination the profile does not declare (#224). */
@@ -4597,13 +4611,38 @@ class TailCapture {
     }
   }
 
-  read(): { text: string; truncated: boolean } {
+  read(): { text: string; bytes: Buffer; truncated: boolean } {
     const all = Buffer.concat(this.chunks)
-    if (all.length <= this.limit) return { text: all.toString('utf8'), truncated: this.dropped }
+    if (all.length <= this.limit) return { text: all.toString('utf8'), bytes: all, truncated: this.dropped }
     let start = all.length - this.limit
     // A UTF-8 continuation byte is 10xxxxxx: step past the rest of a character the bound cut.
     while (start < all.length && ((all[start] as number) & 0xc0) === 0x80) start += 1
-    return { text: all.subarray(start).toString('utf8'), truncated: true }
+    const bytes = all.subarray(start)
+    return { text: bytes.toString('utf8'), bytes, truncated: true }
+  }
+}
+
+/** How a check that ran nothing is named (#529): the pipeline reads this start, so it is the contract. */
+const RAN_NOTHING_REASON = 'the check ran nothing'
+
+/**
+ * A check whose command exited with the code its declaration names for
+ * running nothing (#529), read as unverified with the first line the command
+ * printed (stdout, else stderr). Only a failure is read this way, and only
+ * for the declared form: a check that fills no declaration, or one that
+ * declares no such code, keeps the outcome it had.
+ */
+function ranNothing(outcome: CheckOutcome, declared: ProfileCommand | undefined): CheckOutcome {
+  const code = declared?.notRunExit
+  if (code === undefined || outcome.status !== 'failed' || outcome.code !== code) return outcome
+  const firstLine = (text: string) => text.split('\n').map((line) => line.trim()).find((line) => line !== '')
+  const said = firstLine(outcome.stdout) ?? firstLine(outcome.stderr)
+  return {
+    ...outcome,
+    status: 'unverified',
+    reason:
+      `${RAN_NOTHING_REASON}: it exited ${code}, which its declared command names as running nothing, and ` +
+      (said === undefined ? 'printed nothing' : `said: ${said.slice(0, 300)}`),
   }
 }
 
@@ -4643,6 +4682,9 @@ export function runCommandCheck(
     const tokens = check.run.split(/\s+/).filter((token) => token !== '')
     let stdout = ''
     let stderr = ''
+    // The bytes behind the text, chunk for chunk (#524).
+    const stdoutChunks: Buffer[] = []
+    const stderrChunks: Buffer[] = []
     let stdoutTruncated = false
     let stderrTruncated = false
     let timedOut = false
@@ -4657,11 +4699,19 @@ export function runCommandCheck(
       clearTimeout(timer)
       clearTimeout(hardTimer)
       if (killTimer !== undefined) clearTimeout(killTimer)
-      if (tail === undefined) resolve(outcome)
+      if (tail === undefined) resolve({ ...outcome, stdoutBytes: Buffer.concat(stdoutChunks), stderrBytes: Buffer.concat(stderrChunks) })
       else {
         const out = tail.stdout.read()
         const err = tail.stderr.read()
-        resolve({ ...outcome, stdout: out.text, stderr: err.text, stdoutTruncated: out.truncated, stderrTruncated: err.truncated })
+        resolve({
+          ...outcome,
+          stdout: out.text,
+          stderr: err.text,
+          stdoutBytes: out.bytes,
+          stderrBytes: err.bytes,
+          stdoutTruncated: out.truncated,
+          stderrTruncated: err.truncated,
+        })
       }
     }
     // detached puts the check in its own process group so a group-wide kill also
@@ -4694,13 +4744,17 @@ export function runCommandCheck(
     )
     child.stdout?.on('data', (chunk) => {
       if (tail !== undefined) tail.stdout.push(chunk)
-      else if (stdout.length < MAX_CAPTURE_BYTES) stdout += chunk
-      else stdoutTruncated = true
+      else if (stdout.length < MAX_CAPTURE_BYTES) {
+        stdout += chunk
+        stdoutChunks.push(typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk)
+      } else stdoutTruncated = true
     })
     child.stderr?.on('data', (chunk) => {
       if (tail !== undefined) tail.stderr.push(chunk)
-      else if (stderr.length < MAX_CAPTURE_BYTES) stderr += chunk
-      else stderrTruncated = true
+      else if (stderr.length < MAX_CAPTURE_BYTES) {
+        stderr += chunk
+        stderrChunks.push(typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk)
+      } else stderrTruncated = true
     })
     child.on('error', (error) => {
       // A spawn failure is a binary the plan named that this host does not
@@ -4942,23 +4996,58 @@ function suiteOutputTail(stdout: string, stderr: string): string {
   return (out.length === 0 ? '' : `; its output ended: ${out.join(' / ')}`) + (err.length === 0 ? '' : `; stderr ended: ${err.join(' / ')}`)
 }
 
-function truncationNote(outcome: CheckOutcome, stream: 'stdout' | 'stderr', who: string): string {
+function truncationNote(outcome: CapturedStreams, stream: 'stdout' | 'stderr', who: string): string {
   const text = stream === 'stdout' ? outcome.stdout : outcome.stderr
-  const truncated = stream === 'stdout' ? outcome.stdoutTruncated : outcome.stderrTruncated
-  return binaryNote(text, who, stream, truncated === true ? 'first' : undefined) ?? (truncated === true ? `${text}\n[truncated at 1 MiB]\n` : text)
+  const truncated = (stream === 'stdout' ? outcome.stdoutTruncated : outcome.stderrTruncated) === true
+  const binary = binaryStream(text, stream === 'stdout' ? outcome.stdoutBytes : outcome.stderrBytes)
+  const marker = truncated ? '\n[truncated at 1 MiB]\n' : ''
+  if (binary === undefined) return `${text}${marker}`
+  if (binary.whole) return binaryNote(binary.bytes, who, stream, truncated ? 'first' : undefined)
+  return `${renderPieces(binary.pieces)}${marker}`
+}
+
+/** The streams a command check or a suite captured, as their saved files are made from them. */
+type CapturedStreams = Pick<CheckOutcome, 'stdout' | 'stderr' | 'stdoutTruncated' | 'stderrTruncated' | 'stdoutBytes' | 'stderrBytes'>
+
+/** A suite's stream as it is saved (#272, #470, #524): bounded with the end kept, and its binary spans as notes. */
+function suiteSaved(outcome: CapturedStreams, stream: 'stdout' | 'stderr', who: string): string {
+  const text = stream === 'stdout' ? outcome.stdout : outcome.stderr
+  const truncated = (stream === 'stdout' ? outcome.stdoutTruncated : outcome.stderrTruncated) === true
+  const binary = binaryStream(text, stream === 'stdout' ? outcome.stdoutBytes : outcome.stderrBytes)
+  if (binary === undefined) return suiteStream(text, truncated)
+  if (binary.whole) return binaryNote(binary.bytes, who, stream, truncated ? 'last' : undefined)
+  if (!truncated) return renderPieces(binary.pieces)
+  // The cut fell anywhere, so a partial first line of text goes, as in
+  // suiteStream. A binary span at the start already holds whatever the cut
+  // left of the bytes it stands for, so its note stays.
+  const [first, ...rest] = binary.pieces
+  if (first?.kind !== 'text') return `[the start was dropped: only the last 1 MiB is kept]\n${renderPieces(binary.pieces)}`
+  const lineEnd = /\r\n|\n|\r/.exec(first.text)
+  const kept: StreamPiece[] = lineEnd === null ? rest : [{ kind: 'text', text: first.text.slice(lineEnd.index + lineEnd[0].length) }, ...rest]
+  return `[the start was dropped: only the last 1 MiB is kept]\n${renderPieces(kept)}`
 }
 
 /**
- * What is saved in place of a captured stream that is not text (#470), or
- * nothing when the stream is text and is saved as it came: a one-line note
- * naming the check, the byte count and that the output was binary. The test
- * is the evidence sweep's own, so a stream this passes is one the sweep can
- * read. Only the saved file changes: the check's outcome was settled from
- * what the command did, before this.
+ * A captured stream that is not text (#470), cut into its text and binary
+ * spans (#524), or nothing when it is text and is saved as it came. The test
+ * is the evidence sweep's own, held to the bytes the command wrote, so a
+ * stream this passes is one the sweep can read. `whole` is a stream that is
+ * all or mostly binary, which is replaced whole by one note.
  */
-function binaryNote(text: string, who: string, stream: 'stdout' | 'stderr', kept?: 'first' | 'last'): string | undefined {
-  const bytes = Buffer.from(text, 'utf8')
+function binaryStream(text: string, captured: Buffer | undefined): { bytes: number; whole: boolean; pieces: StreamPiece[] } | undefined {
+  const bytes = captured ?? Buffer.from(text, 'utf8')
   if (decodeText(bytes) !== undefined) return undefined
+  const pieces = splitBinary(bytes)
+  return { bytes: bytes.length, whole: mostlyBinary(pieces, bytes.length), pieces }
+}
+
+/**
+ * What is saved in place of a captured stream that is all or mostly binary
+ * (#470): a one-line note naming the check, the byte count and that the
+ * output was binary. Only the saved file changes: the check's outcome was
+ * settled from what the command did, before this.
+ */
+function binaryNote(bytes: number, who: string, stream: 'stdout' | 'stderr', kept?: 'first' | 'last'): string {
   const part = kept === undefined ? '' : ` (the ${kept} 1 MiB of what it wrote)`
-  return `[binary output: ${who} wrote ${bytes.length} bytes${part} to ${stream} that are not text (a NUL byte or invalid UTF-8), so this note stands in their place: evidence holds only text and images, and the check's outcome does not rest on this file]\n`
+  return `[binary output: ${who} wrote ${bytes} bytes${part} to ${stream} that are not text (a NUL byte or invalid UTF-8), so this note stands in their place: evidence holds only text and images, and the check's outcome does not rest on this file]\n`
 }

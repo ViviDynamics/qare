@@ -8,8 +8,8 @@ import type { ProfileCommand } from './profile.js'
 import { sumUsage, type ModelUsage } from './metrics.js'
 import { FLOW_ACTION_KINDS, PLAN_SCHEMA_VERSION, parsePlan, type FlowActionStep, type Plan, type PlanBatchTiming, type PlanCheck } from './plan.js'
 import { placeholderValue, shellCharacter, tokenFillsTemplate } from './run.js'
-import { existsSync, readdirSync, statSync } from 'node:fs'
-import { relative, resolve } from 'node:path'
+import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { isAbsolute, relative, resolve } from 'node:path'
 import { REDACTED, redactText, redactionRules, type ProfileRedaction, type RedactionRule } from './redact.js'
 import { suiteFilterViolation } from './suite-filter.js'
 import { EVERY_PAGE, qaMdPages } from './qa-md-pages.js'
@@ -1210,6 +1210,9 @@ function prompt(inputs: PlanInputs, correction?: string): string {
     'Do not use inline code (-e, --eval, -p, --print, -c), module execution (-m), preload/import/loader flags or stdin (-).',
     'Arguments after the script are script data. A bare --version (node -v or python3 -V) is also accepted.',
     'nare is not a standard command-check tool; it requires an explicit profile command declaration.',
+    // A path spelled another way is another command to the run (#532).
+    'Write every path in a command from the repository root, the way git names it: never ./, a .. segment,',
+    'a doubled or trailing /, or an absolute path.',
     'A command check runs the checkout as it is: nothing is built or installed first. Do not run a TypeScript source,',
     'or any program that needs a build step or its dependencies installed, as a check; it fails to load, which shows',
     'nothing about the change either.',
@@ -1257,6 +1260,9 @@ function prompt(inputs: PlanInputs, correction?: string): string {
           'against when the markup around the element moves (#83), so carry it for every element the exploration snapshot showed.',
           'choose picks an option by its accessible name: {"action":"choose","element":{"role":"combobox","name":"Country"},"value":"the option to choose"}.',
           'waitFor waits for an element to become visible before the next action: {"action":"waitFor","element":{...}}.',
+          'assertText asserts a visible text holds the planned text with its letter case as written, as part of a longer text and with white space',
+          'normalized: "Ready" holds on a cell "Ready" and on "Ready to download", and "Ready" does not hold on "when it is ready.". Write the text',
+          'with the letter case the criterion quotes, or, unquoted, the case the page shows it in.',
           'assertElement asserts an element is visible: {"action":"assertElement","element":{...}}. capture takes a screenshot:',
           '{"action":"capture"}.',
           ...(flowActionKinds.includes('assertUrl')
@@ -1289,6 +1295,7 @@ function prompt(inputs: PlanInputs, correction?: string): string {
                 '{"action":"assertAbsent","text":"Sign out"}, with "role":"button" beside it to look only at nodes of that role. It follows an assertion that',
                 `the page shows something (${['assertText', 'assertElement', 'assertOrder', 'waitFor'].filter((kind) => flowActionKinds.includes(kind)).join(', ')}), with nothing that acts on the page between them, so the page it`,
                 'reads has rendered. A criterion that says one text replaces another ("X where it showed Y", "X instead of Y") asserts X there and Y absent.',
+                'An assertAbsent matches case aside: the text on the page in any letter case fails it.',
               ]
             : []),
           'A totp action types the second-factor code the harness generates from the profile\'s seeded login.totp secret:',
@@ -2399,8 +2406,9 @@ function isPathLike(token: string): boolean {
 
 /**
  * Resolve "." and ".." segments lexically, and report whether the path climbs
- * above the repository root. A ".." that normalizes back inside a declared
- * directory is harmless; one that escapes the root is not (#162).
+ * above the repository root (#162). A path that normalizes to another
+ * spelling is corrected to that spelling before any rule reads it (#532), so
+ * the rules that read a path see it as the run will.
  */
 function normalizedSegments(token: string): { segments: string[]; escapes: boolean } {
   const segments: string[] = []
@@ -2413,6 +2421,116 @@ function normalizedSegments(token: string): { segments: string[]; escapes: boole
     } else segments.push(part)
   }
   return { segments, escapes }
+}
+
+/**
+ * The paths a command check names, as written: what grep opens as files, the
+ * placeholders of a declared command it fills other than that command's
+ * filter, and otherwise every argument that carries a "/" (an option's value
+ * after "=" included). The program is left to unknownProgramGap, which holds
+ * it to a declared program or a standard tool by name, and a URL is no path.
+ */
+function plannedPaths(command: string, commands: Record<string, ProfileCommand>): string[] {
+  const all = tokens(command)
+  if (all[0] === 'grep') return grepFileOperands(all)
+  const filled = Object.values(commands).filter((declared) => {
+    const template = tokens(declared.run)
+    return template.length === all.length && template.every((token, index) => tokenFillsTemplate(token, all[index]))
+  })
+  if (filled.length === 1) {
+    const declared = filled[0]!
+    return tokens(declared.run).flatMap((token, index) => {
+      const name = /\{\{([^{}]+)\}\}/.exec(token)?.[1]
+      if (name === undefined || name === declared.filter) return []
+      const value = placeholderValue(token, all[index])
+      return value === undefined ? [] : [value]
+    })
+  }
+  return all.slice(1).flatMap((token) => {
+    if (token.startsWith('-')) {
+      const at = token.indexOf('=')
+      return at === -1 ? [] : [token.slice(at + 1)]
+    }
+    return [token]
+  })
+}
+
+/** How a planned path is written, when that is not its canonical form (#532). */
+function pathFormProblem(path: string, repoPath: string | undefined): { said: string; canonical?: string; linked?: true } | undefined {
+  if (path.startsWith('/')) {
+    const under = repoPath === undefined ? undefined : relative(repoPath, path)
+    const inside = under !== undefined && !under.startsWith('..') && !isAbsolute(under)
+    return inside
+      ? { said: 'is absolute, and a check names a file of the repository by its path from the root', canonical: normalizedSegments(under).segments.join('/') || '.' }
+      : { said: 'is absolute, and a check names a file of the repository by its path from the root; this one is not inside the repository' }
+  }
+  const { segments, escapes } = normalizedSegments(path)
+  if (escapes) return { said: 'climbs out of the repository with "..", and a check reads only files inside it' }
+  // The repository root itself is ".", as grep -r names it.
+  const canonical = segments.join('/') || '.'
+  if (path !== canonical) return { said: 'is not written in its canonical form', canonical }
+  if (repoPath === undefined || canonical === '.' || !existsSync(resolve(repoPath, canonical))) return undefined
+  let real: string
+  let root: string
+  try {
+    real = realpathSync(resolve(repoPath, canonical))
+    root = realpathSync(repoPath)
+  } catch {
+    return undefined
+  }
+  const under = relative(root, real)
+  if (under.startsWith('..') || isAbsolute(under))
+    return { said: 'leads out of the repository through a symbolic link, and a check reads only files inside it' }
+  if (under !== canonical) return { said: `reaches ${JSON.stringify(under)} through a symbolic link`, canonical: under, linked: true }
+  return undefined
+}
+
+/**
+ * A command check that writes a path any way but its canonical one (#532):
+ * from the repository root, with no "." or ".." segment, no doubled or
+ * trailing "/", not absolute, and, where the checkout is there to read, not
+ * through a symbolic link. The run matches a check to a declared command by
+ * its tokens as written (#224), so a script spelled another way is not the
+ * declared command, and the declaration (its filter count, its notRunExit)
+ * would not hold it: what a check is is decided here, in code, and not by how
+ * the planner spelled a path. A token that is the profile's own text, a
+ * constant of a declared command or suite, stands as declared.
+ */
+function pathFormGap(plan: Plan, inputs: PlanInputs): string | undefined {
+  const commands = inputs.commands ?? {}
+  const declaredText = new Set(
+    [...Object.values(commands).map((command) => command.run), ...(inputs.suites ?? []).map((suite) => (typeof suite === 'string' ? '' : suite.command ?? ''))]
+      .flatMap(tokens)
+      .filter((token) => !token.includes('{{')),
+  )
+  for (const criterion of plan.criteria) {
+    if (!('checks' in criterion)) continue
+    for (const check of criterion.checks) {
+      if (check.kind !== 'command') continue
+      // The no-shell gate explains malformed quoting or shell syntax.
+      if (commandContractViolation(check.command) !== undefined) continue
+      for (const path of plannedPaths(check.command, commands)) {
+        if (declaredText.has(path) || path.includes('{{') || /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(path)) continue
+        if (!path.includes('/') && path !== '..') continue
+        const problem = pathFormProblem(path, inputs.repoPath)
+        if (problem === undefined) continue
+        const where = `criterion ${criterion.id} command check "${check.name}": the path ${JSON.stringify(path)} ${problem.said}`
+        if (problem.canonical === undefined) return `${where}: name a file of the repository by its path from the root, or mark the criterion unplannable`
+        const rewritten = tokens(check.command).map((token) => (token === path ? problem.canonical! : token.endsWith(`=${path}`) ? `${token.slice(0, -path.length)}${problem.canonical!}` : token)).join(' ')
+        const declared = Object.entries(commands).find(([, command]) => {
+          const template = tokens(command.run)
+          const written = tokens(rewritten)
+          return template.length === written.length && template.every((token, index) => tokenFillsTemplate(token, written[index]))
+        })
+        return (
+          `${where}, so the check would not read as what it runs: write it as ${JSON.stringify(problem.canonical)}, ` +
+          (problem.linked === true ? "the file's own path in the repository" : 'from the repository root with no "." or ".." segment and no doubled or trailing "/"') +
+          (declared === undefined ? '' : `; written so, the command is the declared command ${declared[0]} (${declared[1].run}), and the run holds it to that declaration`)
+        )
+      }
+    }
+  }
+  return undefined
 }
 
 /**
@@ -2938,6 +3056,12 @@ async function planTurns(
     const suiteCommand = suiteCommandGap(plan, inputs)
     if (suiteCommand !== undefined) {
       correction = `${suiteCommand}.`
+      continue
+    }
+    // Before every rule that reads a path, so each reads the path as the run will (#532).
+    const pathForm = pathFormGap(plan, inputs)
+    if (pathForm !== undefined) {
+      correction = `${pathForm}.`
       continue
     }
     const interpreter = interpreterGap(plan, inputs)

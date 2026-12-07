@@ -1,3 +1,60 @@
+Executable unit tests (#523): a criterion about what qare's code does (a
+package's behaviour, what the plan step or the judge does with a model's
+answer, what a workflow step does) is proven by the repository's own vitest
+tests, run with the declared unit-test command:
+
+    node -- .qa/checks/unit-test.mjs packages/<package>/test/<name>.test.ts <pattern>
+
+Plan it before any grep of the source: a grep shows that a line exists, and
+the verifier does not count it as proof of behaviour. The command runs one
+test file of one package from a build of this pull request's own workspace,
+which the workflow's build job made and handed over, held to the checkout's
+files, so the tests run against the change. It is contained like every
+command: no network and a read-only checkout.
+
+- Which file: the tests live beside their package. Source in
+  `packages/core/src/<module>.ts` is tested in `packages/core/test/`, by
+  files named after the module or the behaviour (`plan-*.test.ts` for the
+  plan step in `plan-step.ts`, `judge-*.test.ts` for the judge and its
+  verifier in `judge.ts`, `<module>.test.ts` otherwise). The CLI
+  (`packages/cli/src`) is tested in `packages/cli/test/`, the action's
+  scripts (`packages/action/src`) in `packages/action/test/` and the MCP
+  server in `packages/mcp/test/`. The workflows under `.github/workflows/`
+  are held by the structural tests `packages/cli/test/pipeline-*.test.ts`
+  and `workflow*.test.ts`, and this profile by
+  `packages/core/test/self-profile.test.ts`, `repo-profile.test.ts` and
+  `qa-*.test.ts`. A test the change adds or edits, shown in the diff, is the
+  one to name first.
+- Which tests: the pattern is one token, matched as a regular expression
+  against each test's full name (its describe titles and its title, joined
+  by spaces). Write a space as `.` and end the pattern with `.*`, as in
+  `build.handed.over.*`: without it, a pattern that ends in a dot and a word
+  reads as a file name, and the plan step refuses it as a path the run does
+  not carry. No backslash: a command may not carry one. The whole file
+  runs, and the run counts
+  the tests the pattern selects from vitest's report: it must select at
+  least one and fewer than all of them, so name the tests that exercise the
+  criterion, not the file's common word.
+- Give the check `timeoutMs` 180000: unpacking the build takes seconds.
+- What cannot run here: a test that spawns git, jq, docker, npm or pnpm,
+  which the image does not carry. Such a file runs nothing: the command
+  exits 77, the criterion comes back unverified, never failed, and the run
+  warns of it. It decides nothing, so never name one: name another file that
+  covers the behaviour, or mark the criterion unplannable naming the file and
+  the program it needs.
+  Files known to: in core `base-checkout`, `base-side`, `cache`,
+  `client-run`, `command-run`, `ledger`, `readiness` and
+  `qa-pack-workspace` (the build job's pack, which reads git); in cli
+  `ledger-command`, `pipeline-defaults`, `pipeline-explore`,
+  `pipeline-main-lane`, `pipeline-pr-profile`, `pipeline-publishing`,
+  `pipeline-ran-nothing`,
+  `pipeline-runner-safety`, `pipeline-summaries`, `run-cache`,
+  `run-quarantine`, `sweep-workflow` and `workflow-boundaries`; in action
+  `requeue`. The node --test files under `plugin/` and `examples/test/` are
+  not vitest files and do not run here either.
+- When the run has no build (a pull request whose workspace does not
+  build), the command says so, exits 77, and the criterion is unverified.
+
 Executable mail self-checks (#290): these criteria describe qare's source,
 not the Wikipedia application. Never substitute a Wikipedia password-reset
 flow or a real mailbox for a check of the harness's parser or evidence writer.
@@ -25,9 +82,8 @@ quarantine, its default planner diff exclusion and its blocked-check opt-in are
 proven by `node -- .qa/checks/pipeline-defaults.mjs <check>`, the declared
 pipeline-defaults-check command, with check `flake`, `exclude` or `blocked`.
 They run the workflow's own step scripts with docker and git stubbed and the
-checkout's core source, without a build. Choose them for those criteria; the
-repository's vitest and node --test files import built packages and cannot run
-in the image.
+checkout's core source, without a build. Choose them for those criteria, or
+the unit-test command on the pipeline's structural tests.
 
 Executable http check checks (#378): the http check kind's plan shape and
 bounds, its evidence, its code-decided verdict and its place in the planner's
@@ -149,23 +205,24 @@ profile tells it the truth about what a check can do here.
 What qare's own criteria are usually about, and how each is shown in real
 development:
 
-- A package's behaviour: its executable source self-check when declared, otherwise its vitest tests, filtered to the behaviour.
-- The CLI's behaviour: the built CLI driven with fixtures.
-- The pipeline contract: the workflow's structural tests.
+- A package's behaviour: its vitest tests, run with the unit-test command and filtered to the behaviour, or its executable source self-check when one is declared for it.
+- The CLI's behaviour: the CLI's own vitest tests, which drive its main with fixtures, run with the unit-test command.
+- The pipeline contract: the workflow's structural tests, run with the unit-test command.
 - A flow against a running site: the kind this profile's target covers.
 
 What a self-run can and cannot show. The executing job runs the published
 image against a raw checkout of the pull request: it installs and builds
-nothing, and the image carries no test runner, no npm, no git and no jq.
-Because of that:
+nothing itself, and the image carries no package manager, no git and no jq.
+The one build it has is the workspace the workflow's build job made, which
+only the unit-test command runs (vitest, from that build). Because of that:
 
-- Other criteria shown only by a test suite are out of reach: the checkout has no
-  node_modules and there is no test runner to invoke. Mark it unplannable
-  naming the missing test runner instead of guessing an invocation that
-  cannot start.
-- The CLI's behaviour through this pull request's own build is out of reach
-  for the same reason: nothing builds the checkout, and the image's own qare
-  binary is the base revision's, which says nothing about the change.
+- A criterion shown only by a test suite is shown by the unit-test command
+  when a vitest file covers it. One shown only by a test that cannot run
+  here (above), or by no test at all, is unplannable: name what is missing
+  instead of guessing an invocation that cannot start, and never call
+  vitest, pnpm or npm in any other form.
+- The image's own qare binary is the base revision's, which says nothing
+  about the change: show the CLI's behaviour with its vitest tests.
 - Evidence only a model-driven session can produce is out of reach: the
   executing job runs no model.
 - A flow in an app qare boots is out of reach: this run's browser reaches

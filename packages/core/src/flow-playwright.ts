@@ -1,5 +1,5 @@
 import type { EgressAttempt } from './egress.js'
-import { FlowAssertUndecidedError, type FlowCaptureOpts, type FlowDriverCapabilities, type FlowElement, type FlowPage, type FlowTrace, type PasswordSignInOutcome } from './flow.js'
+import { FlowAssertUndecidedError, FlowTextAssertError, type FlowCaptureOpts, type FlowDriverCapabilities, type FlowElement, type FlowPage, type FlowTrace, type PasswordSignInOutcome } from './flow.js'
 import { RECORDING_FRAME_TIMEOUT_MS } from './flow-recording.js'
 import { parseSegment, splitSegments } from './locator.js'
 import type { A11yAuditNode, A11yAuditViolation } from './a11y.js'
@@ -173,6 +173,61 @@ export function resolveFlowElement(page: PlaywrightPage, element: FlowElement): 
  */
 export function firstVisible(locator: PlaywrightLocator): PlaywrightLocator {
   return locator.filter({ visible: true }).first()
+}
+
+/**
+ * The pattern an `assertText` finds its text with (#536): the planned text
+ * with its letter case as written, as part of a longer text, each run of
+ * white space in it answering any run on the page. Playwright folds letter
+ * case for a plain string, so a status word ("Ready") held on the same word
+ * lowercase in a sentence ("when it is ready") while the row it named still
+ * said another. The text is escaped: it is matched, never read as a pattern.
+ * Playwright tests a pattern against an element's text as the page holds it,
+ * not as a style shows it, which is the text the snapshot names too.
+ */
+export function textPattern(text: string): RegExp {
+  return new RegExp(
+    text
+      .trim()
+      .split(/\s+/)
+      .map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      .join('\\s+'),
+  )
+}
+
+/** How much of the text around a near match a failure reason quotes, on each side. */
+const AROUND_NEAR_MATCH_CHARACTERS = 80
+
+/**
+ * What the page shows in an `assertText`'s place when it holds the text only
+ * in another letter case (#536): the words and the text they sit in, for the
+ * failure's reason, so the reason names what a reader of the evidence finds.
+ * Undefined when no visible text holds it in any letter case, or the page
+ * could not be read for it: the assertion has already failed either way.
+ */
+export async function otherCaseShown(page: PlaywrightPage, text: string): Promise<string | undefined> {
+  let held: string | null
+  try {
+    // A plain string is Playwright's own match with case aside.
+    const loose = firstVisible(page.getByText(text))
+    if (!(await loose.isVisible())) return undefined
+    held = await loose.textContent()
+  } catch {
+    return undefined
+  }
+  if (held === null) return undefined
+  const shown = held.replace(/\s+/g, ' ').trim()
+  const wanted = text.replace(/\s+/g, ' ').trim()
+  const at = shown.toLowerCase().indexOf(wanted.toLowerCase())
+  if (at < 0) return undefined
+  const words = shown.slice(at, at + wanted.length)
+  // The text as written came into view after the assertion gave up: there is
+  // no other letter case to name.
+  if (words === wanted) return undefined
+  const from = Math.max(0, at - AROUND_NEAR_MATCH_CHARACTERS)
+  const to = Math.min(shown.length, at + wanted.length + AROUND_NEAR_MATCH_CHARACTERS)
+  const around = `${from > 0 ? '...' : ''}${shown.slice(from, to)}${to < shown.length ? '...' : ''}`
+  return `the page shows it only in another letter case, ${JSON.stringify(words)} in ${JSON.stringify(around)}`
 }
 
 /**
@@ -434,8 +489,11 @@ export async function makePlaywrightFlowSession(
     },
     assertText: async (text) => {
       const started = await start()
-      if (!(await becomesVisible(firstVisible(started.page.getByText(text))))) {
-        throw new Error(`assert failed: the text ${JSON.stringify(text)} is not visible`)
+      // The text holds with its letter case as written (#536).
+      if (!(await becomesVisible(firstVisible(started.page.getByText(textPattern(text)))))) {
+        const failed = `assert failed: the text ${JSON.stringify(text)} is not visible`
+        const shown = await otherCaseShown(started.page, text)
+        throw shown === undefined ? new Error(failed) : new FlowTextAssertError(`${failed}: ${shown}`)
       }
     },
     assertElement: async (element) => {
