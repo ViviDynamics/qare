@@ -4,8 +4,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import type { CellRecord, ClientCell } from './client-cell.js'
-import { describeElement, FlowAssertUndecidedError, type FlowDriverCapabilities, type FlowElement, type FlowPage, type FlowTrace } from './flow.js'
-import { captureMasks, firstVisible, followPage, resolveFlowElement, takeFrame } from './flow-playwright.js'
+import { describeElement, FlowAssertUndecidedError, FlowTextAssertError, type FlowDriverCapabilities, type FlowElement, type FlowPage, type FlowTrace } from './flow.js'
+import { captureMasks, firstVisible, followPage, otherCaseShown, resolveFlowElement, takeFrame, textPattern } from './flow-playwright.js'
 import { MAX_PLATFORM_LOG_LINE_CHARACTERS as MAX_LINE_CHARACTERS, makePlatformLog, type PlatformLogEntry } from './platform-log.js'
 import { pathOnTarget } from './profile.js'
 import { normaliseAriaSnapshot } from './snapshot.js'
@@ -581,9 +581,16 @@ export async function makeElectronFlowSession(opts: {
     // rendering: a single read of a page that has not settled fails a
     // criterion the application meets (#236). It gives up sooner than an
     // action, because what it names may rightly never appear.
+    // The text holds with its letter case as written, as in the browser (#536).
     assertText: async (text) => {
-      if (!(await asserted((page) => firstVisible(page.getByText(text)))))
-        throw new Error(`assert failed: the text ${JSON.stringify(text)} is not visible in any open window`)
+      if (!(await asserted((page) => firstVisible(page.getByText(textPattern(text)))))) {
+        const failed = `assert failed: the text ${JSON.stringify(text)} is not visible in any open window`
+        for (const window of newestFirst()) {
+          const shown = await otherCaseShown(window.page, text)
+          if (shown !== undefined) throw new FlowTextAssertError(`${failed}: ${shown}`)
+        }
+        throw new Error(failed)
+      }
     },
     assertElement: async (element) => {
       if (!(await asserted((page) => firstVisible(resolveFlowElement(page, element)))))

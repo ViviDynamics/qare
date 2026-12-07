@@ -40,7 +40,11 @@ export type FlowAction =
   | { action: 'choose'; element: FlowElement; value: string }
   /** Waits until the element is visible, without asserting anything about it (#70). */
   | { action: 'waitFor'; element: FlowElement }
-  /** Asserts the text is visible. A failed assert is a failed check (#70). */
+  /**
+   * Asserts the text is visible, with its letter case as written, as part of
+   * a longer text and with white space normalized (#536). A failed assert is
+   * a failed check (#70).
+   */
   | { action: 'assertText'; text: string }
   /** Asserts the element is visible. A failed assert is a failed check (#70). */
   | { action: 'assertElement'; element: FlowElement }
@@ -161,6 +165,18 @@ export class FlowAssertUndecidedError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options)
     this.name = 'FlowAssertUndecidedError'
+  }
+}
+
+/**
+ * An `assertText` the page did not meet, in the driver's words because they
+ * say what the page shows in its place (#536): the text only in another
+ * letter case. The words are the failure's reason, swept as a reason is.
+ */
+export class FlowTextAssertError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'FlowTextAssertError'
   }
 }
 
@@ -1279,10 +1295,16 @@ export async function runFlowCheck(opts: FlowCheckOpts): Promise<FlowCheckResult
       }
       if ((action.action === 'assertText' || action.action === 'assertElement') && !(error instanceof FlowAssertUndecidedError)) {
         outcome = 'failed'
-        reason =
-          action.action === 'assertText'
-            ? `assert failed: the text ${JSON.stringify(action.text)} is not visible`
-            : `assert failed: the element ${describeElement(action.element)} is not visible`
+        if (action.action === 'assertText' && error instanceof FlowTextAssertError) {
+          // What the page shows in the text's place goes in the log as well
+          // as the reason, through the same sweep (#536).
+          reason = redactLog === undefined ? error.message : redactLog(error.message)
+          log.push(`action ${index}: ${error.message}`)
+        } else
+          reason =
+            action.action === 'assertText'
+              ? `assert failed: the text ${JSON.stringify(action.text)} is not visible`
+              : `assert failed: the element ${describeElement(action.element)} is not visible`
         // The snapshot at a failed assert shows what the page held instead,
         // trimmed as far as the assertion would have sat (#82). An element
         // assertion trims to its accessible name when it names one and keeps

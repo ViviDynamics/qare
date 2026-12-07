@@ -1,6 +1,6 @@
 import { expect, test, vi } from 'vitest'
-import { attemptOf, BROWSER_FLOW_DRIVER, makePlaywrightFlowSession, markInPage, runAxeInPage, unmarkInPage } from '../src/flow-playwright.js'
-import { FlowAssertUndecidedError } from '../src/flow.js'
+import { attemptOf, BROWSER_FLOW_DRIVER, makePlaywrightFlowSession, markInPage, runAxeInPage, textPattern, unmarkInPage } from '../src/flow-playwright.js'
+import { FlowAssertUndecidedError, FlowTextAssertError } from '../src/flow.js'
 
 const NOT_INSTALLED_MESSAGE =
   'playwright-core is not installed; flow checks are unverified without a browser backend'
@@ -8,7 +8,10 @@ const NOT_INSTALLED_MESSAGE =
 const APP_URL = ['http:', '//localhost:3000/up'].join('')
 const TRACE_PATH = '/tmp/qare-flow-trace.zip'
 
-function fakeChromium(events: string[], opts: { visible?: boolean; visibleAfterReads?: number; ambiguous?: boolean; unreadable?: boolean; hiddenFirst?: boolean; subresources?: string[]; sockets?: string[] } = {}) {
+function fakeChromium(
+  events: string[],
+  opts: { visible?: boolean; visibleAfterReads?: number; ambiguous?: boolean; unreadable?: boolean; hiddenFirst?: boolean; subresources?: string[]; sockets?: string[]; texts?: string[] } = {},
+) {
   let reads = 0
   const onSocket: Array<(socket: { url: () => string }) => void> = []
   const onRequest: Array<(request: { url: () => string }) => void> = []
@@ -42,6 +45,25 @@ function fakeChromium(events: string[], opts: { visible?: boolean; visibleAfterR
     }
     return self
   }
+  // The page's visible texts, when a test names them, matched the way
+  // Playwright matches getByText (#536): a pattern against the text as it is
+  // written, a plain string in part with case and spacing aside.
+  const textLocator = (text: string | RegExp): Record<string, unknown> => {
+    const texts = opts.texts as string[]
+    const matches = (held: string): boolean =>
+      typeof text === 'string' ? held.replace(/\s+/g, ' ').trim().toLowerCase().includes(text.toLowerCase()) : text.test(held)
+    const self: Record<string, unknown> = {
+      isVisible: async () => {
+        events.push(`visible text=${String(text)}`)
+        return texts.some(matches)
+      },
+      textContent: async () => texts.find(matches) ?? null,
+      first: () => self,
+      filter: () => self,
+    }
+    return self
+  }
+  const getByText = (text: string | RegExp) => (opts.texts === undefined ? locator(`text=${String(text)}`) : textLocator(text))
   return {
     launch: () => {
       events.push('launch')
@@ -79,7 +101,7 @@ function fakeChromium(events: string[], opts: { visible?: boolean; visibleAfterR
               getByRole: (role: string, options: { name: string }) =>
                 locator(`${role}=${options.name}`),
               getByTestId: (testId: string) => locator(`testId=${testId}`),
-              getByText: (text: string) => locator(`text=${text}`),
+              getByText,
               screenshot: async (opts: { path: string }) => events.push(`screenshot ${opts.path}`),
               }
               for (const handler of onPage) handler(page)
@@ -223,7 +245,7 @@ test('a session resolves semantic elements and drives one browser through the se
     'choose combobox=Country=Ireland',
     'waitFor testId=address-form until visible',
     'click testId=sign-in',
-    'visible text=Welcome to QARE',
+    'visible text=/Welcome\\s+to\\s+QARE/',
     'visible testId=welcome-banner',
     'screenshot /tmp/qare-flow-final.png',
     `stop ${TRACE_PATH}`,
@@ -241,6 +263,45 @@ test('assertText throws naming the text when the page shows something else', asy
 
   await expect(session.page.assertText('Goodbye')).rejects.toThrow(
     'assert failed: the text "Goodbye" is not visible',
+  )
+})
+
+test('an assertText pattern holds the letter case as written, in part, with white space normalized (#536)', () => {
+  // Playwright tests a pattern against the text as it is written in the page.
+  expect(textPattern('Ready').test('Ready')).toBe(true)
+  expect(textPattern('Ready').test('Ready to download')).toBe(true)
+  expect(textPattern('Ready').test('We email you a link when it is ready.')).toBe(false)
+  expect(textPattern('Ready').test('READY')).toBe(false)
+  expect(textPattern('4 tasks').test('Export 7: 4 tasks')).toBe(true)
+  expect(textPattern('  Ready to\n download ').test('Ready\u00a0 to\n\t download now')).toBe(true)
+  // The text is matched literally, never as a pattern of its own.
+  expect(textPattern('Total (USD) $4.00?').test('Total (USD) $4.00?')).toBe(true)
+  expect(textPattern('a.c').test('abc')).toBe(false)
+})
+
+test('assertText asks the page for the text with its letter case as written (#536)', async () => {
+  const events: string[] = []
+  const session = await makePlaywrightFlowSession({
+    loadPlaywright: async () => ({ chromium: fakeChromium(events, { texts: ['Export 7', 'Ready', '4 tasks'] }) }) as never,
+    assertTimeoutMs: 30,
+    pollIntervalMs: 5,
+  })
+
+  await expect(session.page.assertText('Ready')).resolves.toBeUndefined()
+  await expect(session.page.assertText('Ready to download')).rejects.toThrow('assert failed: the text "Ready to download" is not visible')
+})
+
+test('assertText fails on a text that differs in letter case alone, quoting what the page shows (#536)', async () => {
+  const session = await makePlaywrightFlowSession({
+    loadPlaywright: async () => ({ chromium: fakeChromium([], { texts: ['Export 7', 'Queued', 'We email you a link when it is ready.'] }) }) as never,
+    assertTimeoutMs: 30,
+    pollIntervalMs: 5,
+  })
+
+  const asserted = session.page.assertText('Ready')
+  await expect(asserted).rejects.toBeInstanceOf(FlowTextAssertError)
+  await expect(asserted).rejects.toThrow(
+    'assert failed: the text "Ready" is not visible: the page shows it only in another letter case, "ready" in "We email you a link when it is ready."',
   )
 })
 
