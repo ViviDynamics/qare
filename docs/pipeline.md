@@ -563,6 +563,17 @@ numbers side by side. With ten runs or fewer it gives one median. A
 record written before publish added the jobs is still a run, and counts for
 nothing in these lines.
 
+Its proven-or-failed rate (#373) is all-time: every run ever recorded,
+reruns included. Beside it the standing report gives the rate over its last
+30 days, counted as the fleet report counts its rate (the latest run of each pull request once, see "How the rate is counted"), naming the window;
+the rate on the latest released version with runs over at least five pull
+requests, counted the same way, naming the version; and the window's
+unverified criteria by reason class: planning gap, check ran nothing, environment, model call failed, verifier finding, refused, and,
+only when one falls there, waived, quarantined or reason not recorded (#547). The class is read in code
+from the start of each criterion's recorded reason, which the run's
+metrics record keeps for every unverified criterion, beside the qare version
+that ran it.
+
 collect runs the published core image of the pinned version, as plan does
 (#381), so no job of a pull request's run installs or builds qare from
 source.
@@ -2096,10 +2107,11 @@ short of the sample. A repository short of the sample never meets the target,
 whatever its rate. The comparison is exact, and the figures on the page are
 rounded down, so a rate just short of the target never reads as reaching it.
 
-This is not the standing report's rate (#373). That one is a single
+This is not the standing report's all-time rate (#373). That one is a single
 repository's, over every run it ever recorded, reruns and superseded heads
 included. The fleet report's is over a window, one run per pull request, the
-way a target such as #383's is set.
+way a target such as #383's is set; the standing report's rate over its last
+30 days is counted this way too (#547).
 
 A rate that could not be read is unread, with the reason, and needs
 attention: one record read for the window that is not a record, a record in

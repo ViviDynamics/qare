@@ -144,9 +144,15 @@ is"). A blocked run stays green, so the publish job gives it one
 warning annotation on the run (#476): the verdict, the outcome counts and the
 comment's URL, escaped as workflow command data, and no criterion text or
 reason. No other verdict has one. The standing report's metrics section states how many of the recorded criterion
-outcomes were proven or failed, as a rate, and each job's median wall clock
+outcomes were proven or failed, as an all-time rate over every run ever recorded, and each job's median wall clock
 over the latest ten runs beside the ten before (#381), read from the `jobs`
 publish adds to the run's metrics record.
+
+Beside the all-time rate the standing report gives three counts (#547), each counted as the fleet report counts its rate (#465), the latest run of each pull request once:
+the proven-or-failed rate over its last 30 days, naming the window; the rate on the latest released version whose runs rest on at least five pull requests, naming the version;
+and the window's unverified criteria by reason class (planning gap, check ran nothing, environment, model call failed, verifier finding, refused), counted in code from each criterion's recorded reason.
+A run's metrics record carries the reason of each unverified criterion and the qare version that ran it, so these are counts of what was recorded, never a model's reading.
+A record written before reasons were recorded counts as `reason not recorded`, and one with no version counts for no version.
 
 Not evaluated (#203). A pipeline that fails before it records a verdict
 (a tool that will not install, an image that will not pull, or a planner

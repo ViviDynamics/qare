@@ -1,5 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { latestRunPerPullRequest, ratePercent, type FleetWindow } from './rate.js'
+import { OCCASIONAL_REASON_CLASSES, UNVERIFIED_REASON_CLASSES, unverifiedReasonClass, type UnverifiedReasonClass } from './reason-class.js'
 
 /**
  * The numbers that say whether QARE is working (#51): what one run cost and
@@ -39,11 +41,17 @@ export interface RunMetricsRecord {
   finishedAt: string
   wallMs: number
   verdict: string
-  /** What the run checked: the criterion ids it selected and how each came out. */
+  /**
+   * What the run checked: the criterion ids it selected and how each came
+   * out, with the reason an unverified one recorded (#547), so the standing
+   * report can count why. A record written before reasons were has none.
+   */
   criteria: {
-    selected: Array<{ id: string; outcome: string }>
+    selected: Array<{ id: string; outcome: string; reason?: string }>
     counts: Record<string, number>
   }
+  /** The version of qare that ran it (#547), from the result's environment; absent in older records. */
+  qareVersion?: string
   /** What the model steps spent; absent when a step ran without a model. */
   model?: { plan?: ModelUsage; judge?: ModelUsage }
   /** Where the run happened, when the caller says. */
@@ -203,6 +211,38 @@ export interface MetricsSummary {
    * oldest run first by its startedAt.
    */
   jobs: Record<string, number[]>
+  /** The rates the standing report gives beside the all-time count (#547). */
+  rates: StandingRates
+}
+
+/** How many days back the standing report's windowed rate reaches, today included (#547). */
+export const RATE_WINDOW_DAYS = 30
+/** The fewest pull requests a version's rate must rest on before the report names it (#547). */
+export const VERSION_MIN_PULL_REQUESTS = 5
+
+/**
+ * The proven-or-failed rate counted the fleet report's way (#465): each pull
+ * request's latest run once. `criteria` counts the criteria of those runs,
+ * `decided` the ones proven or failed.
+ */
+export interface StandingRate {
+  pullRequests: number
+  criteria: number
+  decided: number
+  /** Runs that checked no pull request: left out, and said to be. */
+  withoutPullRequest: number
+  /** Pull requests whose latest run counted no criterion: left out, and said to be. */
+  withoutCriteria: number
+  /** The unverified criteria of the counted runs, by the class of their recorded reason. */
+  unverified: Record<UnverifiedReasonClass, number>
+}
+
+export interface StandingRates {
+  /** The last `RATE_WINDOW_DAYS` whole UTC days, today included. */
+  window: FleetWindow
+  windowed: StandingRate
+  /** The latest released version with at least `VERSION_MIN_PULL_REQUESTS` pull requests counted; absent when none has. */
+  version?: StandingRate & { version: string }
 }
 
 /** How many runs each window of a job's wall clock line covers (#381). */
@@ -230,7 +270,85 @@ function jobWallClocks(runs: RunMetricsRecord[]): Record<string, number[]> {
   return jobs
 }
 
-export function summarizeMetrics(store: MetricsStore): MetricsSummary {
+/** A released qare version, `YYYY.M.N`; anything else (a development build) has no release to name. */
+const RELEASED_VERSION = /^(\d{4})\.(\d{1,2})\.(\d{1,4})$/
+
+function compareVersions(a: string, b: string): number {
+  const left = RELEASED_VERSION.exec(a)?.slice(1).map(Number) ?? []
+  const right = RELEASED_VERSION.exec(b)?.slice(1).map(Number) ?? []
+  for (let index = 0; index < 3; index += 1) {
+    const difference = (left[index] ?? 0) - (right[index] ?? 0)
+    if (difference !== 0) return difference
+  }
+  return 0
+}
+
+function emptyClasses(): Record<UnverifiedReasonClass, number> {
+  const classes = {} as Record<UnverifiedReasonClass, number>
+  for (const [key] of [...UNVERIFIED_REASON_CLASSES, ...OCCASIONAL_REASON_CLASSES]) classes[key] = 0
+  return classes
+}
+
+/** The pull request a record checked, when it names one as a whole number above zero. */
+function pullRequestOf(run: RunMetricsRecord): number | undefined {
+  const pr = (run.context as { pr?: unknown } | undefined)?.pr
+  return typeof pr === 'number' && Number.isInteger(pr) && pr > 0 ? pr : undefined
+}
+
+/**
+ * The rate of the given runs counted as the fleet report counts it (#465):
+ * each pull request's latest run in the window, once, whatever its verdict.
+ * A criterion's outcome is read from the run's selected criteria, the same
+ * list the all-time count reads, so the two never disagree about a run.
+ */
+function standingRateOf(runs: RunMetricsRecord[], window?: FleetWindow): StandingRate {
+  const keyed = runs.map((run) => {
+    const pr = pullRequestOf(run)
+    return { runId: run.runId, recordedAt: run.recordedAt, ...(pr === undefined ? {} : { pr }), run }
+  })
+  const { latest, withoutPullRequest } = latestRunPerPullRequest(keyed, window)
+  const rate: StandingRate = { pullRequests: 0, criteria: 0, decided: 0, withoutPullRequest, withoutCriteria: 0, unverified: emptyClasses() }
+  for (const { run } of latest) {
+    const selected = Array.isArray(run.criteria.selected) ? run.criteria.selected : []
+    if (selected.length === 0) {
+      rate.withoutCriteria += 1
+      continue
+    }
+    rate.pullRequests += 1
+    rate.criteria += selected.length
+    for (const criterion of selected) {
+      if (criterion?.outcome === 'proven' || criterion?.outcome === 'failed') rate.decided += 1
+      else if (criterion?.outcome === 'unverified') rate.unverified[unverifiedReasonClass(typeof criterion.reason === 'string' ? criterion.reason : undefined)] += 1
+    }
+  }
+  return rate
+}
+
+/** The window of the last `RATE_WINDOW_DAYS` whole UTC days, ending with the day `now` falls on. */
+export function standingRateWindow(now: Date): FleetWindow {
+  const until = now.toISOString().slice(0, 10)
+  const since = new Date(Date.parse(`${until}T00:00:00.000Z`) - (RATE_WINDOW_DAYS - 1) * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+  return { since, until }
+}
+
+/**
+ * The rates beside the all-time count (#547): over the window, and on the
+ * latest released version whose runs, counted the same way, rest on at least
+ * `VERSION_MIN_PULL_REQUESTS` pull requests. A version's rate is over every
+ * run recorded on it, in the window or not: the version is what bounds it.
+ */
+function standingRates(runs: RunMetricsRecord[], now: Date): StandingRates {
+  const window = standingRateWindow(now)
+  const rates: StandingRates = { window, windowed: standingRateOf(runs, window) }
+  const versions = [...new Set(runs.map((run) => run.qareVersion).filter((version): version is string => typeof version === 'string' && RELEASED_VERSION.test(version)))]
+  for (const version of versions.sort((a, b) => compareVersions(b, a))) {
+    const rate = standingRateOf(runs.filter((run) => run.qareVersion === version))
+    if (rate.pullRequests >= VERSION_MIN_PULL_REQUESTS) return { ...rates, version: { ...rate, version } }
+  }
+  return rates
+}
+
+export function summarizeMetrics(store: MetricsStore, now: Date = defaultNow()): MetricsSummary {
   const outcomes: Record<string, number> = {}
   let wallMs = 0
   let defectsCaughtBeforeMerge = 0
@@ -251,7 +369,7 @@ export function summarizeMetrics(store: MetricsStore): MetricsSummary {
     notes[note.kind] += 1
     if (note.kind === 'qa-minutes' && typeof note.minutes === 'number' && Number.isFinite(note.minutes)) qaMinutes += note.minutes
   }
-  return { runs: store.runs.length, wallMs, model, outcomes, defectsCaughtBeforeMerge, notes, qaMinutes, jobs: jobWallClocks(store.runs) }
+  return { runs: store.runs.length, wallMs, model, outcomes, defectsCaughtBeforeMerge, notes, qaMinutes, jobs: jobWallClocks(store.runs), rates: standingRates(store.runs, now) }
 }
 
 /** The summary as human-readable lines, for `qare ledger status` and the sweep issue. */
@@ -265,6 +383,7 @@ export function metricsSummaryLines(summary: MetricsSummary): string[] {
   const outcomes = Object.entries(summary.outcomes)
   if (outcomes.length > 0) lines.push(`criteria by outcome: ${outcomes.sort().map(([k, v]) => `${k} ${v}`).join(', ')}`)
   lines.push(decidedRateLine(summary.outcomes))
+  lines.push(...standingRateLines(summary.rates))
   lines.push(`defects caught before merge: ${summary.defectsCaughtBeforeMerge}`)
   lines.push(`escapes found later: ${summary.notes.escape}`)
   lines.push(`false blocks: ${summary.notes['false-block']}`)
@@ -301,13 +420,48 @@ function median(values: number[]): number {
 /**
  * How much of what the runs checked was decided (#373): the share of every
  * recorded criterion outcome that was proven or failed rather than left
- * unverified. With nothing recorded there is no rate, and it is not zero.
+ * unverified, over every run ever recorded, reruns included, and worded as
+ * all-time (#547). With nothing recorded there is no rate, and it is not zero.
  */
 function decidedRateLine(outcomes: Record<string, number>): string {
   const total = Object.values(outcomes).reduce((sum, count) => sum + count, 0)
-  if (total === 0) return 'proven or failed: no criterion outcomes recorded'
+  if (total === 0) return 'proven or failed, all time: no criterion outcomes recorded'
   const decided = (outcomes.proven ?? 0) + (outcomes.failed ?? 0)
-  return `proven or failed: ${decided} of ${total} criterion outcomes (${((decided / total) * 100).toFixed(1)}%)`
+  return `proven or failed, all time: ${decided} of ${total} criterion outcomes (${((decided / total) * 100).toFixed(1)}%), every run ever recorded, reruns included`
+}
+
+function plural(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`
+}
+
+/** A rate counted the fleet report's way, in words: the share, what it rests on, and what was left out. */
+function standingRateText(rate: StandingRate): string {
+  const share = rate.criteria === 0 ? 'no criterion counted' : `${rate.decided} of ${plural(rate.criteria, 'criterion', 'criteria')} (${ratePercent(rate.decided, rate.criteria)})`
+  const left = [
+    ...(rate.withoutCriteria === 0 ? [] : [`${plural(rate.withoutCriteria, 'pull request', 'pull requests')} whose latest run counted no criterion`]),
+    ...(rate.withoutPullRequest === 0 ? [] : [`${plural(rate.withoutPullRequest, 'run', 'runs')} with no pull request`]),
+  ]
+  return `${share}, over ${plural(rate.pullRequests, 'pull request', 'pull requests')}, counting the latest run of each${left.length === 0 ? '' : `; ${left.join(' and ')} left out`}`
+}
+
+/**
+ * The rates beside the all-time count (#547), each counted as the fleet
+ * report counts its rate (#465), and the window's unverified criteria by the
+ * class of their recorded reason, every named class shown, zero or not.
+ */
+function standingRateLines(rates: StandingRates): string[] {
+  const window = `over the last ${RATE_WINDOW_DAYS} days (${rates.window.since} to ${rates.window.until ?? 'today'})`
+  const lines = [`proven or failed ${window}: ${standingRateText(rates.windowed)}`]
+  lines.push(
+    rates.version === undefined
+      ? `proven or failed on the latest released version: no released version has runs recorded with their version over at least ${VERSION_MIN_PULL_REQUESTS} pull requests`
+      : `proven or failed on ${rates.version.version}, the latest released version with runs over at least ${VERSION_MIN_PULL_REQUESTS} pull requests: ${standingRateText(rates.version)}`,
+  )
+  const unverified = rates.windowed.unverified
+  const named = UNVERIFIED_REASON_CLASSES.map(([key, words]) => `${words} ${unverified[key]}`)
+  const occasional = OCCASIONAL_REASON_CLASSES.filter(([key]) => unverified[key] > 0).map(([key, words]) => `${words} ${unverified[key]}`)
+  lines.push(`unverified ${window}, by reason: ${[...named, ...occasional].join(', ')}`)
+  return lines
 }
 
 function usageLine(usage: ModelUsage): string {

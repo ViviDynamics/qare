@@ -64,6 +64,41 @@ test('metrics record joins the run, the plan and the verifier into one store lin
   }
 })
 
+test('metrics record keeps an unverified criterion\'s reason and the qare version that ran, so the standing report can count them (#547)', async () => {
+  const dir = await workspace()
+  try {
+    const result = {
+      ...RESULT,
+      environment: { execution: 'containerised', versions: { qare: '2026.12.38', node: '22.11.0', nareContract: 1 } },
+      criteria: [...RESULT.criteria, { id: 'c3', outcome: 'unverified', reason: 'the check ran nothing: it exited 77' }],
+    }
+    await writeFile(join(dir, 'judged-result.json'), JSON.stringify(result), 'utf8')
+    const code = await main(['metrics', 'record', '--result', join(dir, 'judged-result.json'), '--out', join(dir, 'metrics.json')], capture().writer, { write: () => {} })
+    expect(code).toBe(0)
+    const record = JSON.parse(await readFile(join(dir, 'metrics.json'), 'utf8'))
+    expect(record.qareVersion).toBe('2026.12.38')
+    // Only an unverified criterion carries its reason: a failed one's is the evidence's to give.
+    expect(record.criteria.selected).toEqual([
+      { id: 'c1', outcome: 'proven' },
+      { id: 'c2', outcome: 'failed' },
+      { id: 'c3', outcome: 'unverified', reason: 'the check ran nothing: it exited 77' },
+    ])
+  } finally {
+    await rm(dir, { recursive: true })
+  }
+})
+
+test('metrics record writes no version for a result that names none (#547)', async () => {
+  const dir = await workspace()
+  try {
+    await writeFile(join(dir, 'judged-result.json'), JSON.stringify(RESULT), 'utf8')
+    expect(await main(['metrics', 'record', '--result', join(dir, 'judged-result.json'), '--out', join(dir, 'metrics.json')], capture().writer, { write: () => {} })).toBe(0)
+    expect(JSON.parse(await readFile(join(dir, 'metrics.json'), 'utf8'))).not.toHaveProperty('qareVersion')
+  } finally {
+    await rm(dir, { recursive: true })
+  }
+})
+
 test('metrics record refuses a result without the timestamps the wall clock needs', async () => {
   const dir = await workspace()
   try {

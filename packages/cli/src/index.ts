@@ -2109,9 +2109,15 @@ async function metricsRecord(argv: string[], out: Writer): Promise<number> {
     wallMs: Math.max(0, Date.parse(loaded.finishedAt) - Date.parse(loaded.startedAt)),
     verdict: loaded.verdict,
     criteria: {
-      selected: loaded.criteria.map((criterion) => ({ id: criterion.id, outcome: criterion.outcome })),
+      // An unverified criterion keeps its reason (#547), so the standing
+      // report counts why in code; the reason is the judged result's, which
+      // the run already redacted and published.
+      selected: loaded.criteria.map((criterion) =>
+        criterion.outcome === 'unverified' ? { id: criterion.id, outcome: criterion.outcome, reason: criterion.reason } : { id: criterion.id, outcome: criterion.outcome },
+      ),
       counts,
     },
+    ...(loaded.environment === undefined ? {} : { qareVersion: loaded.environment.versions.qare }),
     model: {
       ...(plan?.usage === undefined ? {} : { plan: plan.usage }),
       ...(loaded.judgeUsage === undefined ? {} : { judge: loaded.judgeUsage }),
