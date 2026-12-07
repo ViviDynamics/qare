@@ -356,7 +356,7 @@ jobs:
             echo "qare-vm is $size bytes, over its budget of $budget (images/vm/size-budget): every execute job will pull it, so a change that grows it past the budget must shrink it again or argue a new budget in the PR (#539)" >&2
             exit 1
           fi
-          echo "qare-vm image $size bytes, under budget $budget" >> "$GITHUB_STEP_SUMMARY"
+          echo "qare-vm image $size bytes, under budget $budget" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Boot the guest to a working docker daemon
         run: images/vm/boot.sh qare-vm:ci qare-core:ci "$(docker run --rm qare-core:ci qare --version)"
       - name: Upload the guest's console
