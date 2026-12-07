@@ -4,7 +4,7 @@ import { RESULT_SCHEMA_VERSION, type CriterionBase, type CriterionOutcome, type 
 import { sumUsage, type ModelUsage } from './metrics.js'
 import { EVERY_PAGE } from './qa-md-pages.js'
 import type { PlanProfileSource } from './plan.js'
-import { MAX_OUTPUT_TOKENS_ENV, modelCallFailure, outputBudget, stopDetail, stoppedRunFailure, type AgentBudget, type AgentRunRequest, type AgentRunner, type ModelFailure } from './runner.js'
+import { MAX_OUTPUT_TOKENS_ENV, modelCallFailure, modelRetryLines, outputBudget, stopDetail, stoppedRunFailure, type AgentBudget, type AgentRunRequest, type AgentRunner, type ModelFailure } from './runner.js'
 
 export interface SideResult {
   criterionId: string
@@ -498,6 +498,14 @@ function verifierUnavailable(criteria: CriterionVerdict[], why: string): Criteri
  * asked about is dropped, as a finding naming an unknown criterion always
  * was. The usage is the sum over every batch.
  *
+ * A batch of more than one criterion whose turn is cut off at its output
+ * budget is asked again once, as two smaller batches (#545), and each half
+ * stands or fails on its own answer; a half is never split again. Every other
+ * passing failure (a busy provider, a gateway, a dropped connection, a
+ * timeout, an answer that broke its schema) is tried again inside the call by
+ * nare, which owns retries (CONSTITUTION §1), so a call that still failed is
+ * not asked again here. Each retry is written to `log` by its class.
+ *
  * It fails closed, a batch at a time: a runner that throws, a run that does
  * not complete, or an answer that is not a findings list leaves that batch's
  * proven criteria unverified with the reason named, never proven, and the
@@ -554,13 +562,17 @@ export async function runVerifier(
   // A batch is `size` criteria, each with its head claim, its base claim, or both.
   const groups = new Map<string, VerifierClaim[]>()
   for (const claim of inputs.claims) groups.set(claim.criterionId, [...(groups.get(claim.criterionId) ?? []), claim])
-  const batches: VerifierClaim[][] = []
   const grouped = [...groups.values()]
-  for (let from = 0; from < grouped.length; from += size) batches.push(grouped.slice(from, from + size).flat())
+  // A batch remembers whether it is half of one cut off at its budget (#545):
+  // a half is never split again, so each criterion is asked at most twice.
+  const queue: { groups: VerifierClaim[][]; half: boolean }[] = []
+  for (let from = 0; from < grouped.length; from += size) queue.push({ groups: grouped.slice(from, from + size), half: false })
 
   let verdicts = criteria
   let usage: ModelUsage | undefined
-  for (const claims of batches) {
+  while (queue.length > 0) {
+    const batch = queue.shift() as { groups: VerifierClaim[][]; half: boolean }
+    const claims = batch.groups.flat()
     const headClaims = claims.filter((claim) => claim.side !== 'base')
     const asked = new Set(headClaims.map((claim) => claim.criterionId))
     const askedBase = new Set(claims.filter((claim) => claim.side === 'base').map((claim) => claim.criterionId))
@@ -581,18 +593,38 @@ export async function runVerifier(
         prompt: `${inputs.instructions}\n\n${JSON.stringify({ criteria: claims, diff: inputs.diff })}`,
       })
     } catch (error) {
+      // nare already tried a passing failure again inside the call (#545), so
+      // a call that threw is not asked again here.
       const failure = modelCallFailure(error)
       said(named, failure)
       verdicts = unavailable(failure.reason)
       continue
     }
+    // Each time nare tried again inside the turn goes to the log, by class (#545).
+    for (const line of modelRetryLines(result)) log?.(`verifier: ${named}: ${line}`)
     // The verifier's spend counts whatever it decided (#51): an unavailable
-    // verifier cost tokens the same as a decisive one, in every batch (#275).
+    // verifier cost tokens the same as a decisive one, in every batch (#275),
+    // and a turn cut off before it was asked again in halves (#545).
     usage = sumUsage(usage, result.usage)
+    if (result.status !== 'completed' && result.stopReason === 'max_tokens' && batch.groups.length > 1 && !batch.half) {
+      // A turn asked about less also fits its budget (#545): the batch is
+      // asked again once, as two smaller batches, before anything is left
+      // unverified. Only the answers that arrive decide anything.
+      const middle = Math.ceil(batch.groups.length / 2)
+      const first = batch.groups.slice(0, middle)
+      const second = batch.groups.slice(middle)
+      const idsOf = (part: VerifierClaim[][]): string => part.map((group) => group[0]?.criterionId ?? '').join(', ')
+      log?.(`verifier: ${named}: the turn was cut off at max_tokens, so it is asked again once as two batches (${idsOf(first)}) and (${idsOf(second)})`)
+      queue.unshift({ groups: first, half: true }, { groups: second, half: true })
+      continue
+    }
     if (result.status !== 'completed') {
       const stopped = stoppedRunFailure(result)
       const reason =
         `the run stopped (${stopDetail(result.stopReason, budget)})` +
+        (result.stopReason === 'max_tokens' && batch.half
+          ? '; this turn was already the second try, as half of a batch cut off the same way'
+          : '') +
         // A turn asked about less also fits its budget, when there is less to ask about.
         (result.stopReason === 'max_tokens' && ids.length > 1
           ? `; the turn was asked about ${ids.length} criteria, and a smaller ${VERIFY_BATCH_SIZE_ENV} (verify-batch-size in the pipeline) asks each turn about fewer`

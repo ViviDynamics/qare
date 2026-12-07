@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
 
-import { NareAgentRunner, nareRunners, type AgentRunRequest } from '../src/index.js'
+import { NareAgentRunner, nareRunners, stoppedRunFailure, type AgentRunRequest } from '../src/index.js'
 
 // Test files carry no network literals (runner.test.ts's guard), so URLs are
 // assembled at runtime, the way isolation.test.ts does it.
@@ -426,7 +426,8 @@ test('a schema violation is a failure, not an answer', async () => {
   const run = await new NareAgentRunner({ binary: nare.binary }).run(REQUEST)
 
   expect(run.status).toBe('failed')
-  expect(run.stopReason).toBe('error')
+  // Its own stop reason (#545): nare asked again once, and the answer still broke the schema.
+  expect(run.stopReason).toBe('schema_violation')
 })
 
 test('a run that never started is an error the caller must fix, not a verdict', async () => {
@@ -571,4 +572,82 @@ test('the runner carries the model turns nare counted, and none when nare does n
 
   const silent = await fakeNare([ANSWER, result({ turns: undefined })])
   expect((await new NareAgentRunner({ binary: silent.binary }).run(REQUEST)).turns).toBeUndefined()
+})
+
+// #545: nare owns the retry. The runner hands it one schema correction and
+// reads back every retry it made, and how a request failed for good, by class
+// alone: the provider's words in the event text and `error` stay out.
+test('a run with a schema lets nare ask again once for an answer that broke it, and a run without one names no correction budget (#545)', async () => {
+  const nare = await fakeNare([ANSWER_EVENT, result()])
+  await new NareAgentRunner({ binary: nare.binary }).run(REQUEST)
+  expect((await nare.argv()).join(' ')).toContain('--max-corrections 1')
+
+  const bare = await fakeNare([ANSWER_EVENT, result({ output: null })])
+  await new NareAgentRunner({ binary: bare.binary }).run({ ...REQUEST, outputSchema: '' })
+  expect(await bare.argv()).not.toContain('--max-corrections')
+})
+
+const PROVIDER_WORDS = 'chat completion failed with HTTP 503: {"error":{"message":"upstream named here"}}'
+
+const retryEvent = (attempt: number, reason: string, status: number | null): Record<string, unknown> => ({
+  type: 'progress',
+  text: `model request failed (${reason}); retry ${attempt} of 3 in ${2 ** attempt}s: ProviderStatusError: ${PROVIDER_WORDS}`,
+  detail: { retry: { attempt, retries: 3, reason, status, wait: 2 ** attempt, error: `ProviderStatusError: ${PROVIDER_WORDS}` } },
+})
+
+test('every retry nare made comes back by class, in order, without the provider words (#545)', async () => {
+  const nare = await fakeNare([
+    retryEvent(1, 'status', 429),
+    retryEvent(2, 'connection', null),
+    retryEvent(3, 'timeout', null),
+    { type: 'progress', text: 'schema correction 1 (charged): the answer has two JSON documents', detail: { schema_correction: { number: 1, charged: true, codes: ['the answer has two JSON documents'], limit: 1, kind: 'schema' }, errors: [{ code: 'invalid_json', location: [], message: 'the answer has two JSON documents' }] } },
+    { type: 'progress', text: 'context window 32000 (default)', detail: { context_window: { tokens: 32000, source: 'default' } } },
+    ANSWER_EVENT,
+    result({ retries: 3, usage: { input: 20, output: 10, cache_read: 0, cache_write: 0 } }),
+  ])
+
+  const run = await new NareAgentRunner({ binary: nare.binary }).run(REQUEST)
+
+  expect(run.status).toBe('completed')
+  expect(run.retries).toEqual([
+    { kind: 'transport', reason: 'status', status: 429, attempt: 1, of: 3, waitSeconds: 2 },
+    { kind: 'transport', reason: 'connection', attempt: 2, of: 3, waitSeconds: 4 },
+    { kind: 'transport', reason: 'timeout', attempt: 3, of: 3, waitSeconds: 8 },
+    { kind: 'schema', number: 1, codes: ['invalid_json'] },
+  ])
+  // The correction turn's tokens are in the run's usage (#51).
+  expect(run.usage).toEqual({ inputTokens: 20, outputTokens: 10 })
+  expect(JSON.stringify(run)).not.toContain('upstream named here')
+})
+
+test.each([
+  ['a gateway status nare gave up on', { reason: 'status', status: 503, transient: true, constrained: false, attempts: 4 }, { reason: 'status', status: 503, transient: true, attempts: 4 }, 'HTTP 503, after 4 attempts'],
+  ['HTTP 429 nare gave up on', { reason: 'status', status: 429, transient: true, constrained: false, attempts: 4 }, { reason: 'status', status: 429, transient: true, attempts: 4 }, 'HTTP 429, after 4 attempts'],
+  ['a dropped stream', { reason: 'stream', status: null, transient: true, constrained: true, attempts: 4 }, { reason: 'stream', transient: true, attempts: 4 }, 'stream, after 4 attempts'],
+  ['HTTP 401, never retried', { reason: 'status', status: 401, transient: false, constrained: false, attempts: 1 }, { reason: 'status', status: 401, transient: false, attempts: 1 }, 'HTTP 401, not retried'],
+  ['HTTP 403, never retried', { reason: 'status', status: 403, transient: false, constrained: false, attempts: 1 }, { reason: 'status', status: 403, transient: false, attempts: 1 }, 'HTTP 403, not retried'],
+] as const)('a run that failed for good on %s carries nare\'s record, and the published suffix names its class (#545)', async (_label, record, read, named) => {
+  const nare = await fakeNare([result({ status: 'error', stop_reason: null, output: null, error: `ProviderStatusError: ${PROVIDER_WORDS}`, failure: record })], 1)
+
+  const run = await new NareAgentRunner({ binary: nare.binary }).run(REQUEST)
+
+  expect(run.status).toBe('failed')
+  expect(run.stopReason).toBe('error')
+  expect(run.failure).toEqual(read)
+  expect(stoppedRunFailure(run).suffix).toBe(`: the model call failed (${named})`)
+  expect(stoppedRunFailure(run).suffix).not.toContain('upstream')
+})
+
+test('a failure record or a retry event that is not the shape nare documents is left out, never guessed at (#545)', async () => {
+  const nare = await fakeNare([
+    { type: 'progress', text: 'x', detail: { retry: { attempt: 1, retries: 3, reason: 'Upstream Proxy Said', status: 503, wait: 2 } } },
+    { type: 'progress', text: 'x', detail: { retry: { attempt: 'one', retries: 3, reason: 'status', status: 503, wait: 2 } } },
+    result({ status: 'error', stop_reason: null, output: null, error: 'boom', failure: { reason: 'status', status: 503, attempts: 4 } }),
+  ], 1)
+
+  const run = await new NareAgentRunner({ binary: nare.binary }).run(REQUEST)
+
+  expect(run.retries).toBeUndefined()
+  expect(run.failure).toBeUndefined()
+  expect(stoppedRunFailure(run).suffix).toBe(': the model call failed')
 })

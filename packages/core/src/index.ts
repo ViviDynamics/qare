@@ -104,9 +104,11 @@ export {
   DEFAULT_MAX_OUTPUT_TOKENS,
   FakeAgentRunner,
   FakeAgentRunnerError,
+  failureClass,
   MAX_OUTPUT_TOKENS_ENV,
   MODEL_FAILURES,
   modelCallFailure,
+  modelRetryLines,
   NARE_CONTRACT,
   NareAgentRunner,
   NareRunnerError,
@@ -118,6 +120,8 @@ export {
 export type {
   ModelFailure,
   ModelFailureClass,
+  ModelRequestFailure,
+  ModelRetry,
   AgentBudget,
   AgentRunRequest,
   AgentRunner,
@@ -618,6 +622,8 @@ export {
   fleetLedger,
   fleetRateOf,
   fleetRunOf,
+  latestRunPerPullRequest,
+  ratePercent,
   fleetSummaryDraft,
   inFleetWindow,
   isUnread,
@@ -632,11 +638,16 @@ export {
   readMetricsStore,
   METRICS_SCHEMA_VERSION,
   NOTES_FILE,
+  RATE_WINDOW_DAYS,
   RUNS_FILE,
+  standingRateWindow,
   summarizeMetrics,
+  VERSION_MIN_RUNS,
   sumUsage,
 } from './metrics.js'
-export type { MetricsNote, MetricsNoteKind, MetricsStore, MetricsSummary, ModelUsage, RunJobTiming, RunMetricsRecord } from './metrics.js'
+export type { MetricsNote, MetricsNoteKind, MetricsStore, MetricsSummary, ModelUsage, RunJobTiming, RunMetricsRecord, StandingRate, StandingRates } from './metrics.js'
+export { OCCASIONAL_REASON_CLASSES, UNVERIFIED_REASON_CLASSES, unverifiedReasonClass } from './reason-class.js'
+export type { UnverifiedReasonClass } from './reason-class.js'
 // Findings on main (#154): what a run on main amounts to, who it names, and what the issue says.
 export * from './main-findings.js'
 export * from './main-findings-blame.js'
