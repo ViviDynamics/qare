@@ -8,6 +8,8 @@
 #   /rootfs.img    the guest root filesystem, read-only ext4
 #   /firecracker   the monitor, from a pinned Firecracker release
 #   /jailer        Firecracker's jailer, from the same release
+#   /qare-vm-run   the runner's side (#314): boots the guest for one run with
+#                  no network and collects its evidence (run.sh here)
 #   /VM.json       every version, and the SHA-256 of every file above
 #
 # Every download is checked against a SHA-256 committed here, so an upgrade
@@ -93,7 +95,7 @@ COPY --from=engine /out/bin/ /usr/local/bin/
 COPY --from=engine /out/plugins/ /usr/local/lib/docker/cli-plugins/
 COPY agent /sbin/qare-agent
 RUN chmod 0755 /sbin/qare-agent \
- && mkdir -p /mnt/scratch /var/lib/docker /var/lib/containerd
+ && mkdir -p /mnt/scratch /mnt/inputs /var/lib/docker /var/lib/containerd
 
 # The files the image carries, and VM.json naming them.
 FROM ${DEBIAN_SLIM} AS pack
@@ -114,6 +116,7 @@ RUN rm -f /rootfs/etc/resolv.conf /rootfs/etc/hostname \
  && echo qare-vm > /rootfs/etc/hostname
 COPY --from=kernel /out/ /out/
 COPY --from=monitor /out/ /out/
+COPY --chmod=0755 run.sh /out/qare-vm-run
 # Sized to what it holds and a little more: the root is never written.
 RUN size=$(( $(du -sm /rootfs | cut -f1) * 110 / 100 + 32 )) \
  && mkfs.ext4 -q -F -L qare-vm -O ^has_journal -E root_owner=0:0 -d /rootfs /out/rootfs.img "${size}M" \
@@ -123,7 +126,7 @@ RUN size=$(( $(du -sm /rootfs | cut -f1) * 110 / 100 + 32 )) \
       --arg docker "$DOCKER_VERSION" --arg compose "$COMPOSE_VERSION" --arg buildx "$BUILDX_VERSION" \
       --arg debian "$(cat /rootfs/etc/debian_version)" \
       --arg iptables "$(chroot /rootfs dpkg-query -W -f '${Version}' iptables)" \
-      --argjson files "$(for f in vmlinux kernel.config rootfs.img firecracker jailer; do sha256sum "$f"; done | jq -R 'split("  ") | {(.[1]): .[0]}' | jq -s add)" \
+      --argjson files "$(for f in vmlinux kernel.config rootfs.img firecracker jailer qare-vm-run; do sha256sum "$f"; done | jq -R 'split("  ") | {(.[1]): .[0]}' | jq -s add)" \
       '{schemaVersion: "1", qare: $qare, arch: "x86_64", versions: {kernel: $kernel, firecracker: $firecracker, docker: $docker, compose: $compose, buildx: $buildx, debian: $debian, iptables: $iptables}, files: $files}' > VM.json \
  && cat VM.json
 
