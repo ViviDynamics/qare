@@ -34,7 +34,6 @@ import {
   NareAgentRunner,
   ProfileMissingError,
   collectEvidence,
-  isCommandBoot,
   refuseWholeRun,
   stackImagesOf,
   BUILTIN_REDACTION_RULES,
