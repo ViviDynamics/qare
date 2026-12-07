@@ -514,23 +514,53 @@ guest uptime; 7.9 s wall from the jailer's start to its exit.
   so.
 - [x] No pipeline behaviour changes.
 
-**Phase 2: a command profile runs in the VM.**
+**Phase 2: a command profile runs in the VM.** Shipped in #314's phase 2
+pull request; see "What phase 2 changed from this plan" below.
 
-- [ ] The pipeline input `execute-vm` (`off` by default; `block` not yet
+- [x] The pipeline input `execute-vm` (`off` by default; `block` not yet
   offered to callers outside CI) and `qare boundary refuse`.
-- [ ] execute verifies the `qare-vm` provenance attestation for the pulled
+- [x] execute verifies the `qare-vm` provenance attestation for the pulled
   digest before it boots, and a digest without one is `blocked`.
-- [ ] Under `block`, execute runs `qare run` in the VM for a profile that
+- [x] Under `block`, execute runs `qare run` in the VM for a profile that
   boots nothing, with the workspace, base worktree, plan and quarantine store
   on the inputs disk, and the evidence back through the extractor. The VM has
   no network interface at all in this phase.
-- [ ] `examples/command-app` gives the same verdict and criteria outcomes in
+- [x] `examples/command-app` gives the same verdict and criteria outcomes in
   the VM as on the runner.
-- [ ] A runner without `/dev/kvm` (simulated by withholding it) is
+- [x] A runner without `/dev/kvm` (simulated by withholding it) is
   `refused` by name; a guest that never reports ready is `blocked` with its
   console log; neither runs anything on the runner.
-- [ ] A crafted evidence stream with a link, an absolute path and a path
+- [x] A crafted evidence stream with a link, an absolute path and a path
   outside `evidence/` is refused whole.
+
+What phase 2 changed from this plan:
+
+- **`examples/command-app` boots an app.** Its profile starts `httpd` from a
+  start command in `busybox:1.36`, so it is not a profile that boots
+  nothing, and with no network interface no profile kind both boots nothing
+  and needs nothing from the network (a target is probed over the network; a
+  client build arrives as artefacts, phase 6). Phase 2 therefore hands in,
+  beside the flavour image, the one image a command boot names
+  (`app.boot.image`, read by `qare boundary images` with no network), pulled
+  on the runner. That is the smallest piece of phase 3's image hand-in; the
+  images a compose file names stay in phase 3.
+- **The attestation is verified with no token.** The release pushes the
+  attestation bundle to the registry beside the image, so execute reads it
+  with ghcr's anonymous pull token and verifies it offline with
+  `gh attestation verify --bundle` against this repository's release
+  workflow. The execute job names no token, as before.
+- **The runner's side ships in the guest image** as `/qare-vm-run`
+  (`images/vm/run.sh`), listed in `VM.json` and checked with the rest, so
+  the pipeline runs only what the release attested.
+- **The guest runs the flavour image by its release tag**, since a disk load
+  carries no registry digest; the evidence still names the digest execute
+  pulled.
+- **Not handed in yet:** the build cache (phase 6) and a self-hosted
+  runner's safety snapshot (self-hosted runners are out of scope).
+- **The proof** is CI's `vm-image` job (images built from the tree, so the
+  attestation step is stood in for) and the release's `vm-check` (the
+  published guest, through the pipeline's own prepare step), both running
+  `scripts/vm-run.sh`.
 
 **Phase 3: a booted stack runs in the VM.**
 

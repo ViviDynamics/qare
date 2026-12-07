@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import type { HostKind } from './placement.js'
 import type { RunnerSafetyFinding } from './runner-safety.js'
+import type { RunBoundary } from './vm-boundary.js'
 import { NARE_CONTRACT } from './runner.js'
 import { VERSION } from './version.js'
 
@@ -52,6 +53,13 @@ export interface RunEnvironment {
   host?: HostKind
   /** Bounded observations captured before repository code runs on a self-hosted job. */
   runnerSafety?: RunnerSafetyFinding[]
+  /**
+   * The boundary the run executed inside (#314, ADR-0014), recorded by the
+   * runner, outside it, never by the run: the `execute-vm` input it asked for,
+   * whether it ran in the VM, and what the VM could reach. Absent when the
+   * caller asked for no boundary.
+   */
+  boundary?: RunBoundary
 }
 
 /**

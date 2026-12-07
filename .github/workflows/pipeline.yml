@@ -228,6 +228,18 @@ on:
           Self-hosted execute otherwise requires a separate execute-runs-on.
         type: string
         default: ''
+      execute-vm:
+        description: >-
+          Whether execute runs pull request code in a VM of its own, booted
+          on the runner (#314, ADR-0014). 'off', the default, runs it as
+          before, on the runner. 'block' is not offered to callers yet: in
+          this release it boots a Firecracker VM with no network interface
+          at all, for a profile whose run needs nothing from the network,
+          and qare's own CI exercises it. It holds outbound traffic to an
+          allow list from a later release. Any other value stops the run by
+          name.
+        type: string
+        default: 'off'
       self-hosted:
         description: >-
           A public repository keeps its runs on GitHub-hosted runners: on a
@@ -1361,10 +1373,15 @@ jobs:
     # pull request writes; the runner's own kind is RUNNER_ENVIRONMENT, which
     # every runner sets. The run step hands all three into the run's
     # container, and the evidence names the kind of host that produced it.
+    #
+    # Whether the run executes in a VM of its own (#314, ADR-0014) is the
+    # caller's input, read by the steps from here so a step run outside a
+    # workflow (scripts/compose-boot.sh) sees it unset, which is off.
     env:
       QARE_REPOSITORY_VISIBILITY: ${{ github.event.repository.visibility }}
       QARE_SELF_HOSTED: ${{ inputs.self-hosted }}
       QARE_EPHEMERAL_RUNNERS: ${{ inputs.ephemeral-runners }}
+      QARE_EXECUTE_VM: ${{ inputs.execute-vm }}
     outputs:
       # Where the evidence was uploaded, the one place the posted comment may
       # link to (CONSTITUTION rule 4). Empty when nothing was uploaded.
@@ -1537,6 +1554,85 @@ jobs:
           fi
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
           echo "digest=$immutable" >> "$GITHUB_OUTPUT"
+      # The VM boundary (#314, ADR-0014), when the caller asks for it: the
+      # guest the run boots, from the same release as the flavour image, held
+      # to its build provenance before anything of it runs. The release
+      # attaches the attestation to the image in the registry, so it is read
+      # from there with no token and verified with the runner's gh against
+      # this repository's release workflow: this job still holds nothing. A
+      # runner that cannot boot the VM is refused, and a guest that cannot be
+      # resolved, attested or checked is blocked; either is written down here
+      # and turned into the run's result by the run step, which never runs
+      # the plan on the runner instead.
+      - name: Prepare the VM boundary
+        if: env.QARE_EXECUTE_VM != 'off' && env.QARE_EXECUTE_VM != ''
+        shell: bash
+        env:
+          QARE_VERSION: ${{ needs.collect.outputs.qare-version }}
+        run: |
+          set -euo pipefail
+          state="$RUNNER_TEMP/qare-vm"
+          rm -rf "$state"
+          mkdir -p "$state/files"
+          case "${QARE_EXECUTE_VM:-}" in
+            block) ;;
+            *)
+              reason="execute-vm takes 'off' or 'block', not '${QARE_EXECUTE_VM:-}': nothing was run"
+              echo "$reason" >> "$GITHUB_STEP_SUMMARY"
+              echo "::error::$reason"
+              exit 1
+              ;;
+          esac
+          # One outcome, written for the run step: a verdict and its reason.
+          stop() {
+            printf '%s\n' "$1" > "$state/verdict"
+            printf '%s\n' "$2" > "$state/reason"
+            echo "$2" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          }
+          unmet() { stop refused "refused: unmet requirement: a VM boundary (execute-vm: block): $1. Nothing was provisioned."; }
+          blocked() { stop blocked "the VM boundary (execute-vm: block) could not start: $1"; }
+          [ "$(uname -s)" = Linux ] || unmet "the VM boots on Linux, and this runner is $(uname -s)"
+          [ "$(uname -m)" = x86_64 ] || unmet "the VM boots on x86_64, and this runner is $(uname -m)"
+          [ -c /dev/kvm ] || unmet "/dev/kvm is not there on this runner"
+          repo="vividynamics/qare-vm"
+          ref="ghcr.io/$repo:$QARE_VERSION"
+          digest="$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}' 2> /dev/null)" \
+            || blocked "the guest image $ref could not be resolved to its registry digest"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || blocked "the registry returned no valid SHA-256 digest for $ref"
+          immutable="ghcr.io/$repo@$digest"
+          # The attestation bundle the release pushed beside the image
+          # (push-to-registry), found under the tag the registry keeps for
+          # the image's digest, fetched with the registry's anonymous pull
+          # token.
+          command -v gh > /dev/null || blocked "this runner has no gh CLI to verify the provenance of $immutable"
+          token="$(curl -fsS "https://ghcr.io/token?scope=repository:$repo:pull" | jq -er .token)" \
+            || blocked "the registry gave no pull token to read the provenance of $immutable"
+          bundle_manifest="$(curl -fsS -H "Authorization: Bearer $token" -H 'Accept: application/vnd.oci.image.index.v1+json' \
+              "https://ghcr.io/v2/$repo/manifests/sha256-${digest#sha256:}" \
+            | jq -er '[.manifests[]? | select(.artifactType == "application/vnd.dev.sigstore.bundle.v0.3+json")][0].digest')" \
+            || blocked "$immutable has no provenance attestation in the registry"
+          layer="$(curl -fsS -H "Authorization: Bearer $token" -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+              "https://ghcr.io/v2/$repo/manifests/$bundle_manifest" | jq -er '.layers[0].digest')" \
+            || blocked "the provenance attestation of $immutable cannot be read"
+          curl -fsSL -H "Authorization: Bearer $token" -o "$state/attestation.json" "https://ghcr.io/v2/$repo/blobs/$layer" \
+            || blocked "the provenance attestation of $immutable cannot be read"
+          if ! (cd "$state" && gh attestation verify "oci://$immutable" --bundle attestation.json \
+              --repo ViviDynamics/qare --signer-workflow ViviDynamics/qare/.github/workflows/release.yml > verify.log 2>&1); then
+            blocked "$immutable has no provenance attestation that verifies against ViviDynamics/qare's release workflow: $(tail -n 3 "$state/verify.log" | tr '\n' ' ')"
+          fi
+          docker pull -q "$immutable" > /dev/null || blocked "$immutable could not be pulled"
+          # The files, out of the image the attestation names, each held to
+          # the SHA-256 its VM.json lists before the run step runs any.
+          cid="$(docker create --platform linux/amd64 "$immutable" /none)"
+          for f in VM.json vmlinux kernel.config rootfs.img firecracker jailer qare-vm-run; do
+            docker cp -q "$cid:/$f" "$state/files/$f" || { docker rm "$cid" > /dev/null; blocked "$immutable carries no /$f"; }
+          done
+          docker rm "$cid" > /dev/null
+          (cd "$state/files" && jq -r '.files | to_entries[] | "\(.value)  \(.key)"' VM.json | sha256sum -c --quiet - > /dev/null 2>&1) \
+            || blocked "a file in $immutable does not match the SHA-256 its VM.json names"
+          printf '%s\n' "$immutable" > "$state/image"
+          echo "The run executes inside a VM with no network interface: \`$immutable\`, provenance verified against ViviDynamics/qare's release workflow." >> "$GITHUB_STEP_SUMMARY"
       # The builds a client profile installs (#75): a build of the head and,
       # for a comparison, a build of the base, produced by a job of the
       # calling workflow and uploaded as one artifact. They are pull request
@@ -1761,36 +1857,81 @@ jobs:
             safety_mount=(-e QARE_RUNNER_SAFETY_FILE=/tmp/qare-runner-safety.json -v "$RUNNER_TEMP/qare-runner-safety.json:/tmp/qare-runner-safety.json:ro")
           fi
           code=0
-          docker run --rm \
-            -u "$(id -u):$(id -g)" \
-            -e HOME=/tmp \
-            "${safety_mount[@]}" \
-            -e QARE_IMAGE_REF="$IMAGE_REF" \
-            -e QARE_IMAGE_TAG="$IMAGE_TAG_REF" \
-            -e QARE_IMAGE_DIGEST="$IMAGE_DIGEST" \
-            -e QARE_RUNNER_ENVIRONMENT="${RUNNER_ENVIRONMENT:-}" \
-            -e QARE_REPOSITORY_VISIBILITY="${QARE_REPOSITORY_VISIBILITY:-}" \
-            -e QARE_SELF_HOSTED="${QARE_SELF_HOSTED:-}" \
-            -e QARE_EPHEMERAL_RUNNERS="${QARE_EPHEMERAL_RUNNERS:-}" \
-            -v "$PWD:$PWD" -w "$PWD" \
-            "${base_mount[@]}" \
-            "${quarantine_mount[@]}" \
-            "${cache_mount[@]}" \
-            "${docker_access[@]}" \
-            "$IMAGE_REF" qare run --plan plan.json \
-            --id "pr-${PR_NUMBER}" \
-            --repo "$PWD" \
-            --base "$BASE_SHA" \
-            --head "$HEAD_SHA" \
-            --profile "$PROFILE" \
-            "${base_args[@]}" \
-            --flake-attempts "$FLAKE_ATTEMPTS" \
-            "${quarantine_args[@]}" \
-            "${cache_args[@]}" \
-            --evidence evidence || code=$?
+          if [ "${QARE_EXECUTE_VM:-off}" = block ]; then
+            # The VM boundary (#314, ADR-0014, phase 2): the same run, started
+            # with the same docker run line, against the guest's own daemon,
+            # inside a VM with no network interface. The guest knows the
+            # flavour image by its release tag, since it loads it from a disk
+            # and has no registry to name a digest from; the evidence still
+            # names the digest that was pulled and verified here. The guest
+            # supplies its own docker access, and the build cache stays on
+            # the runner for now. Whatever happens, the run leaves a result:
+            # its own, or one that says why it never started in the VM.
+            vm="$RUNNER_TEMP/qare-vm"
+            vm_image="$IMAGE_TAG_REF"
+            [ "$vm_image" = "$IMAGE_REF" ] || docker tag "$IMAGE_REF" "$vm_image"
+            vm_options=(--rm -u "$(id -u):$(id -g)" -e HOME=/tmp
+              -e QARE_IMAGE_REF="$vm_image" -e QARE_IMAGE_TAG="$IMAGE_TAG_REF" -e QARE_IMAGE_DIGEST="$IMAGE_DIGEST"
+              -e QARE_RUNNER_ENVIRONMENT="${RUNNER_ENVIRONMENT:-}" -e QARE_REPOSITORY_VISIBILITY="${QARE_REPOSITORY_VISIBILITY:-}"
+              -e QARE_SELF_HOSTED="${QARE_SELF_HOSTED:-}" -e QARE_EPHEMERAL_RUNNERS="${QARE_EPHEMERAL_RUNNERS:-}"
+              -v "$PWD:$PWD" -w "$PWD" "${base_mount[@]}" "${quarantine_mount[@]}")
+            vm_run=(qare run --plan plan.json --id "pr-${PR_NUMBER}" --repo "$PWD" --base "$BASE_SHA" --head "$HEAD_SHA"
+              --profile "$PROFILE" "${base_args[@]}" --flake-attempts "$FLAKE_ATTEMPTS" "${quarantine_args[@]}" --evidence evidence)
+            if [ ! -f "$vm/image" ]; then
+              # The boundary could not be had: the reason the prepare step
+              # wrote, or, with no reason, that it never ran to the end.
+              verdict="$(cat "$vm/verdict" 2> /dev/null || echo blocked)"
+              reason="$(cat "$vm/reason" 2> /dev/null || echo 'the VM boundary (execute-vm: block) could not start: the guest image was never prepared')"
+              docker run --network none "${vm_options[@]}" "$vm_image" \
+                qare boundary refuse --verdict "$verdict" --reason "$reason" "${vm_run[@]:2}" || code=$?
+            else
+              # The images the guest needs beside the flavour image, named by
+              # the profile and read with no network: a command boot's.
+              hand_in=()
+              while IFS= read -r image; do
+                [ -n "$image" ] && hand_in+=(--hand-in "$image")
+              done < <(docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:$PWD:ro" -w "$PWD" \
+                "$vm_image" qare boundary images --profile "$PROFILE")
+              vm_inputs=()
+              [ -z "${base_args[*]}" ] || vm_inputs+=(--input "$base_dir")
+              [ -z "${quarantine_args[*]}" ] || vm_inputs+=(--input "$quarantine_dir" --extra "$quarantine_dir/quarantine.json")
+              bash "$vm/files/qare-vm-run" --files "$vm/files" --vm-image "$(cat "$vm/image")" --image "$vm_image" \
+                --workspace "$PWD" "${vm_inputs[@]}" "${hand_in[@]}" --out "$vm/out" \
+                -- "${vm_options[@]}" "$vm_image" "${vm_run[@]}" || code=$?
+            fi
+          else
+            docker run --rm \
+              -u "$(id -u):$(id -g)" \
+              -e HOME=/tmp \
+              "${safety_mount[@]}" \
+              -e QARE_IMAGE_REF="$IMAGE_REF" \
+              -e QARE_IMAGE_TAG="$IMAGE_TAG_REF" \
+              -e QARE_IMAGE_DIGEST="$IMAGE_DIGEST" \
+              -e QARE_RUNNER_ENVIRONMENT="${RUNNER_ENVIRONMENT:-}" \
+              -e QARE_REPOSITORY_VISIBILITY="${QARE_REPOSITORY_VISIBILITY:-}" \
+              -e QARE_SELF_HOSTED="${QARE_SELF_HOSTED:-}" \
+              -e QARE_EPHEMERAL_RUNNERS="${QARE_EPHEMERAL_RUNNERS:-}" \
+              -v "$PWD:$PWD" -w "$PWD" \
+              "${base_mount[@]}" \
+              "${quarantine_mount[@]}" \
+              "${cache_mount[@]}" \
+              "${docker_access[@]}" \
+              "$IMAGE_REF" qare run --plan plan.json \
+              --id "pr-${PR_NUMBER}" \
+              --repo "$PWD" \
+              --base "$BASE_SHA" \
+              --head "$HEAD_SHA" \
+              --profile "$PROFILE" \
+              "${base_args[@]}" \
+              --flake-attempts "$FLAKE_ATTEMPTS" \
+              "${quarantine_args[@]}" \
+              "${cache_args[@]}" \
+              --evidence evidence || code=$?
+          fi
           # The store the run wrote goes up with the evidence, for a person
           # to commit where the quarantine input points.
-          if [ -n "${quarantine_args[*]}" ] && [ -d evidence ] && [ -f "$quarantine_dir/quarantine.json" ]; then
+          # Under the VM boundary the guest copied it in, from its own copy.
+          if [ "${QARE_EXECUTE_VM:-off}" != block ] && [ -n "${quarantine_args[*]}" ] && [ -d evidence ] && [ -f "$quarantine_dir/quarantine.json" ]; then
             cp "$quarantine_dir/quarantine.json" evidence/quarantine.json
           fi
           # 3 is refused: this repository has no profile or no stubs, or the
@@ -1885,6 +2026,12 @@ jobs:
           IMAGE_REF: ${{ steps.image.outputs.digest }}
         run: |
           set -euo pipefail
+          # Under the VM boundary the stack ran on the guest's daemon, and it
+          # ended with the VM: nothing of it is on the runner's.
+          if [ "${QARE_EXECUTE_VM:-off}" = block ]; then
+            echo "the run executed inside the VM, and what it booted ended with the VM"
+            exit 0
+          fi
           if [ ! -d evidence ] || [ ! -f "$RUNNER_TEMP/qare-docker-access" ]; then
             echo "no run evidence: nothing was booted, so there is nothing to tear down"
             exit 0
@@ -3497,6 +3644,12 @@ jobs:
           IMAGE_REF: ${{ steps.image.outputs.digest }}
         run: |
           set -euo pipefail
+          # Under the VM boundary the stack ran on the guest's daemon, and it
+          # ended with the VM: nothing of it is on the runner's.
+          if [ "${QARE_EXECUTE_VM:-off}" = block ]; then
+            echo "the run executed inside the VM, and what it booted ended with the VM"
+            exit 0
+          fi
           if [ ! -d evidence ] || [ ! -f "$RUNNER_TEMP/qare-docker-access" ]; then
             echo "no run evidence: nothing was booted, so there is nothing to tear down"
             exit 0

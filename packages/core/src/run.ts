@@ -10,6 +10,7 @@ import { collectCriterionFiles, criterionCacheKey, FileCheckCache, planFingerpri
 import { Artefacts, type ArtefactField } from './artefacts.js'
 import { inspectRunnerSafety, type RunnerSafetyProbes } from './runner-safety.js'
 import { detectExecution, runEnvironment, type ExecutionKind } from './environment.js'
+import type { RunBoundary } from './vm-boundary.js'
 import { bootApp, CANCEL_DOWN_TIMEOUT_MS, captureServiceLogs, clientCellStarter, clientExecutablePath, COMMAND_BOOT_SERVICE, inPlaceBuild, killActiveCompose, serviceFailed, stopApp, type BootOpts, type BootedClient, type ServiceLog, type StackEgress } from './boot.js'
 import { removeLiveInstalls } from './provision.js'
 import { detectHost, placementProblem, rememberProbes, requirementsOf, unmetReason, unmetRequirements, type HostProbes, type Requirements } from './placement.js'
@@ -2403,6 +2404,41 @@ function compareSides(job: Job, head: RunResult, base: BaseSideOutcome, startedA
     startedAt,
     finishedAt: new Date().toISOString(),
   }
+}
+
+/**
+ * Write the result of a run that never started inside its boundary (#314):
+ * the VM was asked for and the runner could not have it (refused), or the VM
+ * did not boot, finish or hand back its evidence (blocked). Every criterion is
+ * unverified, naming why, so judge and the report treat it like any other
+ * refused or blocked run, and the runner's record of the boundary rides the
+ * environment. Nothing is provisioned and nothing of the pull request runs.
+ */
+export async function refuseWholeRun(job: Job, verdict: 'refused' | 'blocked', reason: string, boundary?: RunBoundary): Promise<RunResult> {
+  const startedAt = new Date().toISOString()
+  const execution = detectExecution()
+  const readable = (ref: JobProfileRef): Promise<QaProfile | undefined> => resolveProfileRef(job.repoPath, ref).catch(() => undefined)
+  let finished: { result: RunResult }
+  if ('profiles' in job) {
+    const criteria = job.profiles.flatMap((group) => group.criteria.map((criterion) => ({ id: criterion.id, outcome: 'unverified' as const, reason })))
+    const profiles = job.profiles.map((group) => ({ name: group.name, verdict, criteria: group.criteria.map((criterion) => criterion.id), profile: group.profile }))
+    finished = await finishRun(job, { schemaVersion: RESULT_SCHEMA_VERSION, verdict, criteria, startedAt, profiles }, BUILTIN_REDACTION_RULES, undefined, execution)
+  } else {
+    const profile = await readable(job.profile)
+    const criteria = job.criteria.map((criterion) => ({ id: criterion.id, outcome: 'unverified' as const, reason }))
+    finished = await finishRun(
+      job,
+      { schemaVersion: RESULT_SCHEMA_VERSION, verdict, criteria, startedAt, ...(profile === undefined ? {} : profileNote(profile)) },
+      profile === undefined ? BUILTIN_REDACTION_RULES : profileRules(profile),
+      undefined,
+      execution,
+    )
+  }
+  if (boundary !== undefined && finished.result.environment !== undefined) {
+    finished.result.environment.boundary = boundary
+    await writeFile(join(job.evidenceDir, 'result.json'), `${JSON.stringify(finished.result, null, 2)}\n`)
+  }
+  return finished.result
 }
 
 /** Refuse the whole run without booting: every criterion is reported unverified, naming the gap. */

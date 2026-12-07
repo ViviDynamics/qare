@@ -162,6 +162,7 @@ outcome counts, and the verdict line with where to find each criterion.
 | `runs-on` | `"ubuntu-latest"` | Where every job runs, as JSON: one label, or a list of labels for your own runners. |
 | `execute-runs-on` | empty | Where execute and main_execute run, in the same JSON form. Self-hosted execution requires a pool different from `runs-on`, unless `ephemeral-runners` is `true`. Empty still means `runs-on` on GitHub-hosted runners. See "Your own runners". |
 | `ephemeral-runners` | empty | `true` declares that each job gets a fresh machine destroyed afterwards, with no docker daemon, volume or cache shared between jobs. This caller declaration is recorded in `result.json` and posted evidence; qare cannot verify the lifecycle. See "Your own runners". |
+| `execute-vm` | `off` | Not offered yet (#314, ADR-0014): leave it `off`, which runs execute as described here. `block` runs the plan inside a Firecracker VM of its own on the runner, built and attested by qare's release; in this release that VM has no network interface at all, so only a profile whose run needs nothing from the network can pass in it, and qare's own CI is what exercises it. A later release holds what leaves the VM to an allow list derived from the profile and offers `block` to callers. Any other value stops the run by name. See "The guest image, `qare-vm`" in docs/images.md. |
 | `self-hosted` | empty | `allow` lets a public repository's pipeline run on self-hosted runners. Empty, collect, plan and execute stop there by name, before any checkout. It changes nothing for a private repository or on hosted runners. See "Your own runners". |
 | `planner-diff-exclude` | empty | Space-separated git pathspecs left out of the planner's copy of the diff, for a diff too large to plan from whole within the model's context window (`nare-context-window`). execute and judge still read the full diff. |
 | `planner-diff-default-exclude` | `true` | Whether the planner's copy of the diff also leaves out lockfiles and common generated paths, on top of `planner-diff-exclude`. `false` keeps them in. The evidence comment lists every path left out. See "Defaults for real repositories". |
@@ -527,6 +528,15 @@ compose file builds an image. A profile that boots by command
 top of a copy of the checkout, so it needs buildx too. The runner's user must be able to run
 `docker compose` itself: execute hands the run exactly the docker that user
 has. A runner with no compose plugin says so in the job summary.
+
+`execute-vm: block` (#314, not offered to callers yet) needs more of the
+runner execute lands on: Linux on x86_64 with `/dev/kvm`, passwordless
+`sudo` (Firecracker's jailer starts as root and drops to a user of its own),
+`perl`, `mkfs.ext4`, and the GitHub CLI, whose `gh attestation verify
+--bundle` checks the guest image's provenance offline, with no token. A
+GitHub-hosted Linux runner has all of it. Without `/dev/kvm`, or on another
+platform, the run is refused by name; without the rest it is blocked by name.
+It is never run without the VM.
 
 The runner and its docker daemon must share the workspace and the runner's
 temporary directory (`RUNNER_TEMP`), at the same paths. On a runner that is a

@@ -13,12 +13,27 @@
 # The disks, in the order the runner attaches them:
 #   /dev/vda  this root filesystem, read-only
 #   /dev/vdb  scratch: an empty ext4 for docker's state, discarded afterwards
-#   /dev/vdc  optional: a `docker save` stream to load
+#   /dev/vdc  optional in check mode: a `docker save` stream to load
+#   /dev/vdd  run mode: the inputs, an ext4 laid out at the runner's absolute
+#             paths, with .qare-vm/run.env and .qare-vm/run.args beside them
+#   /dev/vde  run mode: the output disk, raw, which the runner reads after the
+#             VM has stopped
 #
 # Kernel command line keys:
 #   qare.mode=check      phase 1: report the guest's facts, start docker,
 #                        load /dev/vdc, run qare.image's `qare --version`
+#   qare.mode=run        phase 2 (#314): bind the inputs at the runner's paths,
+#                        start docker, load /dev/vdc, run `docker run` with the
+#                        arguments in run.args and the guest's docker handed to
+#                        the run as the runner's is, then write the evidence
+#                        directory to /dev/vde as a tar stream after a header
+#                        block (`QARE-VM-OUTPUT 1`, `exit <code>`, `bytes <n>`)
+#                        written last, so a header means the stream is whole
 #   qare.image=<ref>     the image to run in check mode
+#
+# run.env lines are `workspace=<absolute path>`, the directory whose evidence/
+# goes out, and `extra=<absolute path>`, a file copied into evidence/ after
+# the run when it exists. run.args holds one argument a line.
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 up() { cut -d' ' -f1 /proc/uptime; }
@@ -69,6 +84,38 @@ hostname qare-vm
 ip link set lo up
 : > /run/resolv.conf
 
+# Run mode: the inputs go at the runner's own absolute paths before docker
+# starts, so the paths a compose file or a mount names line up as they do on
+# the runner. Each top-level directory of the inputs disk is bound over the
+# guest's empty directory of the same name; only these may be.
+workspace=""
+extras=""
+if [ "$mode" = run ]; then
+  [ -b /dev/vdd ] || fail "the inputs disk (/dev/vdd) is not attached"
+  [ -b /dev/vde ] || fail "the output disk (/dev/vde) is not attached"
+  mount /dev/vdd /mnt/inputs || fail "the inputs disk (/dev/vdd) does not mount"
+  spec=/mnt/inputs/.qare-vm
+  [ -f "$spec/run.env" ] && [ -f "$spec/run.args" ] || fail "the inputs disk carries no .qare-vm/run.env and run.args"
+  while IFS= read -r line; do
+    case "$line" in
+      workspace=*) workspace="${line#workspace=}" ;;
+      extra=*) extras="$extras ${line#extra=}" ;;
+    esac
+  done < "$spec/run.env"
+  [ -n "$workspace" ] || fail "run.env names no workspace"
+  for top in $(ls -A /mnt/inputs); do
+    case "$top" in
+      .qare-vm | lost+found) continue ;;
+      home | opt | srv | media) ;;
+      *) fail "the inputs disk carries /$top, which the guest does not bind" ;;
+    esac
+    [ -d "/$top" ] || fail "the guest has no /$top to bind the inputs over"
+    mount --bind "/mnt/inputs/$top" "/$top" || fail "the inputs for /$top do not bind"
+  done
+  [ -d "$workspace" ] || fail "the workspace $workspace is not on the inputs disk"
+  report inputs_s "$(up)"
+fi
+
 mount /dev/vdb /mnt/scratch || fail "the scratch disk (/dev/vdb) does not mount"
 mkdir -p /mnt/scratch/docker /mnt/scratch/containerd
 mount --bind /mnt/scratch/docker /var/lib/docker
@@ -102,6 +149,55 @@ case "$mode" in
       version="$(docker run --rm "$image" qare --version 2>&1)" || fail "qare --version failed in $image: $version"
       report qare_version "$version"
       report ran_s "$(up)"
+    fi
+    finish 0
+    ;;
+  run)
+    if [ -b /dev/vdc ]; then
+      docker load -q -i /dev/vdc > /var/log/load.log 2>&1 || { cat /var/log/load.log; fail "docker load from /dev/vdc failed"; }
+      report loaded_s "$(up)"
+      report loaded "$(tr '\n' ' ' < /var/log/load.log | sed 's/Loaded image: //g; s/ *$//; s/ /,/g')"
+    fi
+    # The guest's docker, handed to the run as the execute job hands the
+    # runner's (#209): the client and its two plugins, the daemon's socket
+    # with the group that may open it, and the guest's network, which leads
+    # nowhere: the VM has no interface but loopback.
+    socket=/var/run/docker.sock
+    set -- --network host -v /usr/local/bin/docker:/usr/bin/docker:ro
+    for plugin in docker-compose docker-buildx; do
+      set -- "$@" -v "/usr/local/lib/docker/cli-plugins/$plugin:/usr/local/lib/docker/cli-plugins/$plugin:ro"
+    done
+    set -- "$@" -v "$socket:/var/run/docker.sock" --group-add "$(stat -L -c %g "$socket")"
+    while IFS= read -r arg; do set -- "$@" "$arg"; done < /mnt/inputs/.qare-vm/run.args
+    report run_started_s "$(up)"
+    code=0
+    docker run "$@" || code=$?
+    report run_s "$(up)"
+    report run_exit "$code"
+    # A run that did not pass leaves the guest daemon's own account on the
+    # console, the one place the runner reads while the guest is up.
+    if [ "$code" -ne 0 ]; then
+      report diagnostics "run exited $code: the guest's containers, listening ports and daemon log follow"
+      docker ps -a --format '{{.Names}} {{.Image}} {{.Status}} {{.Ports}}' 2>&1 | head -n 40
+      ss -ltn 2>&1 | head -n 40
+      tail -n 60 /var/log/dockerd.log
+    fi
+    if [ -d "$workspace/evidence" ]; then
+      for extra in $extras; do
+        [ -f "$extra" ] && cp "$extra" "$workspace/evidence/"
+      done
+      tar --format=pax --no-xattrs --numeric-owner -C "$workspace" -cf /mnt/scratch/evidence.tar evidence \
+        || fail "the evidence directory could not be written as a tar stream"
+      bytes="$(stat -c %s /mnt/scratch/evidence.tar)"
+      dd if=/mnt/scratch/evidence.tar of=/dev/vde bs=4096 seek=1 conv=fsync 2> /var/log/dd.log \
+        || { cat /var/log/dd.log; fail "the evidence stream ($bytes bytes) does not fit the output disk"; }
+      # The header goes last: a disk with a header holds a whole stream.
+      printf 'QARE-VM-OUTPUT 1\nexit %s\nbytes %s\n' "$code" "$bytes" | dd of=/dev/vde bs=4096 count=1 iflag=fullblock conv=sync,fsync 2> /dev/null \
+        || fail "the output disk's header could not be written"
+      report evidence_bytes "$bytes"
+      report written_s "$(up)"
+    else
+      report evidence_bytes none
     fi
     finish 0
     ;;

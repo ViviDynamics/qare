@@ -103,3 +103,52 @@ test('the boot holds the guest to having no network, no /dev/kvm, no modules and
   expect(boot).not.toContain('network-interfaces')
   for (const fact of ['kvm)" = absent', 'modules)" = none', 'devmem)" = absent', 'net)" = none', 'root)" = ro']) expect(boot).toContain(fact)
 })
+
+// Phase 2 of #314: the guest runs one plan, and the runner's side of it ships
+// in the image, checked against VM.json like everything else the image holds.
+
+test('the guest image carries the runner\'s side, qare-vm-run, and VM.json lists its SHA-256 with the rest', () => {
+  expect(recipe).toContain('COPY --chmod=0755 run.sh /out/qare-vm-run')
+  expect(recipe).toMatch(/for f in vmlinux kernel\.config rootfs\.img firecracker jailer qare-vm-run; do sha256sum/)
+  expect(recipe).toContain('mkdir -p /mnt/scratch /mnt/inputs')
+})
+
+test('the guest agent\'s run mode binds the inputs at the runner\'s paths, runs the plan with its own docker, and writes the evidence as a tar stream with its header last', () => {
+  const agent = readFileSync(join(root, 'images/vm/agent'), 'utf8')
+  expect(agent).toContain('qare.mode=run')
+  expect(agent).toMatch(/home \| opt \| srv \| media\) ;;/)
+  expect(agent).toContain('mount --bind "/mnt/inputs/$top" "/$top"')
+  expect(agent).toContain('set -- --network host -v /usr/local/bin/docker:/usr/bin/docker:ro')
+  expect(agent).toContain('done < /mnt/inputs/.qare-vm/run.args')
+  expect(agent).toContain('tar --format=pax --no-xattrs --numeric-owner -C "$workspace" -cf /mnt/scratch/evidence.tar evidence')
+  // The stream first, the header after it: a header means the stream is whole.
+  expect(agent.indexOf('of=/dev/vde bs=4096 seek=1')).toBeLessThan(agent.indexOf("printf 'QARE-VM-OUTPUT 1"))
+})
+
+test('the runner\'s side boots under the jailer with no network interface, never runs the plan on the runner, and reads the evidence with qare\'s extractor', () => {
+  const run = readFileSync(join(root, 'images/vm/run.sh'), 'utf8')
+  expect(run).toContain('--uid "$jail_uid" --gid "$jail_gid"')
+  expect(run).not.toContain('network-interfaces')
+  expect(run).toContain('qare.mode=run')
+  expect(run).toContain('[ -c /dev/kvm ] || refused "/dev/kvm is not there on this runner"')
+  expect(run).toContain('sha256sum -c --quiet -')
+  // Every host-side container is started with no network.
+  expect(run).toContain('docker run --rm --network none "${options[@]}" "$@"')
+  expect(run).toContain('qare boundary collect')
+  expect(run).toContain('qare boundary refuse --verdict "$verdict" --reason "$reason"')
+  expect(run).toContain('-v "$root/output.img:/qare-vm/output.img:ro"')
+  // The plan is never handed to the runner's daemon: no docker run of qare run outside the VM.
+  expect(run.split('\n').filter((line) => /^\s*(docker run|host_run)\b/.test(line) && line.includes('qare run'))).toEqual([])
+})
+
+test('CI runs command-app on the runner and in the VM through the pipeline\'s steps, and the release does it with the published guest', () => {
+  const ci = runs(workflow('ci.yml')['vm-image']!)
+  expect(ci).toContain('scripts/vm-run.sh local qare-vm:ci qare-core:ci')
+  const release = runs(workflow('release.yml')['vm-check']!)
+  expect(release).toContain('scripts/vm-run.sh published "$GITHUB_REF_NAME"')
+  const script = readFileSync(join(root, 'scripts/vm-run.sh'), 'utf8')
+  expect(script).toContain("step 'Prepare the VM boundary'")
+  expect(script).toContain("step 'Run the plan'")
+  expect(script).toContain('sudo mv /dev/kvm /dev/kvm.withheld')
+  expect(script).toContain('QARE_VM_READY_BUDGET_S=1 run_plan block')
+})

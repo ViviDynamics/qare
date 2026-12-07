@@ -323,19 +323,45 @@ jobs:
       - name: Check the derived images reinstall nothing
         run: sh images/check-derived.sh qare-core:ci qare-web:ci qare-android:ci qare-desktop-linux:ci
 
-  # The guest the execute job will boot (#539, ADR-0014): built from this
+  # The guest the execute job boots (#539, #314, ADR-0014): built from this
   # tree and booted on a hosted runner, under Firecracker's jailer, as a user
   # of its own and with no network interface. The guest must answer with
   # docker, load the core image from a disk and run qare in it, and report
-  # that it has no /dev/kvm, no module loading and no network. Nothing in the
-  # pipeline boots it yet. The core image is built beside the guest, so the
-  # job waits on the slower of the two.
+  # that it has no /dev/kvm, no module loading and no network. Then the
+  # pipeline's own execute steps run examples/command-app on the runner and
+  # inside the VM (execute-vm: block), and the two must give the same verdict
+  # and outcomes; a runner with /dev/kvm withheld must be refused by name, and
+  # a guest that never reports ready blocked with its console. The core image
+  # is built beside the guest, so the job waits on the slower of the two. The
+  # checkout is two commits deep, like execute's, for the base side.
   vm-image:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Enable the pnpm package.json names
+        shell: bash
+        run: |
+          set -euo pipefail
+          COREPACK_HOME="$(mktemp -d "$RUNNER_TEMP/qare-corepack.XXXXXX")"
+          export COREPACK_HOME
+          printf 'COREPACK_HOME=%s\n' "$COREPACK_HOME" >> "$GITHUB_ENV"
+          corepack enable
+          wanted="$(jq -r '.packageManager // empty' package.json)"
+          wanted="${wanted%%+*}"
+          found="pnpm@$(pnpm --version)"
+          if [ "$found" != "$wanted" ]; then
+            echo "::error::corepack resolved $found, and package.json names ${wanted:-no package manager}"
+            exit 1
+          fi
+      # The step reader parses the workflow with the workspace's yaml.
+      - run: pnpm install --frozen-lockfile
       - name: Build the guest and the core image
         run: |
           set -euo pipefail
@@ -359,10 +385,14 @@ jobs:
           echo "qare-vm image $size bytes, under budget $budget" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Boot the guest to a working docker daemon
         run: images/vm/boot.sh qare-vm:ci qare-core:ci "$(docker run --rm qare-core:ci qare --version)"
+      - name: Run command-app on the runner and inside the VM through the pipeline's execute steps
+        run: scripts/vm-run.sh local qare-vm:ci qare-core:ci
       - name: Upload the guest's console
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vm-boot
-          path: vm-boot/
+          path: |
+            vm-boot/
+            vm-run/
           if-no-files-found: ignore

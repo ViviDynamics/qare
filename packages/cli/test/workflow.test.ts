@@ -193,7 +193,17 @@ test('collect stops, saying why, on criteria qare cannot read', () => {
 
 test('the pipeline needs no GitHub CLI on the runner: collect reads a linked issue from the API, and says which one it could not read (#238)', () => {
   // A command position, not the word in a sentence: the start of a line, or after a pipe, a semicolon or `$(`.
-  expect(workflow).not.toMatch(/^\s*(.*[|;(&]\s*)?gh\s+[a-z]+\s/m)
+  // One use, and only under execute-vm: block (#314): the guest image's
+  // provenance is verified offline with `gh attestation verify --bundle`, with
+  // no token, on a GitHub-hosted runner, which ships gh. A runner without gh
+  // blocks that run by name; nothing else in the pipeline needs it.
+  const commands = workflow.split('\n').filter((line) => /^\s*(.*[|;(&]\s*)?gh\s+[a-z]+\s/.test(line))
+  expect(commands.map((line) => line.trim())).toEqual(['if ! (cd "$state" && gh attestation verify "oci://$immutable" --bundle attestation.json \\'])
+  const execute = section('execute')
+  const prepare = execute.slice(execute.indexOf('- name: Prepare the VM boundary'), execute.indexOf('- name: Reserve the client artefacts directory'))
+  expect(prepare).toContain("if: env.QARE_EXECUTE_VM != 'off' && env.QARE_EXECUTE_VM != ''")
+  expect(prepare).toContain('command -v gh > /dev/null || blocked "this runner has no gh CLI')
+  expect(prepare).toContain('gh attestation verify')
   const collect = section('collect')
   expect(collect).toContain('"$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/issues/$number"')
   expect(collect).toContain('linked issue #$number could not be read')
