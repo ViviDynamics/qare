@@ -592,10 +592,14 @@ What phase 3 changed from this plan:
   images by tag far more often than by digest, and the guest's builds and
   compose name them as written. So the runner pulls each by the reference
   the stack writes, whatever its daemon already holds, and the runner's
-  `boundary.json` names the digest each pull resolved; an image the stack
-  pins by digest is pulled and handed in by that digest
-  (`examples/internet-build-app` pins its base by tag and digest and gets past
-  its `FROM` in the guest).
+  `boundary.json` names the digest each pull resolved. An image the stack
+  pins by digest is pulled and handed in by that digest. A runner daemon on
+  the classic image store saves such an image with no name, and the guest
+  would then ask a registry for it, so `qare-vm-run` saves it under a tag
+  of its own and renames it in the archive's index to the pinned
+  reference, which the guest's daemon (containerd's image store) loads it
+  under (`examples/internet-build-app` pins its base by tag and digest and
+  gets past its `FROM` in the guest, to fail at its `RUN`).
 - **Beyond `FROM`:** a build's `COPY --from`, `RUN --mount from=`, a named
   context of `docker-image://`, and the frontend a `syntax` directive names
   are pulled too, since each is a pull the build would make. A build

@@ -210,12 +210,61 @@ mark pull_s "$(since "$step")"
 
 # The image disk: the flavour image and the images handed in, one docker save
 # stream, made on the runner, where they were pulled.
+#
+# An image pinned by digest (`busybox:1.36@sha256:...`) is saved with no name
+# by a daemon on the classic image store, and a build in the guest that names
+# it would then ask a registry. So it is saved under a tag of the run's own,
+# and that name is rewritten in the archive's index to the reference the
+# stack pins, which the guest's daemon (containerd's image store) loads it
+# under.
+full_name() {
+  local first="${1%%/*}"
+  if [ "$first" = "$1" ]; then echo "docker.io/library/$1"
+  elif [[ "$first" == *.* || "$first" == *:* || "$first" == localhost ]]; then echo "$1"
+  else echo "docker.io/$1"; fi
+}
 step="$(now)"
+save_refs=() pinned_tags=() pinned_refs=()
+for ref in "${hand_in[@]}"; do
+  case "$ref" in
+    *@sha256:*)
+      tag="qare-vm-pinned/${#pinned_tags[@]}:$$"
+      docker tag "$ref" "$tag" || blocked "could not start: the image $ref could not be named for the image disk"
+      save_refs+=("$tag") pinned_tags+=("$tag") pinned_refs+=("$ref")
+      ;;
+    *) save_refs+=("$ref") ;;
+  esac
+done
 # One platform's content: a multi-platform image pulled for this one has no other.
 platform=()
 docker save --help 2> /dev/null | grep -q -- '--platform' && platform=(--platform linux/amd64)
-docker save "${platform[@]}" -o "$work/images.tar" "$image" "${hand_in[@]}" 2> "$work/save.err" \
-  || blocked "could not start: docker save of $image ${hand_in[*]} failed: $(head -c 300 "$work/save.err" | tr '\n' ' ')"
+saved=0
+docker save "${platform[@]}" -o "$work/images.tar" "$image" "${save_refs[@]}" 2> "$work/save.err" || saved=$?
+for tag in "${pinned_tags[@]}"; do docker image rm "$tag" > /dev/null 2>&1 || true; done
+[ "$saved" -eq 0 ] || blocked "could not start: docker save of $image ${hand_in[*]} failed: $(head -c 300 "$work/save.err" | tr '\n' ' ')"
+if [ "${#pinned_tags[@]}" -gt 0 ]; then
+  meta="$work/images-meta"
+  mkdir -p "$meta"
+  tar -xf "$work/images.tar" -C "$meta" index.json manifest.json 2> /dev/null \
+    || blocked "could not start: the saved images carry no index.json and manifest.json to name the images pinned by digest in"
+  tar -xf "$work/images.tar" -C "$meta" repositories 2> /dev/null || true
+  for i in "${!pinned_tags[@]}"; do
+    from="$(full_name "${pinned_tags[$i]}")" to="$(full_name "${pinned_refs[$i]}")" tag="${pinned_tags[$i]}"
+    jq -c --arg from "$from" --arg to "$to" \
+      '.manifests |= map(if (.annotations // {})["io.containerd.image.name"] == $from then .annotations = {"io.containerd.image.name": $to} else . end)' \
+      "$meta/index.json" > "$meta/index.new" && mv "$meta/index.new" "$meta/index.json"
+    jq -e --arg to "$to" '[.manifests[] | (.annotations // {})["io.containerd.image.name"]] | index($to) != null' "$meta/index.json" > /dev/null \
+      || blocked "could not start: the image disk does not name ${pinned_refs[$i]}, which the stack pins by digest"
+    jq -c --arg tag "$tag" 'map(.RepoTags |= ((. // []) - [$tag]))' "$meta/manifest.json" > "$meta/manifest.new" && mv "$meta/manifest.new" "$meta/manifest.json"
+    if [ -f "$meta/repositories" ]; then
+      jq -c --arg repo "${tag%:*}" 'del(.[$repo])' "$meta/repositories" > "$meta/repositories.new" && mv "$meta/repositories.new" "$meta/repositories"
+    fi
+  done
+  members=(index.json manifest.json)
+  [ -f "$meta/repositories" ] && members+=(repositories)
+  { tar --delete -f "$work/images.tar" "${members[@]}" && tar -rf "$work/images.tar" -C "$meta" "${members[@]}"; } 2> "$work/tar.err" \
+    || blocked "could not start: the image disk could not name the images pinned by digest: $(head -c 300 "$work/tar.err" | tr '\n' ' ')"
+fi
 mark save_s "$(since "$step")"
 
 # The inputs disk: the workspace and every input at its own absolute path,

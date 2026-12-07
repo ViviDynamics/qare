@@ -202,7 +202,9 @@ before="$(compose_containers)"
 run_plan block examples/internet-build-app vm-run/internet-build-app-vm
 internet_wall="$wall"
 [ "$code" -eq 2 ] || fail "internet-build-app in the VM left the run step exiting $code, not 2 (blocked)"
-jq -e '.verdict == "blocked" and ([.criteria[] | .outcome == "unverified" and ((.reason // "") | contains("compose build exited") and contains("wget"))] | all)' \
+# The build got past its pinned FROM, in the guest, and failed at the step
+# that fetched: not at a base image it had to ask a registry for.
+jq -e '.verdict == "blocked" and ([.criteria[] | .outcome == "unverified" and ((.reason // "") | contains("compose build exited") and contains("process \"/bin/sh -c wget") and contains("did not complete successfully") and (contains("failed to resolve source metadata") | not))] | all)' \
   vm-run/internet-build-app-vm/result.json > /dev/null || fail "internet-build-app was not blocked naming its build and the step that fetched: $(jq -c '[.criteria[] | {outcome, reason}]' vm-run/internet-build-app-vm/result.json)"
 jq -e '[.images[] | select(.ref == "busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662" and .handedIn)] | length == 1' \
   vm-run/internet-build-app-vm/boundary.json > /dev/null || fail "internet-build-app's base image, pinned by digest, was not handed in: $(jq -c '.images' vm-run/internet-build-app-vm/boundary.json)"

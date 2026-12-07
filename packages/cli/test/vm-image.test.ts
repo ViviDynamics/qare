@@ -151,11 +151,15 @@ test('the runner\'s side pulls every listed image on the runner, records its dig
   // Pulled whatever the daemon already holds, so what goes in is what the registry serves.
   expect(run).toContain('if docker pull -q --platform linux/amd64 "$ref"')
   expect(run).not.toContain('docker image inspect "$ref" > /dev/null 2>&1 || docker pull')
-  expect(run).toContain('docker save "${platform[@]}" -o "$work/images.tar" "$image" "${hand_in[@]}"')
+  expect(run).toContain('docker save "${platform[@]}" -o "$work/images.tar" "$image" "${save_refs[@]}"')
   // A required image that will not pull stops the run, naming it; the record reaches boundary.json.
   expect(run).toContain('could not be pulled on the runner, and the VM has no registry to pull it from')
   expect(run).toContain('--images /qare-vm/images.json')
   expect(run).toContain('-v "$record:/qare-vm/images.json:ro"')
+  // An image pinned by digest is saved under a tag of the run's own and renamed in the archive's index to the pinned reference.
+  expect(run).toContain('tag="qare-vm-pinned/${#pinned_tags[@]}:$$"')
+  expect(run).toContain('.annotations = {"io.containerd.image.name": $to}')
+  expect(run).toContain('tar --delete -f "$work/images.tar" "${members[@]}" && tar -rf "$work/images.tar" -C "$meta" "${members[@]}"')
 })
 
 test('CI runs the booted examples on the runner and in the VM through the pipeline\'s steps, and the release does it with the published guest', () => {
