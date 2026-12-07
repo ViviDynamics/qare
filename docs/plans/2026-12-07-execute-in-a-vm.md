@@ -280,8 +280,10 @@ needed.
 ## Enforcement and recording on the runner
 
 **The tap.** One tap device, `qvm0`, owned by the jailer's user, with the
-runner side at `172.30.0.1/30` and the guest at `172.30.0.2`. The guest's
-resolver is `172.30.0.1`. No IPv6 is configured on either side.
+runner side at `198.18.250.1/30` and the guest at `198.18.250.2`, from the
+benchmarking range (RFC 2544) that no real host and no docker pool uses, so
+it cannot clash with a network the runner or its daemon already holds. The
+guest's resolver is `198.18.250.1`. No IPv6 is configured on either side.
 
 **The rules.** One `nftables` table of qare's, made before the VM boots and
 removed after it stops. In outline:
@@ -291,11 +293,10 @@ table inet qare_vm {
   set allowed  { type ipv4_addr; }                     # filled by the resolver
   set attempts { type ipv4_addr . inet_proto . inet_service; flags dynamic; counter; size 4096; }
   set never    { type ipv4_addr; flags interval;       # whatever a name resolves to
-                 elements = { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8,
-                              168.63.129.16, 169.254.0.0/16, 172.16.0.0/12,
-                              192.168.0.0/16, 224.0.0.0/3 } }
+                 elements = { 0.0.0.0/8, $rfc1918, 100.64.0.0/10, 127.0.0.0/8,
+                              168.63.129.16, 169.254.0.0/16, 224.0.0.0/3 } }
   chain input   { type filter hook input priority -10;
-                  iifname "qvm0" ip daddr 172.30.0.1 meta l4proto { udp, tcp } th dport 53 accept
+                  iifname "qvm0" ip daddr 198.18.250.1 meta l4proto { udp, tcp } th dport 53 accept
                   iifname "qvm0" counter drop }          # the runner's own services
   chain forward { type filter hook forward priority -10;
                   oifname "qvm0" ct state established,related accept
@@ -306,11 +307,12 @@ table inet qare_vm {
                   iifname "qvm0" meta l4proto tcp ip daddr @allowed accept
                   iifname "qvm0" drop }
   chain nat     { type nat hook postrouting priority 100;
-                  ip saddr 172.30.0.2 oifname != "qvm0" masquerade }
+                  ip saddr 198.18.250.2 oifname != "qvm0" masquerade }
 }
 ```
 
-A drop in this table is final. An accept is not, because the runner's
+`$rfc1918` stands for the three private ranges of RFC 1918, defined
+beside the table. A drop in this table is final. An accept is not, because the runner's
 docker installs its own `FORWARD` chain with a drop policy, so the step also
 adds an accept for `qvm0` to `DOCKER-USER`. The attempts set is bounded; a
 set that fills is a record that is not whole, and the run is `blocked`.
