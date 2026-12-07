@@ -1,0 +1,94 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-07T04:40:26.290Z",
+  "runId": "pr-540",
+  "startedAt": "2026-12-07T04:38:15.565Z",
+  "finishedAt": "2026-12-07T04:38:47.543Z",
+  "wallMs": 31978,
+  "verdict": "failed",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-5d24e94308b06784",
+        "outcome": "unverified"
+      },
+      {
+        "id": "c-e452bc487769e411",
+        "outcome": "failed"
+      },
+      {
+        "id": "c-c981de8a7c72e8c9",
+        "outcome": "unverified"
+      },
+      {
+        "id": "c-50c709974c2ffcc0",
+        "outcome": "unverified"
+      },
+      {
+        "id": "c-d432e2b44675131c",
+        "outcome": "unverified"
+      },
+      {
+        "id": "c-858d786dad418db4",
+        "outcome": "unverified"
+      },
+      {
+        "id": "c-2c76d83abb6c5697",
+        "outcome": "unverified"
+      },
+      {
+        "id": "c-fce41906d9872183",
+        "outcome": "unverified"
+      }
+    ],
+    "counts": {
+      "unverified": 7,
+      "failed": 1
+    }
+  },
+  "model": {
+    "plan": {
+      "inputTokens": 412207,
+      "outputTokens": 20769
+    },
+    "judge": {
+      "inputTokens": 354010,
+      "outputTokens": 11123
+    }
+  },
+  "context": {
+    "pr": 540
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-07T04:34:00Z",
+      "completedAt": "2026-12-07T04:34:23Z",
+      "wallMs": 23000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-07T04:34:26Z",
+      "completedAt": "2026-12-07T04:34:49Z",
+      "wallMs": 23000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-07T04:34:51Z",
+      "completedAt": "2026-12-07T04:37:29Z",
+      "wallMs": 158000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-07T04:37:31Z",
+      "completedAt": "2026-12-07T04:38:59Z",
+      "wallMs": 88000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-07T04:39:01Z",
+      "completedAt": "2026-12-07T04:40:30Z",
+      "wallMs": 89000
+    }
+  ]
+}
