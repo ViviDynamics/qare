@@ -60,7 +60,7 @@ function repository(): string {
 function filesOf(root: string, relative = ''): string[] {
   return readdirSync(join(root, relative), { withFileTypes: true }).flatMap((entry) => {
     const path = relative === '' ? entry.name : `${relative}/${entry.name}`
-    if (entry.name === 'node_modules' || entry.name === 'qare-artefacts') return []
+    if (entry.name === 'node_modules' || entry.name === 'qare-artefacts' || entry.name === '.qare-tools') return []
     return entry.isDirectory() ? filesOf(root, path) : [path]
   })
 }
@@ -68,8 +68,16 @@ function filesOf(root: string, relative = ''): string[] {
 /**
  * What the build job hands over, after install and build: the package's
  * node_modules beside the tree, packed with a manifest of the tree's files.
+ * `tools` stands in for what static-tools.sh puts in .qare-tools/bin (#548):
+ * each program a script that says it is the build's, so a test can tell it
+ * from any the machine running this file has. Like node_modules, the tools
+ * are untracked, so the manifest does not name them.
  */
-function pack(repo: string): void {
+function pack(repo: string, tools: string[] = []): void {
+  for (const program of tools) {
+    mkdirSync(join(repo, '.qare-tools', 'bin'), { recursive: true })
+    writeFileSync(join(repo, '.qare-tools', 'bin', program), `#!/bin/sh\necho "the build's ${program}: $*"\n`, { mode: 0o755 })
+  }
   mkdirSync(join(repo, 'packages', 'demo', 'node_modules'), { recursive: true })
   symlinkSync(vitest, join(repo, 'packages', 'demo', 'node_modules', 'vitest'))
   const files = Object.fromEntries(filesOf(repo).map((path) => [path, hashOf(repo, path)]))
@@ -83,7 +91,10 @@ function pack(repo: string): void {
 /** The check as the run spawns it, in the checkout: the raw tree, with no node_modules of its own. */
 function check(repo: string, ...args: string[]): { code: number | null; stdout: string; stderr: string } {
   rmSync(join(repo, 'packages', 'demo', 'node_modules'), { recursive: true, force: true })
-  const ran = spawnSync(process.execPath, ['--', '.qa/checks/unit-test.mjs', ...args], { cwd: repo, encoding: 'utf8' })
+  rmSync(join(repo, '.qare-tools'), { recursive: true, force: true })
+  const env = { ...process.env }
+  delete env.EMAIL
+  const ran = spawnSync(process.execPath, ['--', '.qa/checks/unit-test.mjs', ...args], { cwd: repo, encoding: 'utf8', env })
   return { code: ran.status, stdout: ran.stdout, stderr: ran.stderr }
 }
 
@@ -192,7 +203,7 @@ test('a path that is not a package’s test file runs no test', () => {
   }
 })
 
-test('a failure caused by spawning a program the image lacks is not the change’s failure', { timeout: 60000 }, () => {
+test('a failure caused by spawning a program the image lacks is not the change’s failure, and a build that carries no git stands in for it as absent (#548)', { timeout: 60000 }, () => {
   const repo = repository()
   writeFileSync(
     join(repo, 'packages', 'demo', 'test', 'tree.test.ts'),
@@ -205,8 +216,50 @@ test('needs nothing', () => expect(1).toBe(1))
   pack(repo)
   const ran = check(repo, 'packages/demo/test/tree.test.ts', 'tree')
   expect(ran.code).toBe(77)
-  expect(ran.stdout).toMatch(/^unit-test: no test ran, so this proves nothing: vitest exited 1 after a test spawned git, which the image this check runs in does not carry/)
+  expect(ran.stdout).toMatch(/^unit-test: no test ran, so this proves nothing: vitest exited 1 after a test spawned git, which neither the image this check runs in nor its build carries/)
   expect(ran.stderr).toContain('git is not in the image this check runs in')
+})
+
+test('a test that spawns jq or git runs them from the build, first on its PATH, so its result decides (#548)', { timeout: 60000 }, () => {
+  const repo = repository()
+  writeFileSync(
+    join(repo, 'packages', 'demo', 'test', 'tools.test.ts'),
+    `import { execFileSync } from 'node:child_process'
+import { expect, test } from 'vitest'
+test('jq reads a result', () => expect(execFileSync('jq', ['-r', '.verdict'], { encoding: 'utf8' })).toBe("the build's jq: -r .verdict\\n"))
+test('git lists the tree', () => expect(execFileSync('git', ['ls-files'], { encoding: 'utf8' })).toBe("the build's git: ls-files\\n"))
+test('git has an identity to fall back on', () => expect(process.env.EMAIL).toBe('unit-test@qare.invalid'))
+test('needs nothing', () => expect(1).toBe(1))
+`,
+  )
+  pack(repo, ['git', 'jq'])
+  const ran = check(repo, 'packages/demo/test/tools.test.ts', '(jq|git).*')
+  expect(ran.code, ran.stdout + ran.stderr).toBe(0)
+  expect(ran.stderr).toContain("the build carries git and jq, first on the tests' PATH")
+  const report = JSON.parse(ran.stdout)
+  expect(report.qare.selected).toEqual([
+    { name: 'jq reads a result', status: 'passed' },
+    { name: 'git lists the tree', status: 'passed' },
+    { name: 'git has an identity to fall back on', status: 'passed' },
+  ])
+})
+
+test('with git and jq carried, a test that spawns docker, npm or pnpm still runs nothing, naming the program (#548)', { timeout: 120000 }, () => {
+  for (const program of ['docker', 'npm', 'pnpm']) {
+    const repo = repository()
+    writeFileSync(
+      join(repo, 'packages', 'demo', 'test', 'absent.test.ts'),
+      `import { execFileSync } from 'node:child_process'
+import { expect, test } from 'vitest'
+test('spawns ${program}', () => expect(execFileSync('${program}', ['--version'], { encoding: 'utf8' })).toContain('.'))
+test('needs nothing', () => expect(1).toBe(1))
+`,
+    )
+    pack(repo, ['git', 'jq'])
+    const ran = check(repo, 'packages/demo/test/absent.test.ts', 'spawns.*')
+    expect(ran.code, program).toBe(77)
+    expect(ran.stdout, program).toMatch(new RegExp(`^unit-test: no test ran, so this proves nothing: vitest exited 1 after a test spawned ${program}, which neither the image this check runs in nor its build carries`))
+  }
 })
 
 test('the check takes exactly a file and a pattern', () => {

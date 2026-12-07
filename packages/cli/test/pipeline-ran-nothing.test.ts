@@ -11,7 +11,8 @@ import { parse } from 'yaml'
 // step counts it with the planning gaps (#64): a blocked run made only of
 // those ends green, and every such criterion gets a warning annotation that
 // names it and says why. A failure still ends red. The step's own script runs
-// here with docker stubbed; it needs the bash a runner has (mapfile).
+// here with docker stubbed; it needs the bash a runner has (mapfile) and jq,
+// which qare's own unit-test check has from the build it runs (#548).
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 interface Step { name?: string; run?: string }
@@ -63,6 +64,16 @@ test('ran nothing counts with the planning gaps: together they still end green, 
   expect(ran.status, ran.stderr).toBe(0)
   expect(ran.warnings).toHaveLength(1)
   expect(ran.warnings[0]).toContain('criterion c-unit: ')
+})
+
+test("the execute step's shell reads result.json with the jq on PATH, which qare's own unit-test check carries in its build (#548)", () => {
+  // In the command cell the build's static jq is first on PATH; one that is missing is a stand-in that fails, and this test with it.
+  const jq = spawnSync('jq', ['--version'], { encoding: 'utf8' })
+  expect(jq.status, 'jq is on PATH').toBe(0)
+  expect(jq.stdout).toMatch(/^jq-\d/)
+  const ran = runPlan(blocked({ id: 'c-step', outcome: 'unverified', reason: RAN_NOTHING }), 2)
+  expect(ran.status, ran.stderr).toBe(0)
+  expect(ran.warnings).toEqual([`::warning title=QARE check ran nothing::criterion c-step: ${RAN_NOTHING}`])
 })
 
 test('beside any other unverified reason, the run is a fault and stays red, and the warning is still printed (#529)', () => {

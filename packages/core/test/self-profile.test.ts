@@ -53,7 +53,12 @@ test("qare's own profile runs a package's vitest file through the contained unit
   expect(instructions).toContain('it must select at least one and fewer than all of them')
   // A file that spawns a program the image lacks runs nothing and decides nothing: the planner is told never to name one.
   expect(instructions).toContain('so never name one')
-  expect(instructions).toContain('`qa-pack-workspace` (the build job\'s pack, which reads git)')
+  // #548: git and jq come with the build, so only docker, npm and pnpm are still out of reach.
+  expect(instructions).toContain('A test that spawns git or jq runs')
+  expect(instructions).toContain('What cannot run here: a test that spawns docker, npm or pnpm')
+  expect(instructions).not.toContain('a test that spawns git, jq')
+  expect(instructions).not.toContain('`qa-pack-workspace`')
+  expect(unit?.about).toContain('The build carries static git and jq')
   expect(unit?.about).toContain('{{file}} as packages/<package>/test/<name>.test.ts')
   // A pattern ending in a dot and a word reads as a file name to the plan step's run-input gate.
   expect(unit?.about).toContain('write a space as . and end the pattern with .*')

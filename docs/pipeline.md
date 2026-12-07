@@ -1499,9 +1499,13 @@ QARE workflow uses it to run its unit tests (#523): a `build` job installs
 and builds the pull request's workspace and uploads it as one tar with a
 manifest of the sources it was built from, and the profile's contained
 `unit-test` command unpacks it in the command cell, holds it to the
-checkout's files and runs one vitest file. The executing job still installs
+checkout's files and runs one vitest file. The build job also adds static
+`jq` and `git` to the tar (#548), each pinned by version and checked against
+the SHA-256 committed in `.qa/checks/static-tools.sha256` (jq is the jq
+project's release binary; git is built static from its kernel.org source),
+and the command puts them first on the tests' PATH. The executing job still installs
 nothing and reaches nothing outside the run. When there is no build, or the
-file needs a program the image does not carry, the command runs no test and
+file needs a program neither the image nor the build carries (docker, npm, pnpm), the command runs no test and
 exits 77, its `notRunExit`: the criterion is unverified and execute warns of
 it on a green job (see "A check that ran nothing").
 

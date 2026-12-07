@@ -91,6 +91,13 @@ jobs:
           fi
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      # The command cell's image carries no git and no jq, and the cell has
+      # no network, so the build carries them (#548): static copies, each
+      # pinned by version and checked against the SHA-256 committed in
+      # .qa/checks/static-tools.sha256 before anything is built or packed.
+      # The pack below takes them with the tree.
+      - name: Add static jq and git for the unit-test check
+        run: bash .qa/checks/static-tools.sh .qare-tools
       - name: Pack the built workspace
         run: node .qa/checks/pack-workspace.mjs qare-artefacts/workspace.tar.gz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
