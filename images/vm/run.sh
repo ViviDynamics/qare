@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # qare-vm-run: the runner's side of one run inside the VM (#314, ADR-0014,
-# phase 2). Shipped in the qare-vm image as /qare-vm-run, beside the kernel,
+# phases 2 and 3). Shipped in the qare-vm image as /qare-vm-run, beside the kernel,
 # the root filesystem and the monitor it boots, and checked against VM.json
 # like them, so the pipeline runs the copy the release attested.
 #
 #   qare-vm-run --files <dir> --vm-image <ref> --image <ref> --workspace <dir>
-#               [--input <dir>]... [--extra <file>]... [--hand-in <image>]...
+#               [--input <dir>]... [--extra <file>]... [--images <file>]
 #               --out <dir> -- <docker run arguments>
 #
 # --files      a directory holding VM.json and the files it names, taken out
@@ -17,8 +17,10 @@
 # --input      each directory the run reads besides the workspace (the base
 #              worktree, the quarantine store), laid out at its own path
 # --extra      a file the guest copies into evidence/ after the run
-# --hand-in    an image the guest needs beside the flavour image (a command
-#              boot's), pulled here, on the runner, and handed in on a disk
+# --images     what `qare boundary images` printed: the images the guest needs
+#              beside the flavour image (what the stack starts and builds
+#              from), each pulled here, on the runner, and handed in on the
+#              image disk; the digest each pull resolved goes in boundary.json
 # --out        where the console, the timings and the guest's facts go
 # After --: the arguments `docker run` takes, exactly as the pipeline's run
 # step hands them to the runner's docker, without the docker access, which
@@ -40,7 +42,7 @@
 set -uo pipefail
 
 files="" vm_image="" image="" workspace="" out=""
-inputs=() extras=() hand_in=()
+inputs=() extras=() images_file=
 while [ $# -gt 0 ]; do
   case "$1" in
     --files) files="$2"; shift 2 ;;
@@ -49,7 +51,7 @@ while [ $# -gt 0 ]; do
     --workspace) workspace="$2"; shift 2 ;;
     --input) inputs+=("$2"); shift 2 ;;
     --extra) extras+=("$2"); shift 2 ;;
-    --hand-in) hand_in+=("$2"); shift 2 ;;
+    --images) images_file="$2"; shift 2 ;;
     --out) out="$2"; shift 2 ;;
     --) shift; break ;;
     *) echo "qare-vm-run: unknown argument $1" >&2; exit 4 ;;
@@ -57,7 +59,7 @@ while [ $# -gt 0 ]; do
 done
 args=("$@")
 if [ -z "$files" ] || [ -z "$vm_image" ] || [ -z "$image" ] || [ -z "$workspace" ] || [ -z "$out" ] || [ "${#args[@]}" -eq 0 ]; then
-  echo "usage: qare-vm-run --files <dir> --vm-image <ref> --image <ref> --workspace <dir> [--input <dir>]... [--extra <file>]... [--hand-in <image>]... --out <dir> -- <docker run arguments>" >&2
+  echo "usage: qare-vm-run --files <dir> --vm-image <ref> --image <ref> --workspace <dir> [--input <dir>]... [--extra <file>]... [--images <file>] --out <dir> -- <docker run arguments>" >&2
   exit 4
 fi
 
@@ -164,13 +166,47 @@ for arg in "${args[@]}"; do
   case "$arg" in *$'\n'*) blocked "could not start: a docker run argument carries a newline, which run.args cannot hold" ;; esac
 done
 
+# The images the guest needs, pulled here, on the runner, where a registry is
+# reachable: the VM has none. Each is pulled whatever this daemon already
+# holds, so what goes in is what the registry serves for that reference, and
+# its digest is recorded. One the run cannot do without that will not pull
+# stops the run, naming it and what needs it; an optional one (base.image,
+# which the base side builds in place of) is left out, and the record says
+# why.
+step="$(now)"
+hand_in=()
+record="$out/images.json"
+echo '{"images":[],"unresolved":[]}' > "$record"
+if [ -n "$images_file" ]; then
+  jq -e '(.images | type == "array") and (.unresolved | type == "array")' "$images_file" > /dev/null 2>&1 \
+    || blocked "could not start: the image list $images_file is not what qare boundary images prints"
+  jq '{images: [], unresolved: .unresolved}' "$images_file" > "$record"
+  while IFS=$'\t' read -r ref optional needer; do
+    if docker pull -q --platform linux/amd64 "$ref" > /dev/null 2> "$work/pull.err"; then
+      case "$ref" in
+        *@sha256:*) digest="${ref##*@}" ;;
+        *) digest="$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$ref" 2> /dev/null | sed -n 's/^.*@//p' | head -1)" ;;
+      esac
+      hand_in+=("$ref")
+      jq --arg ref "$ref" --arg digest "$digest" --slurpfile all "$images_file" \
+        '.images += [($all[0].images[] | select(.ref == $ref) | {ref, for}) + (if $digest == "" then {} else {digest: $digest} end) + {handedIn: true}]' \
+        "$record" > "$record.new" && mv "$record.new" "$record"
+    else
+      said="$(tr '\n' ' ' < "$work/pull.err" | head -c 300)"
+      if [ "$optional" != true ]; then
+        blocked "could not start: the image $ref, which $needer needs, could not be pulled on the runner, and the VM has no registry to pull it from: ${said:-docker pull failed}"
+      fi
+      jq --arg ref "$ref" --arg reason "docker pull failed on the runner: $said" --slurpfile all "$images_file" \
+        '.images += [($all[0].images[] | select(.ref == $ref) | {ref, for}) + {handedIn: false, reason: $reason}]' \
+        "$record" > "$record.new" && mv "$record.new" "$record"
+    fi
+  done < <(jq -r '.images[] | [.ref, (.optional // false | tostring), .for[0]] | @tsv' "$images_file")
+fi
+mark pull_s "$(since "$step")"
+
 # The image disk: the flavour image and the images handed in, one docker save
 # stream, made on the runner, where they were pulled.
 step="$(now)"
-for ref in "${hand_in[@]}"; do
-  docker image inspect "$ref" > /dev/null 2>&1 || docker pull -q --platform linux/amd64 "$ref" > /dev/null \
-    || blocked "could not start: the image $ref the guest needs could not be pulled on the runner"
-done
 # One platform's content: a multi-platform image pulled for this one has no other.
 platform=()
 docker save --help 2> /dev/null | grep -q -- '--platform' && platform=(--platform linux/amd64)
@@ -287,7 +323,7 @@ for key in docker_s loaded_s run_started_s run_s written_s; do
 done
 
 monitor_exit="$(grep -a 'QARE-VM-HOST monitor_exit ' "$console" | tail -1 | sed 's/.*monitor_exit //' | tr -d '\r')"
-[ "$(value net)" = none ] || blocked "ran with a network interface in the guest ($(value net)), which phase 2 never attaches" console
+[ "$(value net)" = none ] || blocked "ran with a network interface in the guest ($(value net)), which the VM is not given before the network boundary of phase 4" console
 if [ "$(value exit)" != 0 ]; then
   if [ "$monitor_exit" = 124 ] || [ "$monitor_exit" = 137 ]; then
     blocked "stopped the run: it outlived its budget of ${run_budget_s} seconds inside the VM; its console is in the evidence" console
@@ -303,8 +339,8 @@ fi
 step="$(now)"
 sudo chown "$(id -u):$(id -g)" "$root/output.img" || blocked "could not read the output disk back" console
 if [ -d "$workspace/evidence" ] || [ -L "$workspace/evidence" ]; then rm -rf "$workspace/evidence"; fi
-collected="$(host_run -v "$root/output.img:/qare-vm/output.img:ro" "$image" qare boundary collect \
-  --output /qare-vm/output.img --evidence "$workspace/evidence" \
+collected="$(host_run -v "$root/output.img:/qare-vm/output.img:ro" -v "$record:/qare-vm/images.json:ro" "$image" qare boundary collect \
+  --output /qare-vm/output.img --evidence "$workspace/evidence" --images /qare-vm/images.json \
   --monitor firecracker --monitor-version "$monitor_version" --vm-image "$vm_image")"
 mark collect_s "$(since "$step")"
 ok="$(jq -r '.ok' <<< "$collected" 2> /dev/null)"
@@ -320,6 +356,9 @@ code="$(jq -r '.exit' <<< "$collected")"
   echo "| --- | --- |"
   echo "| Guest image | \`$vm_image\` |"
   echo "| Monitor | Firecracker $monitor_version under its jailer, uid $jail_uid, $vcpus vCPUs, $mem_mib MiB, no network interface |"
+  echo "| Images handed in | $(jq -r '[.images[] | select(.handedIn) | "`\(.ref)`"] | if length == 0 then "none beside the flavour image" else join(", ") end' "$record") |"
+  jq -r '.images[] | select(.handedIn | not) | "| Not handed in | `\(.ref)` (\(.for | join("; "))): \(.reason) |"' "$record"
+  jq -r '.unresolved[] | "| Not known before the build | \(.for): \(.reason) |"' "$record"
   echo "| Verdict | $(jq -r '.verdict' <<< "$collected") (the guest's run exited $(jq -r '.guestExit' <<< "$collected")) |"
   echo "| Wall clock | $(IFS=' '; echo "${timings[*]}") |"
 } >> "$summary"
