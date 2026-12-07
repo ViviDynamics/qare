@@ -1901,9 +1901,9 @@ accessible name in part and with case aside, as the driver's role query does:
 the role narrows it to one kind of control, and a control's label is what the
 planner read from the snapshot. A snapshot path step matches its name exactly.
 An `assertOrder` name matches an item as a reference does, and an item it names
-exactly wins over items it is only part of. An `assertAbsent` matches with case
-aside on purpose: an absence asserted that way is the stricter reading, since
-the text in any letter case fails it.
+exactly wins over items it is only part of.
+An `assertAbsent` matches with case aside on purpose: an absence asserted that
+way is the stricter reading, since the text in any letter case fails it.
 
 `assertUrl` proves where a step lands (#430), which text the app shows on
 every page, a greeting or a menu, never can. It names a `path`, and may name
