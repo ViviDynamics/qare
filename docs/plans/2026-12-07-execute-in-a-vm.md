@@ -1,0 +1,599 @@
+# Execute in a VM on GitHub-hosted runners, with egress enforced outside it
+
+Issue #314. Decision record: [ADR-0014](../decisions/adr-0014-execute-in-a-vm-on-hosted-runners.md)
+(proposed). Status: design for the owner's review; nothing here is
+implemented.
+
+## Scope
+
+In: the execute and main_execute jobs on a GitHub-hosted Linux runner boot a
+small VM with KVM and run `qare run` inside it, with its own docker daemon.
+The runner, outside the VM, enforces an allow list derived from the profile
+with firewall rules and a resolver, records every lookup and connection the
+VM attempts, and publishes the record as evidence. A run that asks for the VM
+and cannot have it is never run without it.
+
+Out: self-hosted runners (they may use it, but ADR-0005's conditions stay),
+the plan job's base exploration (ADR-0011), the jobs that run no pull
+request code, arm64, macOS and Windows runners, per-check attribution of the
+run-wide record, and any inspection of what travels to a declared host.
+
+## Recommendation in brief
+
+- **Firecracker**, pinned by release version and the SHA-256 of its binary,
+  shipped inside a new `qare-vm` image so no job downloads it from anywhere
+  else.
+- **A purpose-built guest**: an upstream LTS kernel built from a config kept
+  in this repository (no modules, no initramfs), and a small root filesystem
+  holding the docker engine, compose, buildx, iptables and qare's guest
+  agent. Published with every release as `ghcr.io/vividynamics/qare-vm`,
+  resolved to its digest like the rest of the family, booted by the release
+  guard before it ships.
+- **Images enter on a disk, not over the network.** The runner pulls the
+  flavour image by digest, as execute does today, and the images the stack
+  names, then hands them to the guest. Registries stay off the VM's allow
+  list, because a public registry is a way to carry data out.
+- **One tap, `nftables`, and qare's own resolver on the runner.** DNS only to
+  the resolver; TCP only to addresses the resolver handed out for allowed
+  names; everything else dropped and counted. Name checking for ports 80 and
+  443 in a later phase, so a shared CDN address does not open every name it
+  serves.
+- **Evidence leaves as a tar stream on an output disk**, read by qare's
+  extractor after the VM has stopped. The runner writes `boundary.json`
+  beside it, which the guest cannot touch, and an undeclared destination
+  refuses the run.
+- **A pipeline input `execute-vm`**: `block` or `off`, opt-in until the last
+  phase, when the owner decides whether `block` becomes the default on
+  GitHub-hosted runners.
+- **What it costs, measured on `ubuntu-latest`:** KVM is there; Firecracker
+  reached a docker daemon in 2.7 to 3.5 s with a stock kernel; the whole
+  addition to an execute job is about 15 to 20 s for the core flavour and 40
+  to 50 s for the web flavour, most of it loading the image into the guest.
+
+## What runs where
+
+```
+GitHub-hosted runner (Ubuntu, KVM)                         VM (Firecracker)
+--------------------------------------------------------   -----------------------------------
+Actions runner, job token, runtime token                   guest kernel (qare-vm)
+checkout, artifact downloads, cache restore                guest agent (PID 1)
+docker (the runner's): pulls images by digest,             dockerd, containerd, compose, buildx
+  runs qare's host-side tools, --network none              qare flavour image (loaded from disk)
+policy: qare boundary policy  -> allow list                qare run, exactly as ADR-0005 starts it
+resolver: qare boundary dns   <- DNS from the tap ------   the stack, its resolver and relay (#382)
+nftables table qare_vm        <- every packet from tap -   command and client cells (#224, ADR-0006)
+firecracker under its jailer  -- block devices ------->    suites, seeds, builds
+  (own uid, no sudo, chroot, seccomp, cgroup)
+extractor: qare boundary collect <- output disk (tar) -   evidence written by the run
+boundary.json, merge, redact, upload
+```
+
+The guest starts the run with the same `docker run` line the pipeline's
+"Run the plan" step uses today, against the guest's daemon, with the
+workspace at the same absolute path. qare's code does not learn it is in a
+VM, except that the evidence names the boundary.
+
+## The VM technology
+
+**Firecracker**, for these reasons:
+
+- It is built for running untrusted code from many tenants on one host, and
+  its device model is the smallest of the candidates: virtio block, net and
+  vsock, a serial port, and a keyboard controller used only to reset. Every
+  device is surface pull request code can reach; this design needs block,
+  net and serial.
+- It is written in Rust and ships a **jailer** that starts the monitor in a
+  chroot, as a user of its own, with a seccomp filter for each thread and
+  cgroup limits. On a hosted runner the runner's own user has passwordless
+  `sudo`, so the monitor must not run as that user.
+- It is Apache-2.0, released as static binaries with published checksums,
+  and boots a kernel image straight to init with no firmware.
+- It has no shared filesystem. This design moves data by block device in
+  any case, so that the runner never mounts anything the guest wrote.
+
+Pinning: the release build downloads one Firecracker release, checks the
+SHA-256 of `firecracker` and `jailer` against values committed in
+`images/vm/`, and copies both into the `qare-vm` image. The version is
+stamped in the image's `VM.json` and read into every run's evidence. An
+upgrade is a reviewed change to the version and the two checksums.
+
+**Cloud Hypervisor** is the fallback (Apache-2.0 and BSD-3-Clause, also
+Rust). It has more devices than this design needs (PCI, virtio-fs, hotplug,
+firmware boot), which is more surface, and it boots a stock distribution
+kernel with less work. If Firecracker's guest kernel proves costly to keep,
+it is the second choice. The measurements below boot both.
+
+QEMU's `microvm`, Kata Containers, gVisor, Sysbox and docker-in-docker are
+weighed in ADR-0014's options table.
+
+## The guest image
+
+**What it holds** (`images/vm/`):
+
+- `kernel.config` and `kernel.version`: an upstream longterm kernel, its
+  tarball's SHA-256 committed beside the version. Built in a pinned builder
+  image. Configured for this guest alone: virtio-mmio block and net,
+  ext4, overlayfs, cgroup v2, namespaces, veth, bridge, netfilter and NAT
+  for docker's networks, seccomp; no module loading
+  (`CONFIG_MODULES=n`), no `/dev/mem`, no initramfs, no virtualisation
+  extensions offered to the guest.
+- `Dockerfile`: the root filesystem, from a Debian slim image pinned by
+  digest, with the docker engine's static binaries (`dockerd`,
+  `containerd`, `runc`, `docker`), the compose and buildx plugins and
+  `iptables`, each pinned by version and SHA-256, and qare's guest agent.
+- `agent`: the guest's PID 1. It mounts the disks, configures the network
+  from the kernel command line, starts dockerd, loads the images from the
+  image disk, starts the run with the argument list on the input disk,
+  writes the evidence directory as a tar stream to the output disk, writes
+  its exit status, and powers the VM off. A short program in a language the
+  image already carries; it holds no policy, since nothing in the guest is
+  trusted after the run starts.
+- `firecracker.sha256`, `jailer.sha256` and `firecracker.version`.
+
+**How it is built and published:** a new job in `release.yml`, beside the
+image family, builds the kernel and the root filesystem, packs them as a
+read-only ext4 image (or erofs, if the kernel and the measurement agree),
+and publishes one OCI image, `ghcr.io/vividynamics/qare-vm:<version>`, built
+`FROM scratch` and holding `vmlinux`, `rootfs.img`, `firecracker`, `jailer`
+and `VM.json`. Being an ordinary image, it reuses everything the family
+already has: tags by release, resolution to a digest with
+`docker buildx imagetools inspect`, a pull by digest, and the evidence
+naming both. The execute job takes the files out with `docker create` and
+`docker cp`, and checks each against the SHA-256 list in `VM.json` before it
+boots anything.
+
+**Signed:** the family is trusted today by digest, resolved from the release
+tag at run time; the VM image is the same. Build provenance attestations
+for the whole family, verified in execute before a boot, are an open
+question below; they would add a trust anchor beyond the registry's tag.
+
+**Versioned alongside qare's images:** the same release tag, built in the
+same release run, so a `qare-ref` names one flavour image and one VM image.
+A guest older or newer than the run's image is never combined with it.
+
+**Kept small:** a size budget file like core's (`images/vm/size-budget`),
+enforced in CI. The engine, compose and buildx are most of it. The guest
+holds no qare, no node and no browser: those arrive in the flavour image.
+
+## Boot time and image cache budget
+
+Measured on 2026-12-07 on `ubuntu-latest` by a throwaway workflow on an
+orphan branch, since deleted (runs 47739493784 and 47740099367; a first run,
+47736585511, was cancelled after a guest that never exited held it, and
+gave the same Firecracker numbers). The guest was a stock Ubuntu 24.04
+kernel (6.8, with its initramfs) and an Ubuntu root filesystem with
+`docker.io` 29.1.3 and compose, so these are an upper bound: the
+purpose-built guest boots with no initramfs and holds less. Where two runs
+differ, both are given.
+
+**The runner.** Ubuntu 26.04.1 LTS, kernel 7.0 (Azure), 4 vCPUs (AMD EPYC
+9V74, AMD-V offered to the runner), 15.6 GiB of memory, 87 GB of free disk.
+`/dev/kvm` is there, `root:kvm` mode 0660, and the runner's user is not in
+`kvm`; a udev rule opened it in 0.06 s. The design grants it to the jailer's
+user alone rather than to everyone.
+
+**Boot, to a docker daemon that answers** (four vCPUs, 12 GiB, the guest
+kernel's uptime at each mark):
+
+| Monitor | Init starts | Docker answers | Wall clock, launch to exit |
+| --- | --- | --- | --- |
+| Firecracker v1.18.0 | 1.56 to 1.59 s | 2.66 to 3.53 s | 3.2 to 4.2 s |
+| Cloud Hypervisor v55.0 | 0.88 to 1.47 s | 1.65 to 2.14 s | 2.2 to 4.9 s |
+| QEMU 10.2.1, `microvm` | 0.74 to 0.76 s | 1.50 to 1.99 s | 9.0 to 11.7 s (the reset at the end took seconds to end the process) |
+
+**Getting the monitor.** Firecracker's release tarball is 7.6 MB and
+downloaded in 1.4 to 3.6 s; Cloud Hypervisor's static binary is 7.7 MB, under
+a second. QEMU from the runner's package archive took 11 to 24 s to install.
+Shipping the monitor inside `qare-vm` makes this part of that image's pull.
+
+**The run's images, inside the guest** (Firecracker unless named):
+
+| Step | Time |
+| --- | --- |
+| Pull `qare-core` (113 MB) on the runner / in the guest through NAT | 3.8 to 4.7 s / 6.8 to 9.0 s |
+| Pull `qare-web` (551 MB) on the runner | 13.4 to 15.9 s |
+| `docker save` on the runner: core / web | 1.8 to 2.2 s / 8.8 to 11.1 s |
+| Make the image disk (`mkfs.ext4 -d`, both images) | 4.8 to 5.3 s |
+| `docker load` in the guest: core | 4.8 to 6.2 s |
+| `docker load` in the guest: web | 16.3 to 21.0 s (Cloud Hypervisor 15.1 s, QEMU 16.8 s; Firecracker's async block engine made no difference) |
+| `qare --version` in the guest / on the runner | 0.8 to 1.1 s / 0.3 to 0.4 s |
+| `examples/compose-app`: build, start, healthy, cold, in the guest / on the runner | 1.6 to 1.9 s / 1.8 s (a first runner sample of 9.1 s looks like a slow registry pull) |
+| A shell loop of three million additions, guest / runner | 2.6 and 3.6 s / 2.9 and 3.8 s: no measurable cost to computation |
+
+**What a guest reaches with plain NAT.** From the guest, with the runner
+only forwarding and masquerading (no rules of qare's), the instance
+metadata service (`169.254.169.254`) and the platform agent address
+(`168.63.129.16`) both answered HTTP 200, under Firecracker and QEMU.
+Only status codes were recorded. This is why the rules drop them by
+address before anything else, and why the CI proof in phase 4 tries both.
+
+**The guest image's size,** for this upper-bound guest: a 614 MB tree, an
+ext4 image of 682 MB, 230 MB compressed with zstd at level 3, decompressed in
+1.2 s. The purpose-built guest's budget is proposed at 300 MB uncompressed,
+120 MB compressed, which the static engine, compose and buildx binaries
+make room for.
+
+**The budget this gives, per execute job, on top of today's:**
+
+| | `core` flavour | `web` flavour |
+| --- | --- | --- |
+| Pull `qare-vm` (estimate, at the rate `qare-web` pulled) | 3 to 7 s | 3 to 7 s |
+| `docker save` and the image disk | about 4 s | about 15 s |
+| Boot to docker | about 3 s | about 3 s |
+| `docker load` in the guest | about 6 s | 16 to 21 s |
+| Stop, extract, record | under 1 s | under 1 s |
+| **Total** | **about 15 to 20 s** | **about 40 to 50 s** |
+
+A stack's own images add their save and load on top, roughly at the rates
+above, and the inputs disk adds the time to copy the checkout. Two ways to
+cut the load, for a later phase if the numbers call for it: publish, per
+flavour, a docker data disk with the flavour image already loaded, which
+the runner copies instead of loading (a gigabyte copy is a second or two);
+or pull the flavour image in the guest straight from the registry, which
+saves the save and the disk but puts the registry on the allow list.
+
+**What the measurements say about the choice.** Firecracker was the slowest
+of the three to boot by about a second, and up to a quarter slower to load
+the web image, with the stock kernel and initramfs. That is five seconds or
+so in a job that already spends minutes. It is not a reason to trade its
+smaller device model and its jailer for a faster boot, but it is recorded
+so the owner can weigh it (open question 10). Cloud Hypervisor's network
+was misconfigured in the experiment, so its pull and compose rows are
+missing; its boot and load rows stand.
+
+## The allow list
+
+**Derived, never maintained twice.** Before the VM boots, the execute job
+runs `qare boundary policy` in the flavour image, with `--network none`,
+the checkout mounted read-only and no docker socket. It reads the profile as
+the run will, and writes `policy.json`. Its sources:
+
+| Source | On the list | Why |
+| --- | --- | --- |
+| `target.url` and `target.hosts` | Yes, with the same `*.` wildcard rule | The browser, the command cell's gate and suites reach the target |
+| `client.hosts` | Yes | The client cell's gate dials them on the build's behalf |
+| `mail.source.url` of `kind: inbox`, when execute reads it | Yes | A mail check reads it |
+| `outbound.hosts` (new, proposed name) | Yes | Hosts a build's `RUN` steps or a suite fetch from: a package index, a font CDN |
+| `stubs[].hosts` | **Never**, and recorded by name if looked up | The stack's resolver answers them inside the VM. A lookup that reaches the runner came from outside the stack (a suite, a build) and would have reached the real vendor |
+| The relay | Nothing | The relay publishes the stack's ports on the guest's loopback, where the run and its browser are. Nothing on the runner reaches into the VM, and the VM publishes nothing |
+| Registries of the images the stack names | No, by default | Images are pulled on the runner (below). A registry is on the list only if `outbound.hosts` names it, for an image the runner cannot know in advance |
+| GitHub, the Actions services, ghcr | **Never** | Nothing in the VM needs them. The flavour image and the inputs arrive on disks, and the evidence leaves on one |
+
+`policy.json` is uploaded with the evidence, so a reviewer sees what the run
+allowed. The profile is a file in the pull request, so a pull request can
+add a host; the addition is in the diff, in the policy and in the comment,
+as ADR-0006 says of `client.hosts`.
+
+**Images.** The runner pulls, by digest, the flavour image (as today) and
+the images the stack names: the `image:` of every service the resolved
+compose file starts, the `FROM` of every Dockerfile a service builds (with
+its `ARG` defaults), `app.boot.image` for a stack booted by command, and
+`base.image`. The compose file is resolved by the runner's compose binary
+inside a container with `--network none`, so a remote `include:` cannot
+fetch anything. The images go into the guest on the image disk as one
+`docker save` stream. A `FROM` qare cannot resolve without running the build
+(a build argument with no default, a stage fetched by a `RUN` step) is
+pulled in the guest only if `outbound.hosts` names its registry; otherwise
+the build fails, and the run names the image and the host it would have
+needed.
+
+## Enforcement and recording on the runner
+
+**The tap.** One tap device, `qvm0`, owned by the jailer's user, with the
+runner side at `172.30.0.1/30` and the guest at `172.30.0.2`. The guest's
+resolver is `172.30.0.1`. No IPv6 is configured on either side.
+
+**The rules.** One `nftables` table of qare's, made before the VM boots and
+removed after it stops. In outline:
+
+```
+table inet qare_vm {
+  set allowed  { type ipv4_addr; }                     # filled by the resolver
+  set attempts { type ipv4_addr . inet_proto . inet_service; flags dynamic; counter; size 4096; }
+  set never    { type ipv4_addr; flags interval;       # whatever a name resolves to
+                 elements = { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8,
+                              168.63.129.16, 169.254.0.0/16, 172.16.0.0/12,
+                              192.168.0.0/16, 224.0.0.0/3 } }
+  chain input   { type filter hook input priority -10;
+                  iifname "qvm0" ip daddr 172.30.0.1 meta l4proto { udp, tcp } th dport 53 accept
+                  iifname "qvm0" counter drop }          # the runner's own services
+  chain forward { type filter hook forward priority -10;
+                  oifname "qvm0" ct state established,related accept
+                  oifname "qvm0" drop
+                  iifname "qvm0" meta nfproto ipv6 counter drop
+                  iifname "qvm0" update @attempts { ip daddr . meta l4proto . th dport }
+                  iifname "qvm0" ip daddr @never drop
+                  iifname "qvm0" meta l4proto tcp ip daddr @allowed accept
+                  iifname "qvm0" drop }
+  chain nat     { type nat hook postrouting priority 100;
+                  ip saddr 172.30.0.2 oifname != "qvm0" masquerade }
+}
+```
+
+A drop in this table is final. An accept is not, because the runner's
+docker installs its own `FORWARD` chain with a drop policy, so the step also
+adds an accept for `qvm0` to `DOCKER-USER`. The attempts set is bounded; a
+set that fills is a record that is not whole, and the run is `blocked`.
+
+**The resolver,** `qare boundary dns`, run from the flavour image on the
+runner with the host's network and `CAP_NET_ADMIN` alone. It reuses the DNS
+reading the stack's sink already has (`cell-wire.ts`, `egress-sink.ts`) and
+adds forwarding:
+
+- an allowed name (exact, or one label under a `*.` entry) is asked of the
+  runner's own resolver; the `A` records in the answer are filtered against
+  `never`, added to `allowed`, and only then returned;
+- `AAAA` is answered with no records, so a client falls back to IPv4;
+- any other name, and every other query type, is answered NXDOMAIN or empty
+  and never forwarded;
+- each distinct name is recorded with its type, whether it was allowed, the
+  addresses handed out, and a count, up to a bound; past the bound the
+  record says so and the run is `blocked`.
+
+**Name checking, a later phase.** An address is not a name: one CDN address
+serves many hosts, so `allowed` admits any name that shares an address with
+an allowed one. Phase 5 redirects TCP ports 80 and 443 from `qvm0` to a
+splice proxy on the runner, the command cell's gate logic run there: it
+reads the `Host` header or the TLS server name, refuses a connection whose
+name is not allowed or does not resolve to the address it was sent to,
+records the name, and carries the bytes without opening TLS. A connection
+that names no host on those ports is refused, as the cells refuse it.
+Other ports stay by address alone.
+
+**The record.** After the VM stops, `qare boundary collect` reads the
+resolver's log and `nft --json list set inet qare_vm attempts`, and writes
+`evidence/boundary.json`:
+
+```json
+{
+  "boundary": "vm",
+  "mode": "block",
+  "monitor": { "name": "firecracker", "version": "<pinned>", "image": "ghcr.io/vividynamics/qare-vm@sha256:..." },
+  "allowed": ["staging.example.com", "registry.npmjs.org"],
+  "lookups": [
+    { "name": "registry.npmjs.org", "type": "A", "allowed": true, "addresses": ["104.16.0.35"], "count": 14 },
+    { "name": "api.billing-vendor.example", "type": "A", "allowed": false, "stub": true, "count": 1 },
+    { "name": "exfil.example.net", "type": "A", "allowed": false, "count": 3 }
+  ],
+  "connections": [
+    { "address": "104.16.0.35", "protocol": "tcp", "port": 443, "names": ["registry.npmjs.org"], "allowed": true, "packets": 412 },
+    { "address": "203.0.113.7", "protocol": "tcp", "port": 4444, "names": [], "allowed": false, "packets": 6 },
+    { "address": "169.254.169.254", "protocol": "tcp", "port": 80, "names": [], "allowed": false, "packets": 2 }
+  ],
+  "complete": true
+}
+```
+
+A connection with no names is a literal address: no lookup through the
+resolver led to it. This closes the gap the stack's containment states
+("a connection to a literal address looks up no name, so the record cannot
+list it"), for everything that leaves the VM.
+
+**What it does to the verdict.** `qare boundary collect` merges the record
+into `result.json` with the same rule the stack's record uses
+(`stackEgressVerdict`): under `block`, any lookup or connection that was not
+allowed refuses the run, with one reason that names each
+(`refused: undeclared destination from the VM: exfil.example.net (dns);
+203.0.113.7:4444 (tcp, literal address)`); a record that is not complete or
+cannot be read leaves the run `blocked`. It never raises a verdict. A
+declared stub host looked up at the runner is named as such, and the stub
+issue step does not file it: the stub exists, something outside the stack
+asked for the real vendor. The comment and the job summary list every
+refused destination and say the run was inside the VM.
+
+**The guest cannot touch any of it.** The guest's evidence arrives as a tar
+stream; the extractor drops any `boundary.json` or `policy.json` it carries,
+and the runner writes its own after extraction.
+
+## Data in and out of the VM
+
+Every disk is a file under the jailer's chroot, made by the runner, attached
+to Firecracker as a virtio block device.
+
+| Disk | Made how | In the guest | Mode |
+| --- | --- | --- | --- |
+| root | `rootfs.img` from `qare-vm`, checked by SHA-256 | `/` | read-only |
+| images | `docker save` of the flavour image and the stack's images, raw | read by the agent as a stream into `docker load` | read-only |
+| inputs | `mkfs.ext4 -d` from a directory laid out at the runner's absolute paths: the workspace with `plan.json`, the base worktree, the quarantine store, the restored build cache, the client artefacts, and `run.json` (the run's argument list and environment) | mounted, then bound at the same absolute paths | read-write copy, discarded |
+| scratch | sparse file, empty ext4 | `/var/lib/docker` and `/tmp` | read-write, discarded |
+| output | sparse raw file of a fixed bound | the agent writes `tar` of the evidence directory, then a trailer with its exit status | write-only from the guest's side; read by the runner |
+
+The runner never mounts a disk the guest wrote. `qare boundary collect`
+reads the output disk as a tar stream in the flavour image with
+`--network none`: regular files and directories only, no links, devices or
+absolute paths, nothing outside `evidence/`, and a bound on bytes and
+entries. A stream that breaks a rule is dropped whole and the run is
+`blocked`, naming the rule. Then redaction and upload run as today, on a
+machine pull request code never ran on.
+
+The guest's serial console goes to a file of bounded size on the runner.
+It is uploaded, redacted, only when the VM did not finish cleanly: it is
+the only explanation of a boot failure.
+
+**The build cache (#381)** is restored on the runner as today and handed in
+on the inputs disk. A pull request's run saves nothing. main_execute, on the
+default branch, writes the new cache to a second output disk, which the
+runner extracts with the same rules and saves.
+
+**Teardown** is the VM's exit. `qare reap` is no longer needed under `block`:
+the guest's daemon and everything it started end with the VM. The runner
+removes the tap, the table and the disks.
+
+## How it composes with qare's containment
+
+| Traffic | Without the VM (today) | With `execute-vm: block` |
+| --- | --- | --- |
+| A booted stack's services | Internal networks; names the stack's resolver records refuse the run (#382) | The same, inside the VM. Nothing new leaves |
+| A stub's hosts | Answered inside the stack | The same. Outside the stack they resolve to nothing at the runner, and are named |
+| A contained command check | Its cell's gate: declared hosts only, `outbound.json` (#224) | The same, and the gate's own dials to a target leave the VM only to allowed addresses |
+| A client build | Its cell's gate, `client.hosts` (ADR-0006) | The same; `client.hosts` is on the allow list |
+| The run's browser, a target run | Recorded per flow in `outbound.json`; undeclared hosts refuse the run | The same, and enforced: an undeclared host cannot be reached |
+| An uncontained command check (ADR-0008, `egress: uncontained`) | The runner's network | The allow list. `outbound.json` still says the check ran outside a cell; `boundary.json` says what the VM let out |
+| A suite (#224) | The runner's network and the runner's daemon | The guest's daemon and the allow list. The suite's evidence still says it ran uncontained by a cell, and now also that it ran inside the VM boundary, with what it could reach |
+| An image build's `RUN` steps | The runner's network | The allow list (`outbound.hosts`) |
+| Image pulls | The runner's daemon, any registry | On the runner, before the VM boots, by digest; none from the VM unless declared |
+| A stack qare boots uncontained (`network_mode: host`, an external network) | The runner's network | The guest's network, which is the allow list |
+| Pull request code as root, through the daemon | The runner and everything on it | The guest, and the allow list |
+
+**Suites in particular.** #224 left suites uncontained because a suite may
+need the docker daemon, and a cell that hands out the daemon contains
+nothing. The VM does not change that inside the guest: a suite still gets
+the guest's daemon and still writes no per-check record. What changes is
+the run-wide boundary around it. CONSTITUTION.md rule 7 lists suites as an
+exception to "reaches nothing outside the declared stubs"; under `block` a
+suite reaches the allow list, which the profile declares, and nothing else.
+The rule's wording is the owner's to amend after ADR-0014 is accepted.
+
+## Failure modes
+
+| What happens | What the run reports | Falls back? |
+| --- | --- | --- |
+| `/dev/kvm` is absent or cannot be opened | `refused: unmet requirement: a VM boundary (execute-vm: block): /dev/kvm is not there on this runner. Nothing was provisioned.` Every criterion `unverified`; check run neutral | Never |
+| The runner is not Linux x86_64 | `refused`, the same way, naming the platform | Never |
+| The profile needs an emulator (`flavour: android`, `requires.virtualisation`) | `refused`, naming the reason and `execute-vm: off` as the caller's choice | Never |
+| The `qare-vm` image cannot be resolved, pulled, or a file fails its SHA-256 | `blocked`, naming the image and the file | Never |
+| The jailer, the tap or the rules cannot be set up | `blocked`, naming the step | Never |
+| The guest does not report ready within its boot budget | `blocked`, with the console log | Never |
+| The run outlives the job's budget inside the VM | The VM is stopped; `blocked`, with whatever evidence the agent streamed and the console log | Never |
+| The guest exits without an evidence stream, or the stream breaks the extractor's rules | `blocked`, naming the rule | Never |
+| The resolver dies, or a record is incomplete or unreadable | `blocked` | Never |
+| An undeclared lookup or connection under `block` | `refused`, naming each destination; checks that ran keep their outcomes | n/a |
+
+"Never" is the point of the table: no failure leads to the run executing on
+the runner. Only the caller's own `execute-vm: off` does, and the evidence
+then carries `"boundary": "none"` with the reason, and the comment says the
+run had no VM boundary.
+
+The host steps that write these outcomes run the flavour image's qare, which
+needs a way to write a `result.json` for a run that never started: a
+`qare boundary refuse` command that marks every planned criterion
+`unverified` with the reason, so judge and the report step treat it like any
+other refused or blocked run.
+
+## The pipeline input
+
+| Input | Default | What it is |
+| --- | --- | --- |
+| `execute-vm` | `off` until phase 6, then the owner's choice (proposed: `block` on GitHub-hosted runners) | `block` runs execute and main_execute in a VM on the runner and holds what leaves it to the allow list derived from the profile. `off` runs them as ADR-0005 describes, and the evidence says the run had no VM boundary. Any other value stops the run by name. |
+
+A value that only records was asked for in #314's original criteria. It is
+not proposed as a step toward `block`, per the owner's decision of
+2026-10-10. A `record` mode, the same VM and the same complete record with
+an allow-everything list, would help a profile author find the hosts to
+declare; whether to offer it at all is an open question.
+
+The execute job records the input and the outcome in `result.json` under
+`environment.boundary`, beside `environment.runnerSafety`.
+
+## Phased plan
+
+Each phase ships alone, changes nothing for a caller who does not opt in,
+and is proven in CI on `ubuntu-latest`.
+
+**Phase 1: the guest image.**
+
+- [ ] `images/vm/` builds a kernel and a root filesystem from pinned
+  sources, and the release publishes `ghcr.io/vividynamics/qare-vm:<version>`
+  with Firecracker and its jailer, each checked against committed SHA-256s.
+- [ ] CI boots the image on `ubuntu-latest` under the jailer, loads the
+  core image from an image disk, runs `qare --version` in the guest, and
+  holds the boot to a budget it records.
+- [ ] The image holds a size budget, enforced in CI.
+- [ ] The guest offers no virtualisation, loads no module, and has no
+  network interface unless one is attached: a CI check in the guest says
+  so.
+- [ ] No pipeline behaviour changes.
+
+**Phase 2: a command profile runs in the VM.**
+
+- [ ] The pipeline input `execute-vm` (`off` by default, `block`) and
+  `qare boundary refuse`.
+- [ ] Under `block`, execute runs `qare run` in the VM for a profile that
+  boots nothing, with the workspace, base worktree, plan and quarantine store
+  on the inputs disk, and the evidence back through the extractor. The VM has
+  no network interface at all in this phase.
+- [ ] `examples/command-app` gives the same verdict and criteria outcomes in
+  the VM as on the runner.
+- [ ] A runner without `/dev/kvm` (simulated by withholding it) is
+  `refused` by name; a guest that never reports ready is `blocked` with its
+  console log; neither runs anything on the runner.
+- [ ] A crafted evidence stream with a link, an absolute path and a path
+  outside `evidence/` is refused whole.
+
+**Phase 3: a booted stack runs in the VM.**
+
+- [ ] The runner pulls the flavour image and the stack's images by digest
+  and hands them in on the image disk; the compose file is resolved with no
+  network.
+- [ ] `examples/compose-app` and `examples/pinned-app` boot, seed and pass in
+  the VM; `examples/egress-app` is refused for its undeclared vendor by the
+  stack's own record, as on the runner.
+- [ ] A suite that runs `docker compose exec` in a booted service works
+  against the guest's daemon.
+- [ ] Still no network interface: a build whose `RUN` fetches from the
+  internet fails, and the run names the build.
+
+**Phase 4: the network boundary.**
+
+- [ ] The tap, the `nftables` table, `qare boundary dns`, `qare boundary
+  policy` and `outbound.hosts`; `boundary.json` and `policy.json` in the
+  evidence; the merge into the verdict.
+- [ ] A CI profile whose suite, run in the VM, tries an undeclared name, a
+  literal address, `169.254.169.254`, `168.63.129.16`, the runner's own
+  address, IPv6 and UDP: each fails, each is named in `boundary.json` and
+  the comment, and the run is `refused`.
+- [ ] A declared target host and an `outbound.hosts` entry are reached; a
+  declared stub host looked up from a suite resolves to nothing and is named
+  as a stub.
+- [ ] A dead resolver and a full attempts set leave the run `blocked`.
+
+**Phase 5: names, not only addresses, on ports 80 and 443.**
+
+- [ ] TCP 80 and 443 from the VM go through a splice proxy on the runner
+  that checks the `Host` header or TLS server name against the allow list
+  and the address it resolved to, and records the name.
+- [ ] CI shows a connection to an allowed address that asks for another
+  name refused and named, and a connection that names no host refused.
+
+**Phase 6: the rest of execute, and the default.**
+
+- [ ] main_execute runs in the VM, with the build cache in and out by disk.
+- [ ] Client artefacts and the build cache reach the guest; a client
+  profile's cell works inside it.
+- [ ] qare's own caller runs `execute-vm: block`.
+- [ ] Docs: SPEC, pipeline.md ("What the runner needs", the input,
+  "The stack's egress is contained"), ADR-0005's status line; the
+  constitution text proposed to the owner.
+- [ ] The owner's decision on the default is applied and recorded.
+
+## Open questions for the owner
+
+1. **The default.** Should `execute-vm` default to `block` on GitHub-hosted
+   runners once phase 6 lands, or stay opt-in? Proposed: `block`.
+2. **A record-only mode.** Offer `record` (the same VM and complete record,
+   nothing refused) as an aid for writing a profile's list, never as the
+   default and never counted toward #314? Or drop it, as the 2026-10-10
+   decision suggests? Proposed: drop it; a profile author reads the
+   refusals of a `block` run instead.
+3. **Images on the runner.** Pull the stack's images on the runner and hand
+   them in (registries stay off the allow list, at the cost of a save and a
+   load), or pull them in the VM through the allow list? Proposed: on the
+   runner.
+4. **What an undeclared destination does.** Refuse the run, as a missing
+   stub does (proposed), or only fail the checks that needed it?
+5. **The profile key** for hosts a build or suite fetches from. Proposed:
+   `outbound.hosts`.
+6. **Name checking before blocking ships.** Should `block` be offered before
+   phase 5, with enforcement by address alone and the docs saying so, or
+   only once names are checked on 80 and 443? Proposed: offer it at phase 4,
+   default it only after phase 5.
+7. **Emulator profiles** (`flavour: android`, `requires.virtualisation`):
+   refused under `block` (proposed), or run on the runner with the evidence
+   saying so?
+8. **Provenance.** Is digest pinning enough for `qare-vm`, as it is for the
+   family today, or should the release attest the family's build provenance
+   and execute verify it before a boot?
+9. **Constitution rule 7.** Once ADR-0014 is accepted, should the rule say
+   its exceptions hold only where the run has no VM boundary?
+10. **Firecracker or Cloud Hypervisor.** Firecracker is proposed for its
+    smaller device model; the measurements below show what each costs.
