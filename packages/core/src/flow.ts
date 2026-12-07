@@ -1426,6 +1426,8 @@ export async function runSuiteCheck(
     stderr: outcome.stderr,
     ...(outcome.stdoutTruncated === true ? { stdoutTruncated: true } : {}),
     ...(outcome.stderrTruncated === true ? { stderrTruncated: true } : {}),
+    ...(outcome.stdoutBytes === undefined ? {} : { stdoutBytes: outcome.stdoutBytes }),
+    ...(outcome.stderrBytes === undefined ? {} : { stderrBytes: outcome.stderrBytes }),
     ...(outcome.code === undefined ? {} : { code: outcome.code }),
   }
   if (outcome.status === 'passed') return { outcome: 'passed', ...wrote }
@@ -1442,6 +1444,9 @@ export interface SuiteCheckOutcome {
   stderr: string
   stdoutTruncated?: boolean
   stderrTruncated?: boolean
+  /** The bytes the streams were read from, as the suite wrote them (#524). */
+  stdoutBytes?: Buffer
+  stderrBytes?: Buffer
   /** The exit code the suite closed with, when it ran to an exit. */
   code?: number
 }
