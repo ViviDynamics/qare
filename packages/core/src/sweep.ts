@@ -455,7 +455,7 @@ export async function sweepLedger(ledgerDir: string, now: Date = new Date()): Pr
       refused,
       ...(passes === undefined ? {} : { passes }),
     })
-    const metrics = await metricsSection(ledgerDir)
+    const metrics = await metricsSection(ledgerDir, now)
     return { at: now.toISOString(), ledger: ledgerDir, classification, findings: [], lastActor, ...(metrics === undefined ? {} : { metrics }) }
   } catch (error) {
     return failed(ledgerDir, now, error instanceof SweepLedgerError ? error.fingerprint : 'sweep:ledger-unreadable', error, lastActor)
@@ -470,7 +470,7 @@ export async function sweepLedger(ledgerDir: string, now: Date = new Date()): Pr
  * reads as a problem to fix, not as a repository that ran nothing. A store
  * with nothing in it at all is still absent, not an empty section.
  */
-async function metricsSection(ledgerDir: string): Promise<MetricsSection | undefined> {
+async function metricsSection(ledgerDir: string, now: Date): Promise<MetricsSection | undefined> {
   let store: MetricsStore
   try {
     store = await readMetricsStore(join(ledgerDir, 'metrics'))
@@ -478,7 +478,7 @@ async function metricsSection(ledgerDir: string): Promise<MetricsSection | undef
     return { lines: [], malformed: 0, unreadable: error instanceof Error ? error.message : String(error) }
   }
   if (store.runs.length === 0 && store.notes.length === 0 && store.malformed === 0) return undefined
-  return { lines: metricsSummaryLines(summarizeMetrics(store)), malformed: store.malformed }
+  return { lines: metricsSummaryLines(summarizeMetrics(store, now)), malformed: store.malformed }
 }
 
 function failed(ledgerDir: string, now: Date, fingerprint: string, error: unknown, lastActor?: string): SweepPayload {

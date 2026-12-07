@@ -1,6 +1,10 @@
 import { createHash } from 'node:crypto'
 import { isRunMetricsRecord } from './metrics.js'
+import { ratePercent, type FleetRate, type FleetRun, type FleetTarget, type FleetWindow } from './rate.js'
 import type { SweepClassification } from './sweep.js'
+
+export { fleetRateOf, inFleetWindow, latestRunPerPullRequest, ratePercent } from './rate.js'
+export type { FleetRate, FleetRun, FleetTarget, FleetWindow } from './rate.js'
 
 /**
  * The fleet report (#151): every repository qare runs in, on one page. It is
@@ -44,21 +48,6 @@ export interface FleetConfig {
   window?: FleetWindow
   /** What each repository's rate is held to over the window (#465). */
   target?: FleetTarget
-}
-
-/** Whole UTC days, `YYYY-MM-DD`: from the start of `since` to the end of `until`, or with no end. */
-export interface FleetWindow {
-  since: string
-  until?: string
-}
-
-export interface FleetTarget {
-  /** The least proven-or-failed share, a whole percentage. */
-  rate: number
-  /** The fewest pull requests the rate must rest on before it can meet the target. */
-  pullRequests: number
-  /** The fewest criteria the rate must rest on before it can meet the target. */
-  criteria: number
 }
 
 export const DEFAULT_FLEET_BRANCH = 'main'
@@ -162,23 +151,6 @@ function parseTarget(value: unknown): FleetTarget {
   return { rate: fields.rate, pullRequests: fields.pullRequests as number, criteria: fields.criteria as number }
 }
 
-/** One run of a repository, as its metrics record on `qa-assets` describes it (#51). */
-export interface FleetRun {
-  runId: string
-  recordedAt: string
-  verdict: string
-  /** The pull request it checked, when the record says. */
-  pr?: number
-  /** How its criteria came out: outcome to count. */
-  counts: Record<string, number>
-  /**
-   * The record's counts were missing, or held a count that is not a whole
-   * number, which was left out. The latest runs still show what could be
-   * read; the rate (#465) takes such a record as one it could not read.
-   */
-  countsIncomplete?: true
-}
-
 export interface FleetIssue {
   number: number
   title: string
@@ -216,23 +188,6 @@ export interface FleetIssues {
   failure: FleetIssue[]
 }
 
-/**
- * The proven-or-failed rate over a window (#465), measured as #383's target is:
- * each pull request's latest run in the window, once. `decided` of `criteria`
- * ended proven or failed; with no criterion counted there is no rate.
- */
-export interface FleetRate {
-  window: FleetWindow
-  pullRequests: number
-  criteria: number
-  decided: number
-  /** Runs in the window that checked no pull request: left out, and said to be. */
-  withoutPullRequest: number
-  /** Pull requests whose latest run in the window counted no criterion: not in the sample, and said to be. */
-  withoutCriteria: number
-  target?: FleetTarget & { status: 'met' | 'below' | 'short' }
-}
-
 /** Everything the report says about one repository. Each part is what was read, or why it was not. */
 export interface FleetRepositoryState {
   repository: string
@@ -258,60 +213,6 @@ export function fleetLedger(classification: SweepClassification): FleetLedger {
  */
 export function coverageOf(ledger: FleetLedger): number | undefined {
   return ledger.size === 0 ? undefined : Math.round((ledger.proven / ledger.size) * 100)
-}
-
-/** Whether a moment falls inside the window's whole UTC days. */
-export function inFleetWindow(recordedAt: string, window: FleetWindow): boolean {
-  const at = Date.parse(recordedAt)
-  if (!Number.isFinite(at)) return false
-  if (at < Date.parse(`${window.since}T00:00:00.000Z`)) return false
-  return window.until === undefined || at < Date.parse(`${window.until}T00:00:00.000Z`) + 24 * 60 * 60 * 1000
-}
-
-/**
- * The rate over a window, from the runs recorded in it (#465). Only the latest
- * run of each pull request counts, by when it was recorded, whatever its
- * verdict: a pull request pushed and checked again is one pull request, not
- * several. A run that checked no pull request is left out and counted.
- *
- * The target is met only with at least its pull requests and criteria, and a
- * share at or above its rate, compared exactly rather than as a rounded figure.
- */
-export function fleetRateOf(runs: FleetRun[], window: FleetWindow, target?: FleetTarget): FleetRate {
-  const latest = new Map<number, FleetRun>()
-  let withoutPullRequest = 0
-  for (const run of runs) {
-    if (!inFleetWindow(run.recordedAt, window)) continue
-    if (run.pr === undefined) {
-      withoutPullRequest += 1
-      continue
-    }
-    const held = latest.get(run.pr)
-    // Two runs recorded at the same moment are told apart by run id, so the
-    // same records always give the same rate, whatever order they are read in.
-    const later = held === undefined || Date.parse(run.recordedAt) > Date.parse(held.recordedAt) || (run.recordedAt === held.recordedAt && run.runId > held.runId)
-    if (later) latest.set(run.pr, run)
-  }
-  let pullRequests = 0
-  let withoutCriteria = 0
-  let criteria = 0
-  let decided = 0
-  for (const run of latest.values()) {
-    const counted = Object.values(run.counts).reduce((sum, count) => sum + count, 0)
-    // A pull request whose latest run counted nothing adds nothing to the
-    // rate, and must not add to the sample the target is held to either.
-    if (counted === 0) {
-      withoutCriteria += 1
-      continue
-    }
-    pullRequests += 1
-    criteria += counted
-    decided += (run.counts.proven ?? 0) + (run.counts.failed ?? 0)
-  }
-  const rate: FleetRate = { window, pullRequests, criteria, decided, withoutPullRequest, withoutCriteria }
-  if (target === undefined) return rate
-  const status = pullRequests < target.pullRequests || criteria < target.criteria ? 'short' : decided * 100 >= target.rate * criteria ? 'met' : 'below'
-  return { ...rate, target: { ...target, status } }
 }
 
 /**
@@ -418,11 +319,6 @@ function countsLine(counts: Record<string, number>): string {
   return parts.length === 0 ? 'no criteria' : parts.join(', ')
 }
 
-/** The share to one decimal, rounded down, so a rate just short of a target never reads as reaching it. */
-function percent(rate: FleetRate): string {
-  return `${(Math.floor((rate.decided * 1000) / rate.criteria) / 10).toFixed(1)}%`
-}
-
 function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`
 }
@@ -441,7 +337,7 @@ function rateCell(rate: FleetRate | Unread | undefined): string {
 function rateLines(rate: FleetRate | Unread): string[] {
   if (isUnread(rate)) return [`- Proven or failed: could not be read: ${code(rate.unread)}`]
   const window = rate.window.until === undefined ? `since ${rate.window.since}` : `from ${rate.window.since} to ${rate.window.until}`
-  const share = rate.criteria === 0 ? 'no criterion counted' : `${rate.decided} of ${plural(rate.criteria, 'criterion', 'criteria')} (${percent(rate)})`
+  const share = rate.criteria === 0 ? 'no criterion counted' : `${rate.decided} of ${plural(rate.criteria, 'criterion', 'criteria')} (${ratePercent(rate.decided, rate.criteria)})`
   const left = [
     ...(rate.withoutCriteria === 0 ? [] : [`${plural(rate.withoutCriteria, 'pull request', 'pull requests')} whose latest run counted no criterion`]),
     ...(rate.withoutPullRequest === 0 ? [] : [`${plural(rate.withoutPullRequest, 'run', 'runs')} with no pull request`]),
@@ -456,7 +352,7 @@ function rateLines(rate: FleetRate | Unread): string[] {
       target.status === 'short'
         ? `short of the sample (${plural(rate.pullRequests, 'pull request', 'pull requests')}, ${plural(rate.criteria, 'criterion', 'criteria')})`
         : target.status === 'below'
-          ? `below the rate (${percent(rate)})`
+          ? `below the rate (${ratePercent(rate.decided, rate.criteria)})`
           : 'met'
     lines.push(`- Target: ${held}: ${where}.`)
   }
@@ -482,7 +378,7 @@ export function renderFleetReport(states: FleetRepositoryState[], at: string): s
     '',
     ...(rated
       ? [
-          "Proven or failed is the share of criteria that ended proven or failed rather than unverified, over the window, counting each pull request's latest run once. It is not the standing report's rate, which counts every run ever recorded.",
+          "Proven or failed is the share of criteria that ended proven or failed rather than unverified, over the window, counting each pull request's latest run once. It is not the standing report's all-time rate, which counts every run ever recorded; its rate over its last 30 days is counted this way.",
           '',
           '| repository | latest run | open regressions | ledger | coverage | stale | proven or failed | needs attention |',
           '| --- | --- | --- | --- | --- | --- | --- | --- |',
