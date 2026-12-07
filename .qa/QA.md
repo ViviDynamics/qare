@@ -36,22 +36,22 @@ command: no network and a read-only checkout.
   least one and fewer than all of them, so name the tests that exercise the
   criterion, not the file's common word.
 - Give the check `timeoutMs` 180000: unpacking the build takes seconds.
-- What cannot run here: a test that spawns git, jq, docker, npm or pnpm,
-  which the image does not carry. Such a file runs nothing: the command
+- A test that spawns git or jq runs: the build carries static, checksummed
+  copies of both (#548), first on the tests' PATH, still with no network and
+  a read-only checkout. So the workflow's own step scripts, run by their tests
+  with docker stubbed (such as `pipeline-ran-nothing`), are shown with the
+  unit-test command too. The unpacked build carries no `.git`, so a test that
+  reads the repository's own history fails here.
+- What cannot run here: a test that spawns docker, npm or pnpm, which neither
+  the image nor the build carries. Such a file runs nothing: the command
   exits 77, the criterion comes back unverified, never failed, and the run
   warns of it. It decides nothing, so never name one: name another file that
   covers the behaviour, or mark the criterion unplannable naming the file and
   the program it needs.
-  Files known to: in core `base-checkout`, `base-side`, `cache`,
-  `client-run`, `command-run`, `ledger`, `readiness` and
-  `qa-pack-workspace` (the build job's pack, which reads git); in cli
-  `ledger-command`, `pipeline-defaults`, `pipeline-explore`,
-  `pipeline-main-lane`, `pipeline-pr-profile`, `pipeline-publishing`,
-  `pipeline-ran-nothing`,
-  `pipeline-runner-safety`, `pipeline-summaries`, `run-cache`,
-  `run-quarantine`, `sweep-workflow` and `workflow-boundaries`; in action
-  `requeue`. The node --test files under `plugin/` and `examples/test/` are
-  not vitest files and do not run here either.
+  Files known to: in cli `pipeline-runner-safety` (it spawns docker); in
+  action `requeue` (it reads the repository's own git history, so it fails
+  here rather than running nothing). The node --test files under `plugin/`
+  and `examples/test/` are not vitest files and do not run here either.
 - When the run has no build (a pull request whose workspace does not
   build), the command says so, exits 77, and the criterion is unverified.
 
@@ -214,7 +214,8 @@ What a self-run can and cannot show. The executing job runs the published
 image against a raw checkout of the pull request: it installs and builds
 nothing itself, and the image carries no package manager, no git and no jq.
 The one build it has is the workspace the workflow's build job made, which
-only the unit-test command runs (vitest, from that build). Because of that:
+only the unit-test command runs (vitest, from that build, with the static git
+and jq the build carries). Because of that:
 
 - A criterion shown only by a test suite is shown by the unit-test command
   when a vitest file covers it. One shown only by a test that cannot run

@@ -11,7 +11,8 @@ import { parse } from 'yaml'
 // step counts it with the planning gaps (#64): a blocked run made only of
 // those ends green, and every such criterion gets a warning annotation that
 // names it and says why. A failure still ends red. The step's own script runs
-// here with docker stubbed; it needs the bash a runner has (mapfile).
+// here with docker stubbed; it needs the bash a runner has (mapfile) and jq,
+// which qare's own unit-test check has from the build it runs (#548).
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 interface Step { name?: string; run?: string }

@@ -32,3 +32,6 @@ benchmark-out/
 
 .qa/checks/scratch/*
 !.qa/checks/scratch/.gitkeep
+
+# The static jq and git the build job hands to the unit-test check (#548).
+.qare-tools/

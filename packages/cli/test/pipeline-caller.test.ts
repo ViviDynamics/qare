@@ -524,6 +524,10 @@ test("qare's own build job builds the pull request's workspace holding no secret
   expect(runs).toContain('pnpm install --frozen-lockfile')
   expect(runs).toContain('pnpm build')
   expect(runs).toContain('node .qa/checks/pack-workspace.mjs qare-artefacts/workspace.tar.gz')
+  // #548: static jq and git join the tree after the build and before the pack, so the pack takes them.
+  const tools = runs.indexOf('bash .qa/checks/static-tools.sh .qare-tools')
+  expect(tools).toBeGreaterThan(runs.indexOf('pnpm build'))
+  expect(tools).toBeLessThan(runs.indexOf('node .qa/checks/pack-workspace.mjs qare-artefacts/workspace.tar.gz'))
   const upload = steps.find((step) => step.uses?.startsWith('actions/upload-artifact@'))
   expect(upload?.with).toMatchObject({ name: 'qare-workspace', path: 'qare-artefacts/' })
   // The caller runs after the build whatever became of it, and hands the

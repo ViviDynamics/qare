@@ -22,19 +22,29 @@ import { BUILD, MANIFEST, hashOf } from './workspace-manifest.mjs'
 // the tests the pattern selects from the report in code: a pattern that
 // selects none, or every test the file ran, proves nothing.
 //
+// The image carries no git and no jq, so the build carries them (#548): the
+// build job puts static, checksummed copies in .qare-tools/ of the workspace
+// it packs (.qa/checks/static-tools.sh), and they come first on vitest's PATH
+// here, still with no network and a read-only checkout.
+//
 // When no test can run (no build, a build of other sources, a path that is
 // not a package's test file) or the run failed only because a test spawned a
-// program the image does not carry, it says why on stdout and exits 77, the
+// program neither the image nor the build carries, it says why on stdout and exits 77, the
 // code the profile declares as the command's notRunExit (#529): the run reads
 // that as a check that ran nothing, unverified, never proven or failed, and
 // the pipeline warns of it on a green job. Otherwise it exits as vitest did.
 // vitest's own console output goes to stderr.
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
-// What the image does not carry and a test may spawn. Each is shadowed by a
-// stand-in that records the call and fails, so a failure it caused is told
-// from a failure of the change.
-const ABSENT = ['git', 'jq', 'docker', 'npm', 'npx', 'pnpm']
+// What neither the image nor the build carries and a test may spawn. Each is
+// shadowed by a stand-in that records the call and fails, so a failure it
+// caused is told from a failure of the change.
+const ABSENT = ['docker', 'npm', 'npx', 'pnpm']
+// What the build carries for the image (#548), in TOOLS/bin of the unpacked
+// workspace. A build that lacks one (made before it carried them) gets the
+// absent stand-in for it instead, so its failure still decides nothing.
+const CARRIED = ['git', 'jq']
+const TOOLS = '.qare-tools'
 // The exit by which the check says it ran no test: the profile declares it
 // as the unit-test command's notRunExit (#529).
 const NOT_RUN = 77
@@ -104,11 +114,15 @@ function run() {
   const vitest = join(pkgDir, 'node_modules', 'vitest', 'vitest.mjs')
   if (!existsSync(vitest)) return noTest(`the build carries no vitest for packages/${pkg}`)
 
+  const toolsDir = join(workspace, TOOLS, 'bin')
+  const carried = CARRIED.filter((program) => existsSync(join(toolsDir, program)))
+  const absent = [...ABSENT, ...CARRIED.filter((program) => !carried.includes(program))]
+  if (carried.length > 0) say(`the build carries ${carried.join(' and ')}, first on the tests' PATH`)
   const absentDir = join(workspace, '.qare-absent')
   const calls = join(workspace, '.qare-absent-calls')
   mkdirSync(absentDir)
   mkdirSync(calls)
-  for (const program of ABSENT) {
+  for (const program of absent) {
     const stub = join(absentDir, program)
     writeFileSync(stub, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${join(calls, program)}'\necho 'unit-test: ${program} is not in the image this check runs in' >&2\nexit 127\n`)
     chmodSync(stub, 0o755)
@@ -118,14 +132,17 @@ function run() {
   say(`running vitest on ${file}; the run counts the tests whose full name matches ${pattern} in the report on stdout`)
   const ran = spawnSync(process.execPath, [vitest, 'run', join(pkgDir, 'test', testPath), '--reporter=verbose', '--reporter=json', `--outputFile.json=${report}`], {
     cwd: pkgDir,
-    env: { ...process.env, PATH: `${absentDir}:${process.env.PATH ?? ''}`, CI: '1', NO_COLOR: '1', FORCE_COLOR: '0' },
+    // EMAIL: git falls back to it for an identity no config names, before it
+    // asks a resolver for the host's name, which in a cell with no network
+    // waits out its timeout on every commit, reflog and worktree a test makes.
+    env: { EMAIL: 'unit-test@qare.invalid', ...process.env, PATH: `${absentDir}:${toolsDir}:${process.env.PATH ?? ''}`, CI: '1', NO_COLOR: '1', FORCE_COLOR: '0' },
     // vitest's console output is evidence, on stderr: stdout is the report alone.
     stdio: ['ignore', 2, 2],
   })
   const code = ran.status ?? 1
   const spawned = readdirSync(calls).sort()
   if (code !== 0 && spawned.length > 0)
-    return noTest(`vitest exited ${code} after a test spawned ${spawned.join(', ')}, which the image this check runs in does not carry, so the failure says nothing about the change`)
+    return noTest(`vitest exited ${code} after a test spawned ${spawned.join(', ')}, which neither the image this check runs in nor its build carries, so the failure says nothing about the change`)
   if (!existsSync(report)) return noTest(`vitest exited ${ran.signal ?? code} and wrote no report, so nothing was decided`)
   const text = readFileSync(report, 'utf8')
   let files
