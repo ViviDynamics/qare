@@ -98,6 +98,7 @@ case "$mode" in
     if [ -n "$image" ]; then
       # On docker's default bridge, so the guest kernel's veth, bridge and
       # NAT are exercised; no interface leads anywhere from there.
+      report ran "docker run --rm ${image} qare --version"
       version="$(docker run --rm "$image" qare --version 2>&1)" || fail "qare --version failed in $image: $version"
       report qare_version "$version"
       report ran_s "$(up)"

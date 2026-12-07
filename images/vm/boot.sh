@@ -103,6 +103,7 @@ problems=()
 [ -n "$(value docker_s)" ] || problems+=("docker never answered in the guest")
 version="$(value qare_version)"
 [ -n "$version" ] || problems+=("qare --version did not run in the guest")
+[ "$(value ran)" = "docker run --rm ${qare_image} qare --version" ] || problems+=("the guest did not report the command it ran: $(value ran)")
 if [ -n "$expected" ] && [ "$version" != "$expected" ]; then problems+=("qare --version printed '$version', expected '$expected'"); fi
 docker_s="$(value docker_s)"
 if [ -n "$docker_s" ] && awk -v a="$docker_s" -v b="$boot_budget_s" 'BEGIN { exit !(a > b) }'; then
@@ -120,7 +121,7 @@ fi
   echo "| Init started | $(value init_s) s of guest uptime |"
   echo "| Docker answered | ${docker_s:-never} s (budget ${boot_budget_s} s) |"
   echo "| Image loaded from disk | $(value loaded_s) s: $(value loaded) |"
-  echo "| \`qare --version\` | ${version:-did not run}, at $(value ran_s) s |"
+  echo "| Ran in the guest | \`$(value ran)\`: ${version:-did not run}, at $(value ran_s) s |"
   echo "| Guest facts | kvm $(value kvm), modules $(value modules), /dev/mem $(value devmem), network $(value net), root $(value root), kernel $(value kernel), docker $(value docker) $(value docker_info) |"
   echo "| Wall clock, jailer start to exit | ${wall} s |"
 } >> "$summary"
