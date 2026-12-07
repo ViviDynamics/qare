@@ -112,6 +112,7 @@ digest and pulled like the rest of the family:
 | `kernel.config` | The configuration it was built with |
 | `rootfs.img` | The guest root filesystem, read-only ext4: Debian slim pinned by digest, iptables and iproute2 from Debian's archive at that digest, docker's static engine and the compose and buildx plugins, each pinned by version and SHA-256, and `qare-agent`, the guest's PID 1 |
 | `firecracker`, `jailer` | The monitor and its jailer, from one pinned Firecracker release, the tarball and both binaries checked against committed SHA-256s |
+| `qare-vm-run` | The runner's side of a run inside the guest (#314; `images/vm/run.sh`): boots it for one run and collects its evidence. The pipeline runs this copy, after checking it against `VM.json`, so the runner runs only what the release attested |
 | `VM.json` | Every version above and the SHA-256 of every file, read by whatever boots the image |
 
 It is published for amd64 only, under the version tag only: there is no
@@ -131,7 +132,50 @@ docker from a disk, and `qare --version` run in it. The guest reports that
 it has no `/dev/kvm`, no module loading, no `/dev/mem`, no network
 interface and a read-only root, and the boot fails if it says otherwise.
 
-Nothing in the pipeline boots it yet. Phase 2 of #314 does.
+The pipeline boots it when a caller sets `execute-vm: block` (#314, phase
+2; not offered to callers yet). The execute job, before anything of the
+guest runs:
+
+1. refuses the run by name, writing a refused result and provisioning
+   nothing, when the runner is not Linux on x86_64 or has no `/dev/kvm`;
+2. resolves `qare-vm:<version>` (the release of the flavour image) to its
+   digest, reads the provenance attestation the release attached to it in
+   the registry, with the registry's anonymous pull token, and verifies it
+   with the runner's `gh attestation verify --bundle` against this
+   repository's release workflow. No token is involved, so the job still
+   holds nothing. A guest with no attestation, or one that does not verify,
+   blocks the run;
+3. pulls it by that digest and holds every file to `VM.json`.
+
+Then `qare-vm-run` makes the guest's disks on the runner: the flavour image
+and any image a command boot names (`app.boot.image`), pulled on the runner
+and saved as one stream; the checkout, the base worktree and the quarantine
+store at their own absolute paths, with the run's `docker run` line beside
+them; an empty scratch disk for the guest's docker; and an output disk. The
+guest binds the inputs at the runner's paths, loads the images and starts the
+run with the same `docker run` line the run step uses on the runner, with its
+own docker handed to the run. It has no network interface. It writes the
+evidence directory to the output disk as one tar stream, after a header
+written last, and powers off.
+
+The runner reads the output disk after the VM has stopped, read-only, with
+`qare boundary collect` in the flavour image with no network and no docker
+socket: regular files and directories only, no links, devices or absolute
+paths, nothing outside `evidence/`, no path twice, and a bound on bytes and
+entries. A stream that breaks a rule is refused whole, naming the rule, and
+the run is blocked. The runner writes its own `evidence/boundary.json` (a
+guest's copy is dropped) and records the boundary in `result.json` under
+`environment.boundary`. A guest that does not report ready within its
+budget, does not finish, or hands back no evidence leaves the run blocked,
+with its console in the evidence as `vm-console.log`. Nothing is ever run on
+the runner instead.
+
+CI's `vm-image` job runs `examples/command-app` through the pipeline's own
+execute steps on the runner and inside a guest built from the tree, and
+holds the two to the same verdict and outcomes (`scripts/vm-run.sh`); it
+also withholds `/dev/kvm` and starves the guest's ready budget, and holds
+each to its refusal or block. The release's `vm-check` does the same with
+the published guest, through the pipeline's own prepare step.
 
 ## Building a flavour
 
