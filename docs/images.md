@@ -132,8 +132,8 @@ docker from a disk, and `qare --version` run in it. The guest reports that
 it has no `/dev/kvm`, no module loading, no `/dev/mem`, no network
 interface and a read-only root, and the boot fails if it says otherwise.
 
-The pipeline boots it when a caller sets `execute-vm: block` (#314, phase
-2; not offered to callers yet). The execute job, before anything of the
+The pipeline boots it when a caller sets `execute-vm: block` (#314, phases
+2 and 3; not offered to callers yet). The execute job, before anything of the
 guest runs:
 
 1. refuses the run by name, writing a refused result and provisioning
@@ -147,9 +147,25 @@ guest runs:
    blocks the run;
 3. pulls it by that digest and holds every file to `VM.json`.
 
-Then `qare-vm-run` makes the guest's disks on the runner: the flavour image
-and any image a command boot names (`app.boot.image`), pulled on the runner
-and saved as one stream; the checkout, the base worktree and the quarantine
+Then the run step lists the images the guest needs beside the flavour image,
+with `qare boundary images` in the flavour image with no network and no
+docker socket: a command boot's image (`app.boot.image`); for a compose
+boot, the `image:` of every service the compose file starts and the images
+every build pulls (each Dockerfile's `FROM`, with the defaults of its build
+arguments and the values compose passes, `COPY --from`, `RUN --mount
+from=`, and the frontend a `syntax` directive names), read on the head and
+on the base side, with compose resolving the file itself through the
+runner's compose plugin; and `base.image` for the base commit. What cannot
+be known before a build runs (a build argument with no default, a context
+fetched from elsewhere) is named, not guessed.
+
+`qare-vm-run` pulls each of them on the runner, whatever the runner already
+holds, so what goes in is what the registry serves, and records the digest
+each pull resolved. A required image that will not pull blocks the run,
+naming it and what needs it; `base.image` is the one the run can do
+without, and is left out (the base side then builds from the base tree, as
+it does on a runner whose pull fails). Then it makes the guest's disks: the
+flavour image and those images, saved as one stream; the checkout, the base worktree and the quarantine
 store at their own absolute paths, with the run's `docker run` line beside
 them; an empty scratch disk for the guest's docker; and an output disk. The
 guest binds the inputs at the runner's paths, loads the images and starts the
@@ -164,15 +180,31 @@ socket: regular files and directories only, no links, devices or absolute
 paths, nothing outside `evidence/`, no path twice, and a bound on bytes and
 entries. A stream that breaks a rule is refused whole, naming the rule, and
 the run is blocked. The runner writes its own `evidence/boundary.json` (a
-guest's copy is dropped) and records the boundary in `result.json` under
-`environment.boundary`. A guest that does not report ready within its
+guest's copy is dropped), with every image it handed in by digest and what
+could not be known before a build ran, and records the boundary in
+`result.json` under `environment.boundary`. A guest that does not report ready within its
 budget, does not finish, or hands back no evidence leaves the run blocked,
 with its console in the evidence as `vm-console.log`. Nothing is ever run on
 the runner instead.
 
-CI's `vm-image` job runs `examples/command-app` through the pipeline's own
+Inside the guest the run is told its images were handed in
+(`QARE_IMAGES_HANDED_IN=1`), so the base side reads `base.image` from the
+guest's daemon instead of asking a registry it cannot reach. The guest still
+has no network interface: a build whose `RUN` step fetches from the
+internet fails, and the run is blocked naming the build and the step. A
+later phase gives the VM a network held to an allow list, with
+`outbound.hosts` for what a build or a suite fetches.
+
+CI's `vm-image` job runs qare's booted examples through the pipeline's own
 execute steps on the runner and inside a guest built from the tree, and
-holds the two to the same verdict and outcomes (`scripts/vm-run.sh`); it
+holds the two to the same verdict, outcomes and egress record
+(`scripts/vm-run.sh`): `command-app` (a start command), `compose-app` (a
+build, and a suite that runs `docker compose exec` in the booted service),
+`pinned-app` (a build, pinned addresses, a seed through `docker compose
+exec`, a stub) and `egress-app` (refused for its undeclared vendor by the
+stack's own record, on both sides). `fetch-build-app` runs in the guest
+alone: its base image is pinned by tag and digest and handed in, its `RUN`
+step fetches from the internet, and the run is blocked naming the build. It
 also withholds `/dev/kvm` and starves the guest's ready budget, and holds
 each to its refusal or block. The release's `vm-check` does the same with
 the published guest, through the pipeline's own prepare step.

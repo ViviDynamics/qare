@@ -1,12 +1,20 @@
 #!/usr/bin/env bash
-# Run the pipeline's execute steps against examples/command-app twice, on the
-# runner and inside the VM (execute-vm: block), and hold the two to the same
-# verdict and the same criterion outcomes (#314, phase 2). The steps are the
-# ones .github/workflows/pipeline.yml ships, run as the scripts they are, as
-# scripts/compose-boot.sh runs them.
+# Run the pipeline's execute steps against qare's booted examples twice, on
+# the runner and inside the VM (execute-vm: block), and hold the two to the
+# same verdict, the same criterion outcomes and the same egress record
+# (#314, phases 2 and 3). The steps are the ones .github/workflows/pipeline.yml
+# ships, run as the scripts they are, as scripts/compose-boot.sh runs them.
 #
 #   scripts/vm-run.sh local <qare-vm image> <qare image>
 #   scripts/vm-run.sh published <version>
+#
+# The examples: command-app boots from a start command; compose-app builds
+# its image and runs a suite through `docker compose exec` in the booted
+# service; pinned-app builds, pins addresses, seeds through `docker compose
+# exec` and answers a vendor with a stub; egress-app is refused for the
+# vendor no stub declares, by the stack's own record, on both sides. Then
+# fetch-build-app, inside the VM only: its build fetches from the internet,
+# and the VM has no network, so the run is blocked naming the build.
 #
 # local: images built from this tree (CI). An image built here has no
 # provenance attestation, so the one step that checks it, "Prepare the VM
@@ -28,7 +36,6 @@
 set -euo pipefail
 
 mode="${1:?usage: scripts/vm-run.sh local <qare-vm image> <qare image> | published <version>}"
-example=examples/command-app
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
@@ -76,12 +83,22 @@ stand_in_prepare() {
   printf '%s\n' "$vm_image" > "$state/image"
 }
 
+# The guest, prepared once: the prepare step's work does not change between runs.
+prepare() {
+  if [ "$mode" = local ]; then
+    stand_in_prepare
+  else
+    QARE_EXECUTE_VM=block QARE_VERSION="$version" step 'Prepare the VM boundary'
+    [ -f "$RUNNER_TEMP/qare-vm/image" ] || fail "the pipeline's prepare step did not prepare the published guest: $(cat "$RUNNER_TEMP/qare-vm/reason" 2> /dev/null)"
+  fi
+}
+
 compose_containers() { docker ps -aq --filter label=com.docker.compose.project | sort; }
 
-# One run of the plan through the pipeline's step, its evidence kept in $2.
-# Sets code and wall.
+# One run of an example's plan through the pipeline's step, its evidence kept
+# in $3. Sets code and wall.
 run_plan() {
-  local vm="$1" kept="$2" start
+  local vm="$1" example="$2" kept="$3" start
   rm -rf evidence
   cp "$example/plan.json" plan.json
   git worktree remove --force "$RUNNER_TEMP/qare-base" 2> /dev/null || true
@@ -105,77 +122,113 @@ run_plan() {
   git worktree remove --force "$RUNNER_TEMP/qare-base" 2> /dev/null || true
   rm -rf "$kept"
   if [ -d evidence ]; then mv evidence "$kept"; fi
+  if [ "$vm" = block ] && [ -d "$RUNNER_TEMP/qare-vm/out" ]; then
+    cp "$RUNNER_TEMP/qare-vm/out/console.log" "$kept.console.log" 2> /dev/null || true
+    cp "$RUNNER_TEMP/qare-vm/out/timings.json" "$kept.timings.json" 2> /dev/null || true
+  fi
 }
 
-outcomes() { jq -S '{verdict, criteria: [.criteria[] | {id, outcome}]}' "$1/result.json"; }
+# What the two sides must agree on: the verdict, each criterion's outcome, and
+# what the stack's own record of its egress says.
+outcomes() { jq -S '{verdict, criteria: [.criteria[] | {id, outcome}], egress: (.egress // {} | {containment, undeclared})}' "$1/result.json"; }
 
 step "Find the runner's docker"
-# The images the profile names, pulled before either run, so neither run's
-# wall clock carries a registry pull: both start from what the runner has.
-while IFS= read -r ref; do
-  [ -n "$ref" ] && docker pull -q "$ref" > /dev/null
-done < <(docker run --rm --network none -v "$PWD:$PWD:ro" -w "$PWD" "$image" qare boundary images --profile "$example/.qa")
+# The images the examples name, pulled before any run, so no run's wall clock
+# carries a registry pull: every run starts from what the runner has. The
+# list is the one the run step itself hands into the VM.
+list_images() {
+  local example="$1"
+  docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:$PWD:ro" -w "$PWD" \
+    -v "$RUNNER_TEMP/qare-docker-client/docker:/usr/bin/docker:ro" \
+    -v "$RUNNER_TEMP/qare-docker-client/docker-compose:/usr/local/lib/docker/cli-plugins/docker-compose:ro" \
+    "$image" qare boundary images --plan "$example/plan.json" --id pr-0 --repo "$PWD" --base "$(git rev-parse 'HEAD^1')" \
+    --head "$(git rev-parse HEAD)" --profile "$example/.qa" --evidence evidence
+}
 
-# 1. On the runner, as every caller runs today.
-run_plan off vm-run/evidence-runner
-runner_code="$code" runner_wall="$wall"
-[ -f vm-run/evidence-runner/result.json ] || fail "the run on the runner exited $runner_code and recorded no result.json"
+compared=(examples/command-app examples/compose-app examples/pinned-app examples/egress-app)
+for example in "${compared[@]}" examples/fetch-build-app; do
+  while IFS= read -r ref; do
+    [ -n "$ref" ] && docker pull -q --platform linux/amd64 "$ref" > /dev/null
+  done < <(list_images "$example" | jq -r '.images[].ref')
+done
 
-# 2. Inside the VM.
-if [ "$mode" = local ]; then
-  stand_in_prepare
-else
-  QARE_EXECUTE_VM=block QARE_VERSION="$version" step 'Prepare the VM boundary'
-  [ -f "$RUNNER_TEMP/qare-vm/image" ] || fail "the pipeline's prepare step did not prepare the published guest: $(cat "$RUNNER_TEMP/qare-vm/reason" 2> /dev/null)"
-fi
+prepare
+rows=()
+for example in "${compared[@]}"; do
+  name="$(basename "$example")"
+  # 1. On the runner, as every caller runs today.
+  run_plan off "$example" "vm-run/$name-runner"
+  runner_code="$code" runner_wall="$wall"
+  [ -f "vm-run/$name-runner/result.json" ] || fail "$name on the runner exited $runner_code and recorded no result.json"
+  # 2. Inside the VM.
+  before="$(compose_containers)"
+  run_plan block "$example" "vm-run/$name-vm"
+  vm_code="$code" vm_wall="$wall"
+  [ -f "vm-run/$name-vm/result.json" ] || fail "$name in the VM exited $vm_code and recorded no result.json"
+  [ "$(compose_containers)" = "$before" ] || fail "$name in the VM left a compose container on the runner's daemon"
+
+  echo "$name on the runner:"; outcomes "vm-run/$name-runner"
+  echo "$name in the VM:"; outcomes "vm-run/$name-vm"
+  if [ "$(outcomes "vm-run/$name-runner")" != "$(outcomes "vm-run/$name-vm")" ] || [ "$runner_code" != "$vm_code" ]; then
+    jq '{verdict, egress, criteria: [.criteria[] | {id, outcome, reason}]}' "vm-run/$name-vm/result.json" >&2
+    fail "$name in the VM (exit $vm_code) did not give the verdict, outcomes and egress record the run on the runner gave (exit $runner_code)"
+  fi
+  # What each example must come to, whichever side it ran on.
+  if [ "$name" = egress-app ]; then
+    jq -e '.verdict == "refused" and ([.criteria[] | .outcome == "proven"] | all) and .egress.containment == "contained" and .egress.undeclared == ["api.undeclared-vendor.example"]' \
+      "vm-run/$name-vm/result.json" > /dev/null || fail "egress-app in the VM was not refused for its undeclared vendor alone by the stack's record"
+  else
+    jq -e '.verdict == "passed" and ([.criteria[] | .outcome == "proven"] | all)' "vm-run/$name-vm/result.json" > /dev/null || fail "$name did not pass in the VM"
+  fi
+  # The evidence says where it ran, and the runner, not the guest, said it,
+  # with every image it handed in by the digest its pull resolved.
+  jq -e '.environment.boundary.mode == "block" and .environment.boundary.boundary == "vm" and .environment.boundary.network == "none" and .environment.boundary.monitor.name == "firecracker"' \
+    "vm-run/$name-vm/result.json" > /dev/null || fail "$name's VM result does not record its boundary: $(jq -c '.environment.boundary' "vm-run/$name-vm/result.json")"
+  jq -e '.boundary == "vm" and .network == "none" and .complete == true and ([.images[] | .handedIn and (.digest | test("^sha256:[0-9a-f]{64}$"))] | all)' \
+    "vm-run/$name-vm/boundary.json" > /dev/null || fail "$name's VM run has no boundary.json from the runner naming the images it handed in by digest: $(jq -c '.images' "vm-run/$name-vm/boundary.json" 2> /dev/null)"
+  jq -e '[.images[].ref] | index("busybox:1.36") != null' "vm-run/$name-vm/boundary.json" > /dev/null || fail "$name's VM run did not hand in busybox:1.36, which its stack names"
+  jq -e '.environment.boundary == null' "vm-run/$name-runner/result.json" > /dev/null || fail "$name on the runner recorded a boundary it did not have"
+  grep -aq 'QARE-VM net none' "vm-run/$name-vm.console.log" || fail "the guest that ran $name did not report that it had no network interface"
+  jq -e '.schemaVersion == "1"' "vm-run/$name-vm/quarantine.json" > /dev/null || fail "$name's quarantine store did not come back with its evidence"
+  rows+=("| $name | $(jq -r .verdict "vm-run/$name-runner/result.json") | $(jq -r .verdict "vm-run/$name-vm/result.json") | ${runner_wall} s | ${vm_wall} s | $(awk -v a="$runner_wall" -v b="$vm_wall" 'BEGIN { printf "%.1f", b - a }') s | \`$(jq -c . "vm-run/$name-vm.timings.json")\` |")
+  echo "vm-run: $name gave the same verdict, outcomes and egress record in the VM as on the runner ($(jq -r .verdict "vm-run/$name-vm/result.json")); runner ${runner_wall}s, VM ${vm_wall}s"
+done
+
+# 3. A build that fetches from the internet, inside the VM only: the VM has no
+# network, so the build fails, and the run is blocked naming the build and
+# the step that fetched. Its base image is pinned by tag and digest and must
+# have been handed in, or the build would have failed on it before the RUN.
 before="$(compose_containers)"
-run_plan block vm-run/evidence-vm
-vm_code="$code" vm_wall="$wall"
-[ -f vm-run/evidence-vm/result.json ] || fail "the run in the VM exited $vm_code and recorded no result.json"
-[ "$(compose_containers)" = "$before" ] || fail "the run in the VM left a compose container on the runner's daemon"
-
-echo "On the runner:"; outcomes vm-run/evidence-runner
-echo "In the VM:"; outcomes vm-run/evidence-vm
-if [ "$(outcomes vm-run/evidence-runner)" != "$(outcomes vm-run/evidence-vm)" ] || [ "$runner_code" != "$vm_code" ]; then
-  jq '{verdict, criteria: [.criteria[] | {id, outcome, reason}]}' vm-run/evidence-vm/result.json >&2
-  fail "the run in the VM (exit $vm_code) did not give the verdict and outcomes the run on the runner gave (exit $runner_code)"
-fi
-jq -e '.verdict == "passed" and ([.criteria[] | .outcome == "proven"] | all)' vm-run/evidence-vm/result.json > /dev/null \
-  || fail "command-app did not pass in the VM"
-# The evidence says where it ran, and the runner, not the guest, said it.
-jq -e '.environment.boundary.mode == "block" and .environment.boundary.boundary == "vm" and .environment.boundary.network == "none" and .environment.boundary.monitor.name == "firecracker"' \
-  vm-run/evidence-vm/result.json > /dev/null || fail "the VM run's result does not record its boundary: $(jq -c '.environment.boundary' vm-run/evidence-vm/result.json)"
-jq -e '.boundary == "vm" and .network == "none" and .complete == true' vm-run/evidence-vm/boundary.json > /dev/null \
-  || fail "the VM run has no boundary.json from the runner"
-jq -e '.environment.boundary == null' vm-run/evidence-runner/result.json > /dev/null || fail "the run on the runner recorded a boundary it did not have"
-grep -aq 'QARE-VM net none' "$RUNNER_TEMP/qare-vm/out/console.log" || fail "the guest did not report that it had no network interface"
-jq -e '.schemaVersion == "1"' vm-run/evidence-vm/quarantine.json > /dev/null || fail "the VM run's quarantine store did not come back with its evidence"
-cp "$RUNNER_TEMP/qare-vm/out/console.log" vm-run/vm-console.log
-cp "$RUNNER_TEMP/qare-vm/out/timings.json" vm-run/vm-timings.json
+run_plan block examples/fetch-build-app vm-run/fetch-build-app-vm
+fetch_wall="$wall"
+[ "$code" -eq 2 ] || fail "fetch-build-app in the VM left the run step exiting $code, not 2 (blocked)"
+jq -e '.verdict == "blocked" and ([.criteria[] | .outcome == "unverified" and ((.reason // "") | contains("compose build exited") and contains("wget"))] | all)' \
+  vm-run/fetch-build-app-vm/result.json > /dev/null || fail "fetch-build-app was not blocked naming its build and the step that fetched: $(jq -c '[.criteria[] | {outcome, reason}]' vm-run/fetch-build-app-vm/result.json)"
+jq -e '[.images[] | select(.ref == "busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662" and .handedIn)] | length == 1' \
+  vm-run/fetch-build-app-vm/boundary.json > /dev/null || fail "fetch-build-app's base image, pinned by digest, was not handed in: $(jq -c '.images' vm-run/fetch-build-app-vm/boundary.json)"
+[ "$(compose_containers)" = "$before" ] || fail "fetch-build-app in the VM left a compose container on the runner's daemon"
+echo "vm-run: fetch-build-app's build could not fetch inside the VM, and the run was blocked naming the build: $(jq -r '.criteria[0].reason' vm-run/fetch-build-app-vm/result.json | head -c 400)"
 
 {
-  echo "### command-app, on the runner and inside the VM ($mode images)"
+  echo "### qare's booted examples, on the runner and inside the VM ($mode images)"
   echo
-  echo "| | On the runner | Inside the VM |"
-  echo "| --- | --- | --- |"
-  echo "| Verdict | $(jq -r .verdict vm-run/evidence-runner/result.json) | $(jq -r .verdict vm-run/evidence-vm/result.json) |"
-  echo "| Criteria proven | $(jq '[.criteria[] | select(.outcome == "proven")] | length' vm-run/evidence-runner/result.json) of $(jq '.criteria | length' vm-run/evidence-runner/result.json) | $(jq '[.criteria[] | select(.outcome == "proven")] | length' vm-run/evidence-vm/result.json) of $(jq '.criteria | length' vm-run/evidence-vm/result.json) |"
-  echo "| \"Run the plan\" step, wall clock | ${runner_wall} s | ${vm_wall} s |"
-  echo
-  echo "Overhead of the VM: $(awk -v a="$runner_wall" -v b="$vm_wall" 'BEGIN { printf "%.1f", b - a }') s. Inside the VM step, in seconds (guest_ values are the guest's uptime): \`$(jq -c . vm-run/vm-timings.json)\`"
+  echo "| Example | On the runner | Inside the VM | \"Run the plan\" on the runner | Inside the VM | Overhead | Inside the VM step, in seconds (guest_ values are the guest's uptime) |"
+  echo "| --- | --- | --- | --- | --- | --- | --- |"
+  printf '%s\n' "${rows[@]}"
+  echo "| fetch-build-app | not run | $(jq -r .verdict vm-run/fetch-build-app-vm/result.json), naming the build | | ${fetch_wall} s | | \`$(jq -c . vm-run/fetch-build-app-vm.timings.json)\` |"
 } | tee -a vm-run/timings.md >> "$GITHUB_STEP_SUMMARY"
-echo "vm-run: command-app gave the same verdict and outcomes in the VM as on the runner ($(jq -r .verdict vm-run/evidence-vm/result.json)); runner ${runner_wall}s, VM ${vm_wall}s"
 
 [ "$mode" = local ] || exit 0
 
-# 3. /dev/kvm withheld: the pipeline's own prepare step refuses the run by
+# 4. /dev/kvm withheld: the pipeline's own prepare step refuses the run by
 # name before it touches the registry, and the run step writes the refusal.
+example=examples/command-app
 sudo mv /dev/kvm /dev/kvm.withheld
 restore() { [ -e /dev/kvm.withheld ] && sudo mv /dev/kvm.withheld /dev/kvm; return 0; }
 trap restore EXIT
 QARE_EXECUTE_VM=block QARE_VERSION=0.0.0-not-published step 'Prepare the VM boundary'
 before="$(compose_containers)"
-run_plan block vm-run/evidence-no-kvm
+run_plan block "$example" vm-run/evidence-no-kvm
 restore
 kvm='refused: unmet requirement: a VM boundary (execute-vm: block): /dev/kvm is not there on this runner. Nothing was provisioned.'
 [ "$code" -eq 0 ] || fail "the run step exited $code on a refusal; a refusal it recorded exits 0"
@@ -185,11 +238,11 @@ jq -e --arg reason "$kvm" '.verdict == "refused" and ([.criteria[] | .outcome ==
 [ "$(compose_containers)" = "$before" ] || fail "a run refused for /dev/kvm started something on the runner"
 echo "vm-run: with /dev/kvm withheld the run was refused by name, and nothing ran on the runner"
 
-# 4. A guest that never reports ready within its budget is stopped, and the
+# 5. A guest that never reports ready within its budget is stopped, and the
 # run is blocked with the guest's console in the evidence.
 stand_in_prepare
 before="$(compose_containers)"
-QARE_VM_READY_BUDGET_S=1 run_plan block vm-run/evidence-not-ready
+QARE_VM_READY_BUDGET_S=1 run_plan block "$example" vm-run/evidence-not-ready
 [ "$code" -eq 2 ] || fail "a guest that never reported ready left the run step exiting $code, not 2 (blocked)"
 jq -e '.verdict == "blocked" and ([.criteria[] | .outcome == "unverified" and (.reason | startswith("the VM boundary (execute-vm: block) did not start: the guest did not report ready within 1 seconds"))] | all)' \
   vm-run/evidence-not-ready/result.json > /dev/null || fail "a guest that never reported ready did not block the run by name: $(jq -c '{verdict, reason: .criteria[0].reason}' vm-run/evidence-not-ready/result.json)"

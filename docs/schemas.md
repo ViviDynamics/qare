@@ -139,8 +139,14 @@ the runner writes its own after extraction. It carries `boundary` (`"vm"`),
 `monitor` (`{ name, version }`), `image` (the guest image by digest),
 `guestExit` (the exit code the guest reported for its run, a number from 0
 to 255, which decides nothing: the verdict is the result's), and `complete`
-(`true`). Later phases of #314 add the lookups and connections the VM
-attempted.
+(`true`). `images` (phase 3) lists what the runner pulled for the guest:
+each `{ ref, for, handedIn }`, with `digest` (the digest the pull resolved)
+when it was handed in and `reason` when it was not; `for` names what in the
+run needs it (`app.boot.image`, `base.image`, `<side> service <name>
+(image)`, or a build's `FROM`, `COPY --from`, `RUN --mount from=` or
+`syntax` directive). `unresolvedImages` lists `{ for, reason }` for what
+named an image qare could not know before the build ran. Later phases of
+#314 add the lookups and connections the VM attempted.
 
 ## The metrics store (schemaVersion "qare.metrics.v1")
 

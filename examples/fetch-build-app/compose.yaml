@@ -1,0 +1,7 @@
+# The stack the fetch-build example boots: one service, built from this
+# directory by a Dockerfile whose RUN step fetches from the internet.
+services:
+  web:
+    build: .
+    ports:
+      - "127.0.0.1:${QARE_APP_PORT:-3000}:3000"

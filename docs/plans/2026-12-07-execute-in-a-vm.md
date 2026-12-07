@@ -548,7 +548,10 @@ What phase 2 changed from this plan:
   attestation bundle to the registry beside the image, so execute reads it
   with ghcr's anonymous pull token and verifies it offline with
   `gh attestation verify --bundle` against this repository's release
-  workflow. The execute job names no token, as before.
+  workflow. The execute job names no token, as before. This makes the
+  GitHub CLI a runner requirement under `block`. The owner accepted that
+  on 2026-12-07 as a lasting requirement: qare does not build a verifier of
+  its own for the attestation.
 - **The runner's side ships in the guest image** as `/qare-vm-run`
   (`images/vm/run.sh`), listed in `VM.json` and checked with the rest, so
   the pipeline runs only what the release attested.
@@ -562,18 +565,58 @@ What phase 2 changed from this plan:
   published guest, through the pipeline's own prepare step), both running
   `scripts/vm-run.sh`.
 
-**Phase 3: a booted stack runs in the VM.**
+**Phase 3: a booted stack runs in the VM.** Shipped in #314's phase 3
+pull request; see "What phase 3 changed from this plan" below.
 
-- [ ] The runner pulls the flavour image and the stack's images by digest
+- [x] The runner pulls the flavour image and the stack's images by digest
   and hands them in on the image disk; the compose file is resolved with no
   network.
-- [ ] `examples/compose-app` and `examples/pinned-app` boot, seed and pass in
+- [x] `examples/compose-app` and `examples/pinned-app` boot, seed and pass in
   the VM; `examples/egress-app` is refused for its undeclared vendor by the
   stack's own record, as on the runner.
-- [ ] A suite that runs `docker compose exec` in a booted service works
+- [x] A suite that runs `docker compose exec` in a booted service works
   against the guest's daemon.
-- [ ] Still no network interface: a build whose `RUN` fetches from the
+- [x] Still no network interface: a build whose `RUN` fetches from the
   internet fails, and the run names the build.
+
+What phase 3 changed from this plan:
+
+- **The list comes from the job, not the profile alone.** `qare boundary
+  images` takes the run's own arguments, so a plan over several profiles is
+  read whole, and the base side's compose file (the base tree's, booted
+  with the head's profile, as the base side boots it) is read beside the
+  head's. compose resolves each file with the runner's compose plugin,
+  mounted into the flavour image with `--network none` and no docker
+  socket; `compose config` needs no daemon.
+- **"By digest" means the pull records the digest.** A stack names its
+  images by tag far more often than by digest, and the guest's builds and
+  compose name them as written. So the runner pulls each by the reference
+  the stack writes, whatever its daemon already holds, and the runner's
+  `boundary.json` names the digest each pull resolved; an image the stack
+  pins by digest is pulled and handed in by that digest
+  (`examples/fetch-build-app` pins its base by tag and digest and gets past
+  its `FROM` in the guest).
+- **Beyond `FROM`:** a build's `COPY --from`, `RUN --mount from=`, a named
+  context of `docker-image://`, and the frontend a `syntax` directive names
+  are pulled too, since each is a pull the build would make. A build
+  argument with no default, or a context fetched from elsewhere, is named in
+  `boundary.json` as `unresolvedImages` and in the job summary, and the
+  build fails in the guest, naming the image.
+- **`base.image` is optional.** It is the one image the run can do without:
+  one that will not pull is left out and recorded, and the base side builds
+  from the base tree, as on a runner whose pull fails. Any other image that
+  will not pull blocks the run, naming it and what needs it. Inside the guest
+  the run is told its images were handed in (`QARE_IMAGES_HANDED_IN=1`), so
+  the base side reads `base.image` from its own daemon rather than asking a
+  registry; this is the one place qare's code learns that it runs in the VM.
+- **A new example, `examples/fetch-build-app`,** is the build that fetches.
+  It runs only in the VM in CI, where the run is blocked with `compose build
+  exited` and the `RUN` step in its reason.
+- **The proof** is `scripts/vm-run.sh` again, in CI's `vm-image` job and the
+  release's `vm-check`: `command-app`, `compose-app`, `pinned-app` and
+  `egress-app` on the runner and in the VM, held to the same verdict,
+  criterion outcomes and stack egress record, then `fetch-build-app` in the
+  VM.
 
 **Phase 4: the network boundary.**
 
@@ -633,3 +676,7 @@ The design's open questions were answered by the owner on #538:
 9. **Constitution rule 7.** Its exceptions apply only where there is no VM.
 10. **The monitor.** Firecracker, under its jailer, with Cloud Hypervisor as
     the documented fallback.
+11. **The GitHub CLI under `block`** (raised by phase 2, answered the same
+    day): a runner requirement for as long as `block` checks the guest's
+    attestation, accepted long term. qare builds no sigstore verifier of its
+    own.
