@@ -87,10 +87,10 @@ run_plan() {
   git worktree remove --force "$RUNNER_TEMP/qare-base" 2> /dev/null || true
   start="$(now)"
   code=0
-  QARE_EXECUTE_VM="$vm" \
+  QARE_EXECUTE_VM="${vm:-off}" \
   IMAGE_REF="$image" \
-  IMAGE_TAG_REF="$image_tag" \
-  IMAGE_DIGEST="$image_digest" \
+  IMAGE_TAG_REF="${image_tag:-$image}" \
+  IMAGE_DIGEST="${image_digest:-$image@local}" \
   BASE_SHA="$(git rev-parse 'HEAD^1')" \
   HEAD_SHA="$(git rev-parse HEAD)" \
   PR_NUMBER=0 \
