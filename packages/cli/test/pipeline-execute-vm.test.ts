@@ -117,7 +117,8 @@ function fakes(dir: string): void {
   const files = join(dir, 'image-files')
   mkdirSync(files, { recursive: true })
   const manifest: Record<string, string> = {}
-  for (const name of ['vmlinux', 'rootfs.img', 'firecracker', 'jailer', 'qare-vm-run']) {
+  // Every file the real VM.json lists, so a file the step leaves behind fails its check here.
+  for (const name of ['vmlinux', 'kernel.config', 'rootfs.img', 'firecracker', 'jailer', 'qare-vm-run']) {
     writeFileSync(join(files, name), `${name} bytes`)
     manifest[name] = createHash('sha256').update(`${name} bytes`).digest('hex')
   }

@@ -1625,7 +1625,7 @@ jobs:
           # The files, out of the image the attestation names, each held to
           # the SHA-256 its VM.json lists before the run step runs any.
           cid="$(docker create --platform linux/amd64 "$immutable" /none)"
-          for f in VM.json vmlinux rootfs.img firecracker jailer qare-vm-run; do
+          for f in VM.json vmlinux kernel.config rootfs.img firecracker jailer qare-vm-run; do
             docker cp -q "$cid:/$f" "$state/files/$f" || { docker rm "$cid" > /dev/null; blocked "$immutable carries no /$f"; }
           done
           docker rm "$cid" > /dev/null

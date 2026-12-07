@@ -70,7 +70,7 @@ stand_in_prepare() {
   rm -rf "$state"
   mkdir -p "$state/files"
   cid="$(docker create --platform linux/amd64 "$vm_image" /none)"
-  for f in VM.json vmlinux rootfs.img firecracker jailer qare-vm-run; do docker cp -q "$cid:/$f" "$state/files/$f"; done
+  for f in VM.json vmlinux kernel.config rootfs.img firecracker jailer qare-vm-run; do docker cp -q "$cid:/$f" "$state/files/$f"; done
   docker rm "$cid" > /dev/null
   (cd "$state/files" && jq -r '.files | to_entries[] | "\(.value)  \(.key)"' VM.json | sha256sum -c --quiet -) || fail "a file of $vm_image does not match its VM.json"
   printf '%s\n' "$vm_image" > "$state/image"
