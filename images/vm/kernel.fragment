@@ -12,6 +12,17 @@
 # CONFIG_KEXEC is not set
 # CONFIG_KEXEC_FILE is not set
 
+# No network device but the one the runner attaches: defconfig builds in
+# tunnel devices that appear on their own (sit0 and its kind), and wireless.
+# CONFIG_IPV6_SIT is not set
+# CONFIG_NET_IPIP is not set
+# CONFIG_NET_IPGRE_DEMUX is not set
+# CONFIG_IPV6_TUNNEL is not set
+# CONFIG_IPV6_VTI is not set
+# CONFIG_NET_IPVTI is not set
+# CONFIG_WIRELESS is not set
+# CONFIG_CFG80211 is not set
+
 # Firecracker's devices: virtio over MMIO, named on the command line.
 CONFIG_KVM_GUEST=y
 CONFIG_PARAVIRT=y

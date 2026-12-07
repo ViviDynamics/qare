@@ -94,7 +94,7 @@ test('the release workflow publishes the family, the android flavour for amd64 o
   assert.match(workflow, /platforms: linux\/amd64$/m, 'the android flavour builds for amd64 only: its system image is an x86_64 build')
   assert.match(workflow, /QARE_IMAGE=ghcr\.io\/vividynamics\/qare-core:/, 'the flavours build FROM the published core')
   assert.match(workflow, /needs: \[images\]/, 'the guards build against the published family')
-  assert.match(workflow, /needs: \[derived-image, android-check\]/, 'the release publishes only after both guards pass')
+  assert.match(workflow, /needs: \[derived-image, android-check, vm-check\]/, 'the release publishes only after every guard passes')
 })
 
 test('the release workflow runs the android preboot check both ways', async () => {
