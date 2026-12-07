@@ -583,7 +583,7 @@ export { inspectRunnerSafety, RUNNER_CHECKLIST_ITEMS } from './runner-safety.js'
 export type { RunnerSafetyFinding, RunnerSafetyProbes, RunnerChecklistItem } from './runner-safety.js'
 export type { AttachedDevices, HostKind, HostProbes, Requirements, RunnerKind } from './placement.js'
 export { DEVICE_KINDS, HOST_OPERATING_SYSTEMS } from './profile.js'
-export type { DeviceKind, HostOperatingSystem, ProfileRequires } from './profile.js'
+export type { DeviceKind, HostOperatingSystem, ProfileOutbound, ProfileRequires } from './profile.js'
 export { NARE_PYTHON_MINIMUM, runDoctor } from './doctor.js'
 export type { DoctorFinding, DoctorProbes, DoctorReport } from './doctor.js'
 export {
