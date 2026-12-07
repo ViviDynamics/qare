@@ -1260,6 +1260,9 @@ function prompt(inputs: PlanInputs, correction?: string): string {
           'against when the markup around the element moves (#83), so carry it for every element the exploration snapshot showed.',
           'choose picks an option by its accessible name: {"action":"choose","element":{"role":"combobox","name":"Country"},"value":"the option to choose"}.',
           'waitFor waits for an element to become visible before the next action: {"action":"waitFor","element":{...}}.',
+          'assertText asserts a visible text holds the planned text with its letter case as written, as part of a longer text and with white space',
+          'normalized: "Ready" holds on a cell "Ready" and on "Ready to download", and "Ready" does not hold on "when it is ready.". Write the text',
+          'with the letter case the criterion quotes, or, unquoted, the case the page shows it in.',
           'assertElement asserts an element is visible: {"action":"assertElement","element":{...}}. capture takes a screenshot:',
           '{"action":"capture"}.',
           ...(flowActionKinds.includes('assertUrl')
@@ -1292,6 +1295,7 @@ function prompt(inputs: PlanInputs, correction?: string): string {
                 '{"action":"assertAbsent","text":"Sign out"}, with "role":"button" beside it to look only at nodes of that role. It follows an assertion that',
                 `the page shows something (${['assertText', 'assertElement', 'assertOrder', 'waitFor'].filter((kind) => flowActionKinds.includes(kind)).join(', ')}), with nothing that acts on the page between them, so the page it`,
                 'reads has rendered. A criterion that says one text replaces another ("X where it showed Y", "X instead of Y") asserts X there and Y absent.',
+                'An assertAbsent matches case aside: the text on the page in any letter case fails it.',
               ]
             : []),
           'A totp action types the second-factor code the harness generates from the profile\'s seeded login.totp secret:',

@@ -112,6 +112,18 @@ test('the schema types flow actions and the prompt names the element vocabulary'
   expect(request.prompt).toContain('testId')
 })
 
+test('the prompt tells the planner assertText matches letter case as written and assertAbsent sets it aside (#536)', async () => {
+  const runner = new FakeAgentRunner([completed(planned())])
+  await planRun(runner, INPUTS)
+
+  const [request] = runner.requests
+  expect(request.prompt).toContain(
+    'assertText asserts a visible text holds the planned text with its letter case as written, as part of a longer text and with white space',
+  )
+  expect(request.prompt).toContain('"Ready" does not hold on "when it is ready."')
+  expect(request.prompt).toContain('An assertAbsent matches case aside: the text on the page in any letter case fails it.')
+})
+
 test('the schema and the prompt give a visual check the page it captures (#143)', async () => {
   const runner = new FakeAgentRunner([completed(planned())])
   await planRun(runner, INPUTS)

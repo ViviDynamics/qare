@@ -1882,6 +1882,29 @@ words, never failed. A criterion that a check failed names what failed in its
 reason, for every kind of check that gives one: a failed flow names the
 assertion.
 
+`assertText` holds only when a visible text contains the planned text with
+its letter case as written (#536). The match may still be part of a longer
+text and white space is still normalized, so `"Ready"` holds on a cell that
+reads "Ready" and on "Ready to download", but not on a page whose only match is
+"when it is ready.": a status word is very often an ordinary lowercase word
+elsewhere on the same page, and a match that folded the case let the step
+hold while the row it named still said "Queued". The case is the page's own
+text, the one its accessibility snapshot names, not how a style shows it. The
+browser and Electron drivers apply the same rule. When the only visible match
+differs from the planned text in letter case alone, the failure's reason says
+so and quotes the words the page shows and the text around them, through the
+same redaction as the rest of the reason, and the action log records it.
+
+The other matches stay with case aside, each for a reason. An element
+reference (`click`, `type`, `choose`, `waitFor`, `assertElement`) matches its
+accessible name in part and with case aside, as the driver's role query does:
+the role narrows it to one kind of control, and a control's label is what the
+planner read from the snapshot. A snapshot path step matches its name exactly.
+An `assertOrder` name matches an item as a reference does, and an item it names
+exactly wins over items it is only part of.
+An `assertAbsent` matches with case aside on purpose: an absence asserted that
+way is the stricter reading, since the text in any letter case fails it.
+
 `assertUrl` proves where a step lands (#430), which text the app shows on
 every page, a greeting or a menu, never can. It names a `path`, and may name
 `query` parameters beside it: `{"action": "assertUrl", "path": "/dashboard",
@@ -1943,7 +1966,9 @@ new text there and the old one absent. It names the `text`, and may name the
 "role": "button"}`. The driver only reports its accessibility snapshot; the
 harness decides, in code, that no node of the page (of the role, when one is
 named) holds the text in its accessible name, its inline text or its value, in
-part and with case and spacing aside, as a reference matches a name. A page
+part and with case and spacing aside, as a reference matches a name. That is
+stricter than `assertText`'s letter case as written, and meant to be: "sign
+out" left on the page fails an assertion that "Sign out" is gone. A page
 that has not rendered holds no text at all, so an `assertAbsent` must follow
 an assertion that the page shows something (`assertText`, `assertElement`,
 `assertOrder` or `waitFor`) with nothing that acts on the page between them,

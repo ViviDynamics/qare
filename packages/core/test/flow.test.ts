@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { expect, test } from 'vitest'
 import {
   FlowAssertUndecidedError,
+  FlowTextAssertError,
   runFlowCheck,
   runSuiteCheck,
   totpCode,
@@ -159,6 +160,29 @@ test('reports failed for a mismatched assert, with the failure screenshot', asyn
   expect(calls).toEqual([`open ${APP_URL}`, 'assert Welcome', `screenshot ${join(dir, 'failure.png')}`])
   expect(result.evidence).toEqual(['actions.log', 'failure.png'])
   expect(result.evidence.some((entry) => entry.includes('final.png'))).toBe(false)
+})
+
+test('a text the page shows only in another letter case fails the assert with the driver\'s words, swept and logged (#536)', async () => {
+  const shown = 'assert failed: the text "Ready" is not visible: the page shows it only in another letter case, "ready" in "Signed in as owner@qa.test, ready."'
+  const { page } = fakePage({ assertText: new FlowTextAssertError(shown) })
+  const dir = await outDir()
+
+  const result = await runFlowCheck({
+    outDir: dir,
+    page,
+    actions: [
+      { action: 'open', url: APP_URL },
+      { action: 'assertText', text: 'Ready' },
+    ],
+    redactLog: (text) => text.replaceAll('owner@qa.test', '[redacted]'),
+  })
+
+  const swept = 'assert failed: the text "Ready" is not visible: the page shows it only in another letter case, "ready" in "Signed in as [redacted], ready."'
+  expect(result.outcome).toBe('failed')
+  expect(result.reason).toBe(swept)
+  expect(await actionsLog(dir)).toContain(`action 1: ${swept}`)
+  expect(await actionsLog(dir)).not.toContain('owner@qa.test')
+  expect(result.evidence).toContain('failure.png')
 })
 
 test('reports unverified with the action index when a step throws', async () => {

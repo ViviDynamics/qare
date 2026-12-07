@@ -4,7 +4,8 @@ import { chmod, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
-import { FlowAssertUndecidedError } from '../src/flow.js'
+import { FlowAssertUndecidedError, FlowTextAssertError } from '../src/flow.js'
+import { failureOf, TEXT_CASES } from './text-case.js'
 import { ELECTRON_FLOW_DRIVER, ElectronFlowSessionError, electronDisplayProblem, makeElectronFlowSession, pathInApplication, startVirtualDisplay } from '../src/flow-electron.js'
 
 const ENDPOINT = 'ws://127.0.0.1:41000/devtools/browser/abc'
@@ -55,7 +56,14 @@ function fakeWindow(events: string[], title: string, url: string, shows: string[
     goto: async (target: string, opts: { waitUntil: string }) => events.push(`goto ${target} until ${opts.waitUntil} in ${title}`),
     getByRole: (role: string, options: { name: string }) => locator(`${role}=${options.name}`),
     getByTestId: (testId: string) => locator(`testId=${testId}`),
-    getByText: (text: string) => locator(`text=${text}`),
+    // Matched the way Playwright matches getByText (#536): a pattern against
+    // a shown text as it is written, a plain string in part, case aside.
+    getByText: (text: string | RegExp) => {
+      const shown = [...visible].filter((name) => name.startsWith('text=')).map((name) => name.slice('text='.length))
+      const held = shown.find((candidate) => (typeof text === 'string' ? candidate.toLowerCase().includes(text.toLowerCase()) : text.test(candidate)))
+      const self = { isVisible: async () => held !== undefined, textContent: async () => held ?? null, first: () => self, filter: () => self }
+      return self
+    },
     locator: (selector: string) => ({ selector }),
     screenshot: async (opts: unknown) => events.push(`screenshot ${JSON.stringify(opts)} of ${title}`),
     ariaSnapshot: async () => `- heading "${title}" [level=1]`,
@@ -426,6 +434,36 @@ test('an assertion waits for what a window is still rendering (#236)', async () 
   await expect(started.page.assertElement({ role: 'status', name: 'Greeting shown' })).resolves.toBeUndefined()
   await started.dispose()
 })
+
+test('assertText holds the letter case as written in every window, and names a text that differs in it alone (#536)', async () => {
+  const main = fakeWindow([], 'Exports', HOME, ['text=Queued', 'text=We email you a link when it is ready.'])
+  const { session } = harness({ windows: [main], findTimeoutMs: 60 })
+  const started = await session()
+
+  const asserted = started.page.assertText('Ready')
+  await expect(asserted).rejects.toBeInstanceOf(FlowTextAssertError)
+  await expect(asserted).rejects.toThrow(
+    'assert failed: the text "Ready" is not visible in any open window: the page shows it only in another letter case, "ready" in "We email you a link when it is ready."',
+  )
+  await expect(started.page.assertText('Nothing like it')).rejects.toThrow('assert failed: the text "Nothing like it" is not visible in any open window')
+  main.show('text=Ready')
+  await expect(started.page.assertText('Ready')).resolves.toBeUndefined()
+  await started.dispose()
+})
+
+for (const textCase of TEXT_CASES) {
+  test(`the Electron driver's assertText: ${textCase.name} (#536)`, async () => {
+    const main = fakeWindow([], 'Exports', HOME, textCase.shown.map((text) => `text=${text}`))
+    const { session } = harness({ windows: [main], findTimeoutMs: 20 })
+    const started = await session()
+    const outcome = await started.page.assertText(textCase.text).then(
+      () => 'held',
+      (error: Error) => error.message,
+    )
+    await started.dispose()
+    expect(outcome).toBe(textCase.holds ? 'held' : failureOf(textCase, ' in any open window'))
+  })
+}
 
 test('an element no window shows fails the action naming the element and the windows that are open (#72)', async () => {
   const main = fakeWindow([], 'Greeter', HOME)

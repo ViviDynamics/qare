@@ -118,3 +118,13 @@ test('a text still there fails, naming where; one that goes away while it is wai
   const goes = await assertOn([header('Sign out'), header('Log out')], { action: 'assertAbsent', text: 'Sign out' })
   expect(goes.result.outcome).toBe('passed')
 })
+
+test('assertAbsent keeps its case aside while assertText holds the letter case as written: the text in another case still fails it (#536)', async () => {
+  // An absence asserted with case aside is the stricter reading: "sign out"
+  // left on the page is "Sign out" not gone.
+  const lower = await assertOn([header('sign out')], { action: 'assertAbsent', text: 'Sign out' })
+  expect(lower.result.outcome).toBe('failed')
+  expect(lower.result.reason).toContain('assert failed: the text "Sign out" is on the page, at document/banner/navigation "Main"/button "sign out"')
+  const upper = await assertOn([header('SIGN OUT')], { action: 'assertAbsent', text: 'Sign out' })
+  expect(upper.result.outcome).toBe('failed')
+})
