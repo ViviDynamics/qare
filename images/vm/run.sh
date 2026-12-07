@@ -185,7 +185,11 @@ if [ -n "$images_file" ]; then
     if docker pull -q --platform linux/amd64 "$ref" > /dev/null 2> "$work/pull.err"; then
       case "$ref" in
         *@sha256:*) digest="${ref##*@}" ;;
-        *) digest="$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$ref" 2> /dev/null | sed -n 's/^.*@//p' | head -1)" ;;
+        # The listed reference always carries its tag, so the repository is
+        # what comes before the last colon; an image known by several names
+        # has a digest for each, and the one recorded is this repository's.
+        *) digest="$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$ref" 2> /dev/null \
+          | awk -v repo="${ref%:*}" '{ at = index($0, "@"); name = substr($0, 1, at - 1); sub("^docker.io/(library/)?", "", name); want = repo; sub("^docker.io/(library/)?", "", want); if (name == want) { print substr($0, at + 1); exit } }')" ;;
       esac
       hand_in+=("$ref")
       jq --arg ref "$ref" --arg digest "$digest" --slurpfile all "$images_file" \
