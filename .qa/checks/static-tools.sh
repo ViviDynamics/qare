@@ -51,7 +51,8 @@ docker run --rm -v "$work:/build" -w /build -e GIT_FILE="$git_file" -e GIT_VERSI
     NO_OPENSSL=1 NO_CURL=1 NO_EXPAT=1 NO_GETTEXT=1 NO_TCLTK=1 NO_PERL=1 NO_PYTHON=1 NO_RUST=1 NO_REGEX=NeedsStartEnd \
     INSTALL_SYMLINKS=1 SKIP_DASHED_BUILT_INS=1 CFLAGS=-O2 LDFLAGS=-static \
     DESTDIR=/build/git-root strip install >/dev/null
-  chown -R "$OWNER" /build/git-root
+  # Everything, the unpacked source too, so the job can remove its scratch directory.
+  chown -R "$OWNER" /build
 '
 
 rm -rf "$dest"
