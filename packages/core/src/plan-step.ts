@@ -1106,6 +1106,9 @@ function prompt(inputs: PlanInputs, correction?: string): string {
     'Unplannable means no check could observe the criterion, never that you expect it to be false:',
     'a criterion naming something the application does not have (a button, a page, a text) is planned',
     'as the check that looks for it, and the run reports that it is not there.',
+    // #541: an assertOrder the criterion never asked for came out undecided and left it unverified.
+    "Plan only the checks a criterion's words ask for. A check it does not ask for shows nothing more about it, and",
+    'every check counts: one that fails fails the criterion, and one that cannot decide leaves it unverified.',
     '',
     `Criteria:\n${criteria}`,
     '',
@@ -1287,6 +1290,8 @@ function prompt(inputs: PlanInputs, correction?: string): string {
                 'A criterion about order or position (first, second, last, at the top, sorted, newest first, in title order) is proven by an',
                 'assertOrder: an assertElement or assertText per item shows each one is there in any order, never where it sits. When the',
                 'criterion names a place ("the first row"), give the position too, or a list that kept those two in order behind another passes.',
+                'Give an assertOrder only to a criterion whose words name an order, a position or a sequence: two texts the criterion asks',
+                'to see in one row or on one page are asserted with an assertText each, and an assertOrder on them is refused.',
               ]
             : []),
           ...(flowActionKinds.includes('assertAbsent')
@@ -1486,6 +1491,47 @@ const ORDER_WORDS = [
 function aboutOrder(text: string): boolean {
   const unquoted = text.replace(/"[^"]*"|“[^”]*”|`[^`]*`/g, ' ')
   return ORDER_WORDS.some((words) => words.test(unquoted))
+}
+
+/**
+ * Words that let a criterion be about order, position or sequence (#541),
+ * read loosely and from the whole criterion, its quotes included: they decide
+ * whether a planned assertOrder is refused, so a doubtful word lets it stand.
+ * The words of the stricter ORDER_WORDS all count too.
+ */
+const ORDER_OR_POSITION_WORDS =
+  /\b(?:orders?|ordered|ordering|sequence|sequential(?:ly)?|consecutive(?:ly)?|positions?|positioned|place[ds]?|rank(?:s|ed|ing)?|sort(?:s|ed|ing)?|first|second|third|fourth|fifth|last|final|top|bottom|above|below|beneath|underneath|beside|between|adjacent|next to|precede[sd]?|preceding|follow(?:s|ed|ing)?|newest|oldest|latest|earliest|soonest|highest|lowest|ascending|descending|alphabetical(?:ly)?|chronological(?:ly)?|reverse[ds]?|\d+(?:st|nd|rd|th)|n-?th|(?:comes?|appears?|listed|shown|sits?|is|are) (?:before|after))\b/i
+
+function namesOrderOrPosition(text: string): boolean {
+  return aboutOrder(text) || ORDER_OR_POSITION_WORDS.test(text)
+}
+
+/**
+ * An assertOrder on a criterion whose words name no order, position or
+ * sequence (#541): the criterion asked only to see its items, which an
+ * assertText each shows, and an order check it never asked for decides
+ * nothing it needs but can still come out undecided (two rows holding one of
+ * its names) and leave a true criterion unverified. Refused, after one
+ * correction, like any other plan gap; the words are read loosely, so only a
+ * criterion with no word of order or place at all is held to it.
+ */
+function unaskedOrderGap(plan: Plan, inputs: PlanInputs): string | undefined {
+  // The words are read from the criterion as asked, never from the model's copy of it.
+  const asked = new Map(inputs.criteria.map((criterion) => [criterion.id, criterion.text]))
+  const flagged: string[] = []
+  for (const criterion of plan.criteria) {
+    if (!('checks' in criterion)) continue
+    const text = asked.get(criterion.id)
+    if (text === undefined || namesOrderOrPosition(text)) continue
+    for (const check of criterion.checks) {
+      if (check.kind === 'flow' && check.actions?.some((action) => action.action === 'assertOrder')) flagged.push(`criterion ${criterion.id} flow check "${check.name}"`)
+    }
+  }
+  if (flagged.length === 0) return undefined
+  return (
+    `${flagged.join(', ')} ${flagged.length === 1 ? 'asserts' : 'assert'} an order with an assertOrder, but the criterion's words name no order, position or sequence: ` +
+    "plan only the checks the criterion's words ask for, and drop the assertOrder (an assertText for each text the criterion names shows it is there)"
+  )
 }
 
 /**
@@ -3036,6 +3082,11 @@ async function planTurns(
     const marker = markerGap(plan, inputs)
     if (marker !== undefined) {
       correction = `${marker}.`
+      continue
+    }
+    const unaskedOrder = unaskedOrderGap(plan, inputs)
+    if (unaskedOrder !== undefined) {
+      correction = `${unaskedOrder}.`
       continue
     }
     const mailAddress = mailAddressGap(plan, inputs)

@@ -497,3 +497,107 @@ test('a run value in an asserted name is filled in before it is judged (#498)', 
   expect(reason).not.toContain('{{run.id}}')
   expect(reason).toMatch(/no row answers "Task [0-9a-f-]{36}"/)
 }, 15_000)
+
+// #541: on the proving ground's worker-job scenario the criterion asked that
+// the new export's row show "Ready" and "4 tasks". Both assertTexts held, but
+// the planner also added an assertOrder on those two names, which the
+// criterion never asked for. Two rows held "Ready", so the order came out
+// undecided and left a true criterion unverified.
+const WORKER_CRITERION =
+  'Signed in as the owner, clicking "Export my tasks" on `/exports` leaves the page, with no further click, showing the new export\'s row with the status "Ready" and "4 tasks" in its "Tasks" column.'
+const WORKER_TEXTS = [
+  { action: 'open', url: '/exports' },
+  { action: 'click', element: { role: 'button', name: 'Export my tasks' } },
+  { action: 'assertText', text: 'Ready' },
+  { action: 'assertText', text: '4 tasks' },
+]
+const WORKER_UNASKED = [...WORKER_TEXTS, { action: 'assertOrder', role: 'row', names: ['Ready', '4 tasks'] }]
+
+function workerPlan(actions: unknown[], text = WORKER_CRITERION): string {
+  return JSON.stringify({ schemaVersion: '1', criteria: [{ id: 'c1', text, checks: [{ kind: 'flow', name: 'export', actions }] }] })
+}
+
+test('the planner is told to plan only the checks a criterion asks for, and an assertOrder only for an order, position or sequence (#541)', async () => {
+  const runner = new FakeAgentRunner([completed(workerPlan(WORKER_TEXTS))])
+  await planRun(runner, { criteria: [{ id: 'c1', text: WORKER_CRITERION }], diff: 'diff --git a/a b/a', driver: BROWSER_FLOW_DRIVER })
+
+  const [request] = runner.requests
+  expect(request?.prompt).toContain("Plan only the checks a criterion's words ask for.")
+  expect(request?.prompt).toContain('one that fails fails the criterion, and one that cannot decide leaves it unverified')
+  expect(request?.prompt).toContain('Give an assertOrder only to a criterion whose words name an order, a position or a sequence')
+  expect(runner.requests).toHaveLength(1)
+})
+
+test('an assertOrder the criterion never asks for is sent back once, and the plan without it stands (#541)', async () => {
+  const runner = new FakeAgentRunner([completed(workerPlan(WORKER_UNASKED)), completed(workerPlan(WORKER_TEXTS))])
+  const plan = await planRun(runner, { criteria: [{ id: 'c1', text: WORKER_CRITERION }], diff: 'diff --git a/a b/a', driver: BROWSER_FLOW_DRIVER })
+
+  expect(runner.requests).toHaveLength(2)
+  expect(runner.requests[1]?.prompt).toContain('criterion c1 flow check "export" asserts an order with an assertOrder')
+  expect(runner.requests[1]?.prompt).toContain("the criterion's words name no order, position or sequence")
+  expect(runner.requests[1]?.prompt).toContain('drop the assertOrder')
+  expect(actionsOf(plan)).toEqual(WORKER_TEXTS)
+})
+
+test('an assertOrder the criterion never asks for is refused when the correction still holds it (#541)', async () => {
+  const runner = new FakeAgentRunner([completed(workerPlan(WORKER_UNASKED)), completed(workerPlan(WORKER_UNASKED))])
+  await expect(planRun(runner, { criteria: [{ id: 'c1', text: WORKER_CRITERION }], diff: 'diff --git a/a b/a', driver: BROWSER_FLOW_DRIVER })).rejects.toThrow(
+    /the model could not produce a usable plan: criterion c1 flow check "export" asserts an order with an assertOrder/,
+  )
+  expect(runner.requests).toHaveLength(2)
+})
+
+test('the words are read from the criterion as asked, loosely, so any word of order, place or sequence lets an assertOrder stand (#541)', async () => {
+  const cases: Array<[string, boolean]> = [
+    [WORKER_CRITERION, false],
+    ['the export row shows "Ready" and "4 tasks"', false],
+    ['After signing in, the dashboard shows "Welcome back"', false],
+    [ORDER_CRITERION, true],
+    ['the newest export is listed first', true],
+    ['"Ready" appears before "Queued" in the table', true],
+    ['the pinned task sits above the others', true],
+    ['the tasks keep their sequence after a reload', true],
+    ['the third row is the export', true],
+    ['the summary is placed between the header and the table', true],
+    // Quotes count too: a doubtful word lets the check stand.
+    ['the "Sort by due" menu shows both tasks', true],
+  ]
+  for (const [text, allowed] of cases) {
+    const runner = new FakeAgentRunner([completed(workerPlan(WORKER_UNASKED, text)), completed(workerPlan(WORKER_TEXTS, text))])
+    await planRun(runner, { criteria: [{ id: 'c1', text }], diff: 'diff --git a/a b/a', driver: BROWSER_FLOW_DRIVER })
+    expect([text, runner.requests.length]).toEqual([text, allowed ? 1 : 2])
+  }
+
+  // The model's copy of the criterion is not what is read.
+  const rewritten = new FakeAgentRunner([completed(workerPlan(WORKER_UNASKED, 'the rows are in order')), completed(workerPlan(WORKER_TEXTS))])
+  await planRun(rewritten, { criteria: [{ id: 'c1', text: WORKER_CRITERION }], diff: 'diff --git a/a b/a', driver: BROWSER_FLOW_DRIVER })
+  expect(rewritten.requests).toHaveLength(2)
+})
+
+test('a failed check still fails its criterion, whether the criterion asked for it or not (#541)', async () => {
+  const repoPath = await tempDir('qare-assert-order-unasked-')
+  const job: Job = {
+    id: 'job-assert-order-unasked',
+    repoPath,
+    baseRef: 'main',
+    headRef: 'HEAD',
+    profile: { inline: validateProfileConfig({ target: { url: ORIGIN, health: { http: '/up', timeout: '1s' } } }) },
+    // Authored directly, so no plan step stands between the check and the run.
+    criteria: [{ id: 'c1', text: 'the export row shows "Ready" and "4 tasks"', checks: [{ kind: 'flow', actions: [{ action: 'open', url: '/tasks' }, { action: 'assertText', text: 'Ready' }, { action: 'assertOrder', role: 'row', names: ['Write the release notes', "Renew the team's domain"] }] }] }],
+    evidenceDir: join(repoPath, 'evidence'),
+    post: 'none',
+  }
+  const { page } = pageShowing([tasksTable(BASE_ORDER)])
+
+  const { result } = await runJob(job, {
+    runCompose: async () => {
+      throw new Error('a target run must not boot anything')
+    },
+    probe: async () => ({ ok: true }),
+    pollIntervalMs: 1,
+    flowSession: async () => ({ page, trace: TRACE, dispose: async () => {}, outbound: () => [] }),
+  })
+
+  expect(result.criteria[0]?.outcome).toBe('failed')
+  expect(result.verdict).toBe('failed')
+}, 15_000)
