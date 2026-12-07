@@ -61,7 +61,7 @@ RUN curl -fsSL -o fc.tgz "https://github.com/firecracker-microvm/firecracker/rel
  && chmod 0755 /out/firecracker /out/jailer
 
 # The container engine for the guest: docker's static binaries and the two
-# plugins a compose stack needs, each checked.
+# plugins a compose stack needs, each checked. `ctr`, a debugging client, is left out.
 FROM ${DEBIAN_SLIM} AS engine
 ARG DOCKER_VERSION=29.10.1
 ARG DOCKER_SHA256=061642059fa7f2ed9b2f04a327a951cff4249585cf04b2661c2a6539197c9962
@@ -79,6 +79,7 @@ RUN curl -fsSL -o docker.tgz "https://download.docker.com/linux/static/stable/x8
  && printf '%s  docker.tgz\n%s  docker-compose\n%s  docker-buildx\n' "${DOCKER_SHA256}" "${COMPOSE_SHA256}" "${BUILDX_SHA256}" | sha256sum -c - \
  && mkdir -p /out/bin /out/plugins \
  && tar -xzf docker.tgz --strip-components=1 -C /out/bin \
+ && rm /out/bin/ctr \
  && install -m 0755 docker-compose docker-buildx /out/plugins/
 
 # The guest's root filesystem: Debian slim, iptables from its own archive,
@@ -92,9 +93,7 @@ COPY --from=engine /out/bin/ /usr/local/bin/
 COPY --from=engine /out/plugins/ /usr/local/lib/docker/cli-plugins/
 COPY agent /sbin/qare-agent
 RUN chmod 0755 /sbin/qare-agent \
- && mkdir -p /mnt/scratch /var/lib/docker /var/lib/containerd \
- && rm -f /etc/resolv.conf && ln -s /run/resolv.conf /etc/resolv.conf \
- && rm -f /etc/hostname && echo qare-vm > /etc/hostname
+ && mkdir -p /mnt/scratch /var/lib/docker /var/lib/containerd
 
 # The files the image carries, and VM.json naming them.
 FROM ${DEBIAN_SLIM} AS pack
@@ -108,6 +107,11 @@ RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends e2fsprogs jq \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=rootfs / /rootfs/
+# A build bind-mounts these two over the stage it runs, so they are set here,
+# in the copy: the guest's resolver file lives on its /run tmpfs.
+RUN rm -f /rootfs/etc/resolv.conf /rootfs/etc/hostname \
+ && ln -s /run/resolv.conf /rootfs/etc/resolv.conf \
+ && echo qare-vm > /rootfs/etc/hostname
 COPY --from=kernel /out/ /out/
 COPY --from=monitor /out/ /out/
 # Sized to what it holds and a little more: the root is never written.
@@ -120,9 +124,7 @@ RUN size=$(( $(du -sm /rootfs | cut -f1) * 110 / 100 + 32 )) \
       --arg debian "$(cat /rootfs/etc/debian_version)" \
       --arg iptables "$(chroot /rootfs dpkg-query -W -f '${Version}' iptables)" \
       --argjson files "$(for f in vmlinux kernel.config rootfs.img firecracker jailer; do sha256sum "$f"; done | jq -R 'split("  ") | {(.[1]): .[0]}' | jq -s add)" \
-      '{schemaVersion: "1", qare: $qare, arch: "x86_64",
-        versions: {kernel: $kernel, firecracker: $firecracker, docker: $docker, compose: $compose, buildx: $buildx, debian: $debian, iptables: $iptables},
-        files: $files}' > VM.json \
+      '{schemaVersion: "1", qare: $qare, arch: "x86_64", versions: {kernel: $kernel, firecracker: $firecracker, docker: $docker, compose: $compose, buildx: $buildx, debian: $debian, iptables: $iptables}, files: $files}' > VM.json \
  && cat VM.json
 
 FROM scratch
