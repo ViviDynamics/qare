@@ -211,12 +211,15 @@ mark pull_s "$(since "$step")"
 # The image disk: the flavour image and the images handed in, one docker save
 # stream, made on the runner, where they were pulled.
 #
-# An image pinned by digest (`busybox:1.36@sha256:...`) is saved with no name
-# by a daemon on the classic image store, and a build in the guest that names
-# it would then ask a registry. So it is saved under a tag of the run's own,
-# and that name is rewritten in the archive's index to the reference the
-# stack pins, which the guest's daemon (containerd's image store) loads it
-# under.
+# An image pinned by digest (`busybox:1.36@sha256:...`) must be in the guest
+# under that digest, or a build that names it asks a registry for it. Saved
+# for one platform, a multi-platform image keeps only that platform's
+# manifest and loses the name. So it is saved under a tag of the run's own,
+# for its blobs, and the archive's index then names the pinned reference at
+# the pinned digest: the registry's own index, read here and held to that
+# digest, is added beside the platform's manifest it lists. The guest's
+# daemon (containerd's image store) loads it under the pinned reference, with
+# the content of this runner's platform.
 full_name() {
   local first="${1%%/*}"
   if [ "$first" = "$1" ]; then echo "docker.io/library/$1"
@@ -244,17 +247,33 @@ for tag in "${pinned_tags[@]}"; do docker image rm "$tag" > /dev/null 2>&1 || tr
 [ "$saved" -eq 0 ] || blocked "could not start: docker save of $image ${hand_in[*]} failed: $(head -c 300 "$work/save.err" | tr '\n' ' ')"
 if [ "${#pinned_tags[@]}" -gt 0 ]; then
   meta="$work/images-meta"
-  mkdir -p "$meta"
+  mkdir -p "$meta/blobs/sha256"
   tar -xf "$work/images.tar" -C "$meta" index.json manifest.json 2> /dev/null \
     || blocked "could not start: the saved images carry no index.json and manifest.json to name the images pinned by digest in"
   tar -xf "$work/images.tar" -C "$meta" repositories 2> /dev/null || true
+  added=()
   for i in "${!pinned_tags[@]}"; do
-    from="$(full_name "${pinned_tags[$i]}")" to="$(full_name "${pinned_refs[$i]}")" tag="${pinned_tags[$i]}"
-    jq -c --arg from "$from" --arg to "$to" \
-      '.manifests |= map(if (.annotations // {})["io.containerd.image.name"] == $from then .annotations = {"io.containerd.image.name": $to} else . end)' \
+    ref="${pinned_refs[$i]}" tag="${pinned_tags[$i]}"
+    from="$(full_name "$tag")" to="$(full_name "$ref")" digest="${ref##*@}"
+    entry="$(jq -c --arg from "$from" '[.manifests[] | select((.annotations // {})["io.containerd.image.name"] == $from)][0] // empty' "$meta/index.json")"
+    [ -n "$entry" ] || blocked "could not start: the image disk does not hold $ref, which the stack pins by digest"
+    if [ "$(jq -r .digest <<< "$entry")" = "$digest" ]; then
+      # Pinned to this platform's manifest itself: only the name is missing.
+      target="$entry"
+    else
+      blob="$meta/blobs/sha256/${digest#sha256:}"
+      docker buildx imagetools inspect --raw "$ref" > "$blob" 2> "$work/index.err" \
+        || blocked "could not start: the index $ref pins could not be read on the runner: $(head -c 300 "$work/index.err" | tr '\n' ' ')"
+      [ "sha256:$(sha256sum "$blob" | cut -d' ' -f1)" = "$digest" ] \
+        || blocked "could not start: the registry answered $ref with an index that is not the digest the stack pins"
+      jq -e --arg child "$(jq -r .digest <<< "$entry")" '[.manifests[]?.digest] | index($child) != null' "$blob" > /dev/null \
+        || blocked "could not start: the index $ref pins does not list the manifest pulled for linux/amd64"
+      target="$(jq -c --arg digest "$digest" --argjson size "$(stat -c %s "$blob")" '{mediaType: (.mediaType // "application/vnd.oci.image.index.v1+json"), digest: $digest, size: $size}' "$blob")"
+      added+=("blobs/sha256/${digest#sha256:}")
+    fi
+    jq -c --arg from "$from" --arg to "$to" --argjson target "$target" \
+      '.manifests |= map(if (.annotations // {})["io.containerd.image.name"] == $from then ($target | del(.annotations) | .annotations = {"io.containerd.image.name": $to}) else . end)' \
       "$meta/index.json" > "$meta/index.new" && mv "$meta/index.new" "$meta/index.json"
-    jq -e --arg to "$to" '[.manifests[] | (.annotations // {})["io.containerd.image.name"]] | index($to) != null' "$meta/index.json" > /dev/null \
-      || blocked "could not start: the image disk does not name ${pinned_refs[$i]}, which the stack pins by digest"
     jq -c --arg tag "$tag" 'map(.RepoTags |= ((. // []) - [$tag]))' "$meta/manifest.json" > "$meta/manifest.new" && mv "$meta/manifest.new" "$meta/manifest.json"
     if [ -f "$meta/repositories" ]; then
       jq -c --arg repo "${tag%:*}" 'del(.[$repo])' "$meta/repositories" > "$meta/repositories.new" && mv "$meta/repositories.new" "$meta/repositories"
@@ -262,7 +281,7 @@ if [ "${#pinned_tags[@]}" -gt 0 ]; then
   done
   members=(index.json manifest.json)
   [ -f "$meta/repositories" ] && members+=(repositories)
-  { tar --delete -f "$work/images.tar" "${members[@]}" && tar -rf "$work/images.tar" -C "$meta" "${members[@]}"; } 2> "$work/tar.err" \
+  { tar --delete -f "$work/images.tar" "${members[@]}" && tar -rf "$work/images.tar" -C "$meta" "${members[@]}" "${added[@]}"; } 2> "$work/tar.err" \
     || blocked "could not start: the image disk could not name the images pinned by digest: $(head -c 300 "$work/tar.err" | tr '\n' ' ')"
 fi
 mark save_s "$(since "$step")"

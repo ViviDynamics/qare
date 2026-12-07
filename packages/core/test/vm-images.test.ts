@@ -97,7 +97,12 @@ test('a resolved compose file names each service\'s image, and each build\'s Doc
       { ref: 'postgres:16', for: ['head service db (image)'] },
       { ref: 'alpine:3.20', for: ['head service inline (inline Dockerfile), FROM alpine:3.20'] },
     ],
-    unresolved: [],
+    unresolved: [
+      {
+        for: `head service worker (worker.Dockerfile), FROM python@${DIGEST}`,
+        reason: `python@${DIGEST} is pinned by digest, and a build asks the image's registry for a base pinned by digest even when the image is handed in, which the VM, with no network, cannot reach`,
+      },
+    ],
   })
 })
 
@@ -131,5 +136,20 @@ test('an image the run can do without stays optional only while nothing that nee
   expect(into.list().images).toEqual([
     { ref: 'acme/app:base-abc', for: ['base.image'], optional: true },
     { ref: 'busybox:1.36', for: ['app.boot.image', 'base.image'] },
+  ])
+})
+
+test('a FROM pinned by digest is handed in, and named as one a build in the VM cannot use, since the build asks its registry for it', () => {
+  const list = fromDockerfile(`FROM busybox:1.36@${DIGEST} AS base\nFROM base\nCOPY --from=alpine@${DIGEST} /a /a\n`)
+  expect(list.images.map((image) => image.ref)).toEqual([`busybox:1.36@${DIGEST}`, `alpine@${DIGEST}`])
+  expect(list.unresolved).toEqual([
+    {
+      for: `web, FROM busybox:1.36@${DIGEST}`,
+      reason: `busybox:1.36@${DIGEST} is pinned by digest, and a build asks the image's registry for a base pinned by digest even when the image is handed in, which the VM, with no network, cannot reach`,
+    },
+    {
+      for: `web, COPY --from=alpine@${DIGEST}`,
+      reason: `alpine@${DIGEST} is pinned by digest, and a build asks the image's registry for a base pinned by digest even when the image is handed in, which the VM, with no network, cannot reach`,
+    },
   ])
 })

@@ -165,6 +165,13 @@ export function dockerfileImages(
     const lower = value.toLowerCase()
     if (lower === 'scratch' || stages.has(lower) || /^[0-9]+$/.test(value)) return
     opts.into.add(value, `${opts.needer}, ${how}`)
+    // Handed in all the same, so a build that learns to read it from the
+    // daemon has it; but today the build asks the registry for it first.
+    if (value.includes('@sha256:'))
+      opts.into.unresolve(
+        `${opts.needer}, ${how}`,
+        `${value} is pinned by digest, and a build asks the image's registry for a base pinned by digest even when the image is handed in, which the VM, with no network, cannot reach`,
+      )
   }
   for (const line of lines) {
     const space = line.search(/\s/)

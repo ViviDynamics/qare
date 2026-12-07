@@ -592,14 +592,25 @@ What phase 3 changed from this plan:
   images by tag far more often than by digest, and the guest's builds and
   compose name them as written. So the runner pulls each by the reference
   the stack writes, whatever its daemon already holds, and the runner's
-  `boundary.json` names the digest each pull resolved. An image the stack
-  pins by digest is pulled and handed in by that digest. A runner daemon on
-  the classic image store saves such an image with no name, and the guest
-  would then ask a registry for it, so `qare-vm-run` saves it under a tag
-  of its own and renames it in the archive's index to the pinned
-  reference, which the guest's daemon (containerd's image store) loads it
-  under (`examples/internet-build-app` pins its base by tag and digest and
-  gets past its `FROM` in the guest, to fail at its `RUN`).
+  `boundary.json` names the digest each pull resolved.
+- **An image pinned by digest is handed in at that digest.** Saved for one
+  platform, a multi-platform image keeps only that platform's manifest and
+  loses its name, so `qare-vm-run` saves it under a tag of its own and then
+  names the pinned reference in the archive's index at the pinned digest,
+  adding the registry's own index (read on the runner and held to that
+  digest). A service's `image:` pinned by digest then runs from the
+  handed-in copy: `examples/pinned-app` pins its database that way, on both
+  sides.
+- **A Dockerfile `FROM` pinned by digest does not build in the guest yet.**
+  BuildKit (the docker driver, on containerd's image store) asks the
+  image's registry for a base pinned by digest even when the image is in
+  the daemon under that digest, with or without `--pull=false`; this was
+  checked on daemons that had never had a network. The listing names such a
+  base in `unresolvedImages`, so the evidence says why the build failed. A
+  build context of `oci-layout://` pointing at the handed-in image did build
+  the pinned base offline, through compose's `additional_contexts`, which
+  is one way for phase 4 to close this without putting registries on the
+  allow list (see "Open for phase 4" below).
 - **Beyond `FROM`:** a build's `COPY --from`, `RUN --mount from=`, a named
   context of `docker-image://`, and the frontend a `syntax` directive names
   are pulled too, since each is a pull the build would make. A build
@@ -621,6 +632,17 @@ What phase 3 changed from this plan:
   `egress-app` on the runner and in the VM, held to the same verdict,
   criterion outcomes and stack egress record, then `internet-build-app` in the
   VM.
+
+Open for phase 4, from phase 3: a Dockerfile `FROM` (or `COPY --from`)
+pinned by digest needs either its registry reachable, which the allow list
+leaves off by default because a registry can carry data out, or the build to
+read the handed-in image from disk. The recommendation is the second: the
+guest unpacks the image disk as an OCI layout, and the compose boot inside
+the VM adds, for each base pinned by digest, a build context of
+`oci-layout://` at that digest through an override file, as it already
+writes overrides for the build cache. Nothing changes for a profile author,
+and no registry joins the allow list. The owner's call, since it is the one
+place the boot inside the VM would differ from the boot on a runner.
 
 **Phase 4: the network boundary.**
 

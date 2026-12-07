@@ -193,7 +193,11 @@ guest's daemon instead of asking a registry it cannot reach. The guest still
 has no network interface: a build whose `RUN` step fetches from the
 internet fails, and the run is blocked naming the build and the step. A
 later phase gives the VM a network held to an allow list, with
-`outbound.hosts` for what a build or a suite fetches.
+`outbound.hosts` for what a build or a suite fetches. An image pinned by
+digest is handed in at that digest and runs from it as a service's
+`image:`, but a Dockerfile `FROM` pinned by digest does not build in the
+guest yet: the build asks the image's registry for it even when the image
+is there, and the listing names it in `unresolvedImages`.
 
 CI's `vm-image` job runs qare's booted examples through the pipeline's own
 execute steps on the runner and inside a guest built from the tree, and
@@ -202,9 +206,10 @@ holds the two to the same verdict, outcomes and egress record
 build, and a suite that runs `docker compose exec` in the booted service),
 `pinned-app` (a build, pinned addresses, a seed through `docker compose
 exec`, a stub) and `egress-app` (refused for its undeclared vendor by the
-stack's own record, on both sides). `internet-build-app` runs in the guest
-alone: its base image is pinned by tag and digest and handed in, its `RUN`
-step fetches from the internet, and the run is blocked naming the build. It
+stack's own record, on both sides; its database image is pinned by digest
+and handed in at that digest). `internet-build-app` runs in the guest
+alone: its `RUN` step fetches from the internet, and the run is blocked
+naming the build. It
 also withholds `/dev/kvm` and starves the guest's ready budget, and holds
 each to its refusal or block. The release's `vm-check` does the same with
 the published guest, through the pipeline's own prepare step.

@@ -145,6 +145,7 @@ list_images() {
     --head "$(git rev-parse HEAD)" --profile "$example/.qa" --evidence evidence
 }
 
+pinned_db=busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
 compared=(examples/command-app examples/compose-app examples/pinned-app examples/egress-app)
 for example in "${compared[@]}" examples/internet-build-app; do
   while IFS= read -r ref; do
@@ -187,6 +188,12 @@ for example in "${compared[@]}"; do
   jq -e '.boundary == "vm" and .network == "none" and .complete == true and ([.images[] | .handedIn and (.digest | test("^sha256:[0-9a-f]{64}$"))] | all)' \
     "vm-run/$name-vm/boundary.json" > /dev/null || fail "$name's VM run has no boundary.json from the runner naming the images it handed in by digest: $(jq -c '.images' "vm-run/$name-vm/boundary.json" 2> /dev/null)"
   jq -e '[.images[].ref] | index("busybox:1.36") != null' "vm-run/$name-vm/boundary.json" > /dev/null || fail "$name's VM run did not hand in busybox:1.36, which its stack names"
+  # pinned-app's database is pinned by digest: it ran in the VM from the copy
+  # handed in under that reference, at that digest.
+  if [ "$name" = pinned-app ]; then
+    jq -e --arg ref "$pinned_db" '[.images[] | select(.ref == $ref and .handedIn and .digest == ($ref | sub("^.*@"; "")))] | length == 1' "vm-run/$name-vm/boundary.json" > /dev/null \
+      || fail "pinned-app's database image, pinned by digest, was not handed in at its digest: $(jq -c '.images' "vm-run/$name-vm/boundary.json")"
+  fi
   jq -e '.environment.boundary == null' "vm-run/$name-runner/result.json" > /dev/null || fail "$name on the runner recorded a boundary it did not have"
   grep -aq 'QARE-VM net none' "vm-run/$name-vm.console.log" || fail "the guest that ran $name did not report that it had no network interface"
   jq -e '.schemaVersion == "1"' "vm-run/$name-vm/quarantine.json" > /dev/null || fail "$name's quarantine store did not come back with its evidence"
@@ -196,8 +203,7 @@ done
 
 # 3. A build that fetches from the internet, inside the VM only: the VM has no
 # network, so the build fails, and the run is blocked naming the build and
-# the step that fetched. Its base image is pinned by tag and digest and must
-# have been handed in, or the build would have failed on it before the RUN.
+# the step that fetched.
 before="$(compose_containers)"
 run_plan block examples/internet-build-app vm-run/internet-build-app-vm
 internet_wall="$wall"
@@ -206,8 +212,6 @@ internet_wall="$wall"
 # that fetched: not at a base image it had to ask a registry for.
 jq -e '.verdict == "blocked" and ([.criteria[] | .outcome == "unverified" and ((.reason // "") | contains("compose build exited") and contains("process \"/bin/sh -c wget") and contains("did not complete successfully") and (contains("failed to resolve source metadata") | not))] | all)' \
   vm-run/internet-build-app-vm/result.json > /dev/null || fail "internet-build-app was not blocked naming its build and the step that fetched: $(jq -c '[.criteria[] | {outcome, reason}]' vm-run/internet-build-app-vm/result.json)"
-jq -e '[.images[] | select(.ref == "busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662" and .handedIn)] | length == 1' \
-  vm-run/internet-build-app-vm/boundary.json > /dev/null || fail "internet-build-app's base image, pinned by digest, was not handed in: $(jq -c '.images' vm-run/internet-build-app-vm/boundary.json)"
 [ "$(compose_containers)" = "$before" ] || fail "internet-build-app in the VM left a compose container on the runner's daemon"
 echo "vm-run: internet-build-app's build could not fetch inside the VM, and the run was blocked naming the build: $(jq -r '.criteria[0].reason' vm-run/internet-build-app-vm/result.json | head -c 400)"
 
