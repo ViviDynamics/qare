@@ -108,15 +108,17 @@ test('the environment and the caller each set the size, and the caller wins', as
 
 test('a batch that is cut off leaves only its own criteria unverified, with the reason, and the other findings stand', async () => {
   process.env[VERIFY_BATCH_SIZE_ENV] = '2'
-  const runner = new AnsweringRunner((ids) => (ids.includes('c1') ? CUT_OFF : answered([{ criterionId: 'c4', problem: 'the output shows the scenario was skipped' }])))
+  // Every turn that asks about c1 or c2 is cut off, so the batch's second try
+  // in halves (#545) is cut off too.
+  const runner = new AnsweringRunner((ids) => (ids.includes('c1') || ids.includes('c2') ? CUT_OFF : answered([{ criterionId: 'c4', problem: 'the output shows the scenario was skipped' }])))
 
   const { verdicts } = await runVerifier(runner, inputs())
 
   expect(outcomes(verdicts)).toEqual({ c1: 'unverified', c2: 'unverified', c3: 'proven', c4: 'unverified' })
   const reasons = Object.fromEntries(verdicts.map((verdict) => [verdict.criterionId, verdict.reason]))
   expect(reasons.c1).toMatch(/^verifier did not answer: the run stopped \(max_tokens.*16384 output tokens.*QARE_MAX_OUTPUT_TOKENS/)
-  // A turn asked about less also fits its budget, and the reason says so.
-  expect(reasons.c1).toContain('QARE_VERIFY_BATCH_SIZE')
+  // The reason says the turn was already asked about less.
+  expect(reasons.c1).toContain('already the second try, as half of a batch cut off the same way')
   expect(reasons.c2).toBe(reasons.c1)
   expect(reasons.c4).toBe('verifier: the output shows the scenario was skipped')
 })

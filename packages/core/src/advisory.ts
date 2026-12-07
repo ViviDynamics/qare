@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { ModelUsage } from './metrics.js'
 import { BUILTIN_REDACTION_RULES, redactAdvisory, redactText, type RedactionRule } from './redact.js'
 import type { RunResult } from './result.js'
-import { modelCallFailure, outputBudget, stoppedRunFailure, type AgentRunRequest, type AgentRunner } from './runner.js'
+import { modelCallFailure, modelRetryLines, outputBudget, stoppedRunFailure, type AgentRunRequest, type AgentRunner } from './runner.js'
 
 /**
  * The advisory UX review (#150). Some problems a change introduces are
@@ -374,6 +374,8 @@ export async function runUxReview(
     if (timer !== undefined) clearTimeout(timer)
   }
   if (result === gaveUp) return unavailable(screens, `no answer within ${timeoutMs} ms`)
+  // Each time nare tried again inside the run goes to the log, by class (#545).
+  for (const line of modelRetryLines(result)) request.log?.(`advisory: the UX review: ${line}`)
   if (result.status !== 'completed') {
     const stopped = stoppedRunFailure(result)
     const reason = `the run stopped (${result.stopReason})${stopped.suffix}`

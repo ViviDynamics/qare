@@ -71,6 +71,9 @@ export function stopDetail(
   env: Record<string, string | undefined> = process.env,
 ): string {
   if (stopReason === 'context') return contextDetail(env)
+  // nare asked again once, naming the schema error (#545), and the answer
+  // still did not satisfy it.
+  if (stopReason === 'schema_violation') return 'schema_violation, the answer did not satisfy its schema after nare asked again once naming the error'
   if (stopReason !== 'max_tokens') return stopReason
   return `max_tokens, the turn was cut off at its budget of ${budget.maxOutputTokens} output tokens, which ${MAX_OUTPUT_TOKENS_ENV} raises (max-output-tokens in the pipeline)`
 }
@@ -112,7 +115,7 @@ export interface AgentRunRequest {
 
 export type AgentRunStatus = 'completed' | 'failed'
 
-export type AgentStopReason = 'end_turn' | 'max_tokens' | 'context' | 'cancelled' | 'error'
+export type AgentStopReason = 'end_turn' | 'max_tokens' | 'context' | 'schema_violation' | 'cancelled' | 'error'
 
 export interface AgentUsage {
   inputTokens: number
@@ -128,6 +131,48 @@ export interface AgentRunResult {
   error?: string
   /** The model turns the run took, tool rounds included (#418), when the harness counts them. */
   turns?: number
+  /**
+   * Every time the harness tried again inside the run (#545): a model request
+   * it resent after a passing failure, and an answer it asked for again
+   * because it did not satisfy the schema. By class alone, never the
+   * provider's words, so the caller can write each one to its log.
+   */
+  retries?: ModelRetry[]
+  /** How the run's model request failed for good (#545), when it did and the harness said. */
+  failure?: ModelRequestFailure
+}
+
+/**
+ * One time the harness tried again inside a run (#545). Transport retries are
+ * the harness's own (nare resends a request that failed for a passing reason,
+ * with its own budget and backoff), and so is the one schema correction; the
+ * caller only reports them.
+ */
+export type ModelRetry =
+  | {
+      kind: 'transport'
+      /** nare's class: status, timeout, connection, stream or overloaded. */
+      reason: string
+      /** The HTTP status the provider answered with, when one arrived. */
+      status?: number
+      attempt: number
+      of: number
+      waitSeconds: number
+    }
+  | {
+      kind: 'schema'
+      number: number
+      /** The rules the answer broke, by code (invalid_json, required, ...). */
+      codes: string[]
+    }
+
+/** nare's record of a model request that failed for good (#545): an enum, a status and a count. */
+export interface ModelRequestFailure {
+  reason?: string
+  status?: number
+  /** Whether it was a passing failure, so the harness's retries ran out; false means it was never retried. */
+  transient: boolean
+  attempts: number
 }
 
 export interface AgentRunner {
@@ -235,11 +280,89 @@ export function modelCallFailure(error: unknown): ModelFailure {
  * stopped on an error says the call failed, whatever the harness said about
  * it. The harness's words are the detail, for the log only.
  */
-export function stoppedRunFailure(result: Pick<AgentRunResult, 'stopReason' | 'error'>): { suffix: string; detail?: string } {
+export function stoppedRunFailure(result: Pick<AgentRunResult, 'stopReason' | 'error' | 'failure'>): { suffix: string; detail?: string } {
+  const named = result.failure === undefined ? undefined : failureClass(result.failure)
   return {
-    suffix: result.stopReason === 'error' ? `: ${MODEL_FAILURES.failed}` : '',
+    suffix: result.stopReason === 'error' ? `: ${MODEL_FAILURES.failed}${named === undefined ? '' : ` (${named})`}` : '',
     ...(result.error === undefined || result.error === '' ? {} : { detail: result.error }),
   }
+}
+
+/**
+ * The class of a model request that failed for good (#545), from nare's
+ * record: the HTTP status or the kind of failure, and whether it was tried
+ * again. Only a status code, an enum and a count, so it is safe to publish.
+ */
+export function failureClass(failure: ModelRequestFailure): string | undefined {
+  const what = failure.status !== undefined ? `HTTP ${failure.status}` : failure.reason
+  if (what === undefined) return undefined
+  if (!failure.transient) return `${what}, not retried`
+  return `${what}, after ${failure.attempts} ${failure.attempts === 1 ? 'attempt' : 'attempts'}`
+}
+
+/**
+ * One log line for each time the harness tried again inside a run (#545),
+ * by class: the caller prefixes who asked, and writes them where the run's
+ * log keeps model output.
+ */
+export function modelRetryLines(result: Pick<AgentRunResult, 'retries'>): string[] {
+  return (result.retries ?? []).map((retry) => {
+    if (retry.kind === 'schema')
+      return `nare asked again for an answer that did not satisfy the schema (correction ${retry.number}: ${retry.codes.join(', ') || 'no code given'})`
+    const what = retry.status !== undefined ? `HTTP ${retry.status}` : retry.reason
+    return `nare resent the model request after a passing failure (${what}), retry ${retry.attempt} of ${retry.of} after ${retry.waitSeconds}s`
+  })
+}
+
+/** A word nare uses as a class: lower case letters and underscores, short. Anything else is not a class. */
+const CLASS_WORD = /^[a-z][a-z_]{0,39}$/
+
+function httpStatus(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 100 && value <= 599 ? value : undefined
+}
+
+function count(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+}
+
+/**
+ * A retry from one of nare's progress events (#545), or none. Only the class
+ * is read: the event's text and its `error` carry the provider's own words
+ * (#469), which stay out of everything qare writes from here.
+ */
+function retryOf(event: { detail?: unknown }): ModelRetry | undefined {
+  const detail = event.detail
+  if (typeof detail !== 'object' || detail === null) return undefined
+  const { retry, schema_correction: correction, errors } = detail as Record<string, unknown>
+  if (typeof retry === 'object' && retry !== null) {
+    const r = retry as Record<string, unknown>
+    const attempt = count(r.attempt)
+    const of = count(r.retries)
+    const status = httpStatus(r.status)
+    const wait = typeof r.wait === 'number' && Number.isFinite(r.wait) && r.wait >= 0 ? r.wait : undefined
+    if (typeof r.reason !== 'string' || !CLASS_WORD.test(r.reason) || attempt === undefined || of === undefined || wait === undefined) return undefined
+    return { kind: 'transport', reason: r.reason, ...(status === undefined ? {} : { status }), attempt, of, waitSeconds: wait }
+  }
+  if (typeof correction === 'object' && correction !== null) {
+    const number = count((correction as Record<string, unknown>).number)
+    if (number === undefined) return undefined
+    const codes = Array.isArray(errors)
+      ? [...new Set(errors.map((error) => (typeof error === 'object' && error !== null ? (error as Record<string, unknown>).code : undefined)).filter((code): code is string => typeof code === 'string' && CLASS_WORD.test(code)))]
+      : []
+    return { kind: 'schema', number, codes }
+  }
+  return undefined
+}
+
+/** nare's failure record on a result line (#545), or none when it is absent or not the shape nare documents. */
+function failureOf(value: unknown): ModelRequestFailure | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const f = value as Record<string, unknown>
+  const attempts = count(f.attempts)
+  if (typeof f.transient !== 'boolean' || attempts === undefined) return undefined
+  const status = httpStatus(f.status)
+  const reason = typeof f.reason === 'string' && CLASS_WORD.test(f.reason) ? f.reason : undefined
+  return { ...(reason === undefined ? {} : { reason }), ...(status === undefined ? {} : { status }), transient: f.transient, attempts }
 }
 
 export interface NareAgentRunnerOptions {
@@ -266,6 +389,8 @@ const STOP_REASONS: Record<string, AgentStopReason> = {
   tool_use: 'end_turn',
   stop_sequence: 'end_turn',
   max_tokens: 'max_tokens',
+  // An answer that still failed its schema after nare asked again once (#545).
+  schema_violation: 'schema_violation',
   // The context estimate reached the window after elision (#391): a limit the
   // caller sets, so it is kept apart from error.
   context: 'context',
@@ -274,6 +399,7 @@ const STOP_REASONS: Record<string, AgentStopReason> = {
 interface NareEvent {
   type: string
   text: string
+  detail?: unknown
 }
 
 interface NareResult {
@@ -286,6 +412,7 @@ interface NareResult {
   contract: number
   error: string | null
   questions: string[]
+  failure?: unknown
 }
 
 function toolFlag(policy: ToolPolicy): string {
@@ -397,6 +524,11 @@ export class NareAgentRunner implements AgentRunner {
       // planner recovers a cut-off turn itself (#358), and the verifier reports
       // one as unavailable with the batch size that avoids it.
       argv.push('--max-cutoffs', '0')
+      // An answer that does not satisfy the schema (two JSON documents, a
+      // missing field) is asked for again once, naming the error, and then
+      // ends the run as schema_violation (#545). nare's own default today,
+      // named so a change of default cannot change how often qare asks.
+      if (request.outputSchema) argv.push('--max-corrections', '1')
       if (this.options.root) argv.push('--root', this.options.root)
       if (this.options.imageInput === true) argv.push('--image-input')
       if (request.outputSchema) {
@@ -497,7 +629,12 @@ export class NareAgentRunner implements AgentRunner {
     // Only a completed run yields an answer. blocked and error both fail
     // closed, and a stop reason outside the mapped set is reported as an error
     // rather than flattened into end_turn, which would read as finished.
+    const retries = lines
+      .filter((line): line is NareEvent => line.type === 'progress')
+      .map(retryOf)
+      .filter((retry): retry is ModelRetry => retry !== undefined)
     const completed = last.status === 'done'
+    const failure = completed ? undefined : failureOf(last.failure)
     if (completed && answer === undefined) {
       // nare emits an output event on every done run, so a done result without
       // one means the contract was broken. Reporting completed with no answer
@@ -517,6 +654,8 @@ export class NareAgentRunner implements AgentRunner {
       // HTTP 524. The reason nare already knows belongs in the result.
       ...(completed || !last.error ? {} : { error: last.error }),
       ...(typeof last.turns === 'number' && Number.isSafeInteger(last.turns) && last.turns >= 0 ? { turns: last.turns } : {}),
+      ...(retries.length === 0 ? {} : { retries }),
+      ...(failure === undefined ? {} : { failure }),
     }
   }
 }

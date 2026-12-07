@@ -9,7 +9,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-const { NareAgentRunner, connectMcpServer, startMcpToolServer } = await import('/opt/qare/lib/packages/core/dist/index.js')
+const { NareAgentRunner, connectMcpServer, modelRetryLines, runVerifier, startMcpToolServer, stoppedRunFailure } = await import('/opt/qare/lib/packages/core/dist/index.js')
 const versions = JSON.parse(execFileSync('python3', ['-c',
   'import json, importlib.metadata as m; print(json.dumps({p: m.version(p) for p in ["nare", "pillow", "opentelemetry-api"]}))',
 ], { encoding: 'utf8' }))
@@ -38,6 +38,32 @@ const server = createServer(async (request, response) => {
   if (!reply) {
     response.writeHead(500)
     response.end(JSON.stringify({ error: 'unplanned model turn' }))
+    return
+  }
+  // An injected failure (#545): an HTTP error status, a connection closed
+  // before any byte, a reply held past the request timeout, or a stream cut
+  // before its completion marker.
+  if (reply.fail === 'reset') {
+    request.socket.destroy()
+    return
+  }
+  if (typeof reply.fail === 'number') {
+    response.writeHead(reply.fail)
+    response.end(JSON.stringify({ error: { message: `injected ${reply.fail}` } }))
+    return
+  }
+  if (reply.delay) await new Promise((resolve) => setTimeout(resolve, reply.delay))
+  if (reply.stream !== undefined) {
+    response.writeHead(200, { 'content-type': 'text/event-stream' })
+    const chunk = (body) => response.write(`data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', model: 'fixture', ...body })}\n\n`)
+    chunk({ choices: [{ index: 0, delta: { role: 'assistant', content: reply.stream } }] })
+    if (reply.dropped) {
+      response.end()
+      return
+    }
+    chunk({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })
+    chunk({ choices: [], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } })
+    response.end('data: [DONE]\n\n')
     return
   }
   response.end(JSON.stringify({
@@ -84,6 +110,92 @@ try {
   assert.deepEqual(JSON.parse(corrected.output), { verdict: 'corrected' })
   assert.equal(requests.length, 2)
   console.log('PASS: schema correction through real nare')
+
+  // #545: a model call that fails for a passing reason is tried again by
+  // nare, inside the call, after a backoff, and never after a 401 or 403.
+  // qare reads each retry back by class and writes it to the log, names the
+  // class when the call still fails, and splits a verifier batch cut off at
+  // its budget once. Each failure class is injected into the model endpoint
+  // the pinned nare really calls.
+  const PROVIDER = 'injected'
+  const noWords = (run) => assert.ok(!JSON.stringify({ ...run, error: undefined }).includes(PROVIDER), JSON.stringify(run))
+  const passing = [
+    ['HTTP 429', { fail: 429 }, runner, { reason: 'status', status: 429 }],
+    ['HTTP 503', { fail: 503 }, runner, { reason: 'status', status: 503 }],
+    ['a closed connection', { fail: 'reset' }, runner, { reason: 'connection' }],
+    ['a read timeout', { delay: 2500, ...answer('{"verdict":"late"}') }, new NareAgentRunner({ root, env: { ...env, NARE_REQUEST_TIMEOUT: '1' } }), { reason: 'timeout' }],
+  ]
+  for (const [label, failure, through, retried] of passing) {
+    reset(failure, answer('{"verdict":"retried"}'))
+    const run = await through.run(base)
+    assert.equal(run.status, 'completed', label)
+    assert.deepEqual(JSON.parse(run.output), { verdict: 'retried' }, label)
+    assert.equal(requests.length, 2, label)
+    assert.deepEqual(run.retries, [{ kind: 'transport', ...retried, attempt: 1, of: 3, waitSeconds: 2 }], label)
+    // A failed attempt has no usage: only the answer that arrived is counted.
+    assert.deepEqual(run.usage, { inputTokens: 10, outputTokens: 5 }, label)
+    assert.match(modelRetryLines(run)[0], /^nare resent the model request after a passing failure \((HTTP \d+|connection|timeout)\), retry 1 of 3 after 2s$/, label)
+    noWords(run)
+  }
+  const streamed = new NareAgentRunner({ root, env: { ...env, NARE_STREAM: 'true' } })
+  reset({ stream: '{"verd', dropped: true }, { stream: '{"verdict":"retried"}' })
+  const resumed = await streamed.run(base)
+  assert.equal(resumed.status, 'completed')
+  assert.deepEqual(JSON.parse(resumed.output), { verdict: 'retried' })
+  assert.deepEqual(resumed.retries, [{ kind: 'transport', reason: 'stream', attempt: 1, of: 3, waitSeconds: 2 }])
+  console.log('PASS: HTTP 429, HTTP 503, a closed connection, a read timeout and a dropped stream are each tried once more after a backoff, and read back by class')
+
+  // A second failure ends the call, named by class: one nare retry here, so
+  // the case takes one backoff and not three.
+  const once = new NareAgentRunner({ root, env: { ...env, NARE_REQUEST_RETRIES: '1' } })
+  reset({ fail: 503 }, { fail: 503 })
+  const outlasted = await once.run(base)
+  assert.equal(outlasted.status, 'failed')
+  assert.equal(requests.length, 2)
+  assert.deepEqual(outlasted.failure, { reason: 'status', status: 503, transient: true, attempts: 2 })
+  assert.equal(stoppedRunFailure(outlasted).suffix, ': the model call failed (HTTP 503, after 2 attempts)')
+  noWords(outlasted)
+  for (const status of [401, 403]) {
+    reset({ fail: status }, answer('{"verdict":"never asked"}'))
+    const refused = await runner.run(base)
+    assert.equal(refused.status, 'failed')
+    assert.equal(requests.length, 1, `HTTP ${status} is never retried`)
+    assert.equal(refused.retries, undefined)
+    assert.equal(stoppedRunFailure(refused).suffix, `: the model call failed (HTTP ${status}, not retried)`)
+    replies = []
+  }
+  console.log('PASS: a second failure ends the call naming its class, and HTTP 401 and 403 are never retried')
+
+  // An answer carrying two JSON documents is asked for again once, naming
+  // the error, and both turns' tokens are the call's cost (#51).
+  reset(answer('{"verdict":"one"} {"verdict":"two"}'), answer('{"verdict":"single"}'))
+  const twice = await runner.run(base)
+  assert.equal(twice.status, 'completed')
+  assert.deepEqual(JSON.parse(twice.output), { verdict: 'single' })
+  assert.equal(requests.length, 2)
+  assert.ok(String(requests[1].messages.at(-1).content).includes('two JSON documents'))
+  assert.deepEqual(twice.retries, [{ kind: 'schema', number: 1, codes: ['invalid_json'] }])
+  assert.deepEqual(twice.usage, { inputTokens: 20, outputTokens: 10 })
+  console.log('PASS: an answer with two JSON documents is asked for again once, naming the error, and its tokens count')
+
+  // A verifier batch cut off at max_tokens is asked again once as two
+  // halves, through the real runner, and only the answers that arrived decide.
+  const proven = (id) => ({ criterionId: id, outcome: 'proven', regression: false, reason: '' })
+  const findings = (list) => answer(JSON.stringify({ findings: list }))
+  reset(answer('{"findings": [', 'length'), findings([]), findings([{ criterionId: 'c3', problem: 'the output shows it skipped' }]))
+  const logged = []
+  const verified = await runVerifier(runner, {
+    instructions: 'Judge the evidence.',
+    criteria: ['c1', 'c2', 'c3'].map(proven),
+    claims: ['c1', 'c2', 'c3'].map((id) => ({ criterionId: id, text: `criterion ${id} holds`, evidence: [] })),
+    diff: '',
+    batchSize: 3,
+  }, { toolPolicy: 'none' }, (line) => logged.push(line))
+  assert.equal(requests.length, 3)
+  assert.deepEqual(verified.verdicts.map((verdict) => verdict.outcome), ['proven', 'proven', 'unverified'])
+  assert.deepEqual(logged, ['verifier: c1, c2, c3: the turn was cut off at max_tokens, so it is asked again once as two batches (c1, c2) and (c3)'])
+  assert.deepEqual(verified.usage, { inputTokens: 30, outputTokens: 15 })
+  console.log('PASS: a verifier batch cut off at max_tokens is asked again once as two halves through real nare')
 
   await writeFile(join(root, 'evidence.txt'), 'fixture evidence')
   reset({
@@ -224,6 +336,7 @@ try {
   reset(answer('not JSON'), answer('still not JSON'))
   const invalid = await runner.run(base)
   assert.equal(invalid.status, 'failed')
+  assert.equal(invalid.stopReason, 'schema_violation')
   assert.equal(invalid.output, undefined)
   assert.equal(requests.length, 2)
   console.log('PASS: schema violation fails closed')

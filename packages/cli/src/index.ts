@@ -1081,6 +1081,9 @@ async function planCommand(argv: string[], out: Writer, err: Writer): Promise<nu
         ...(suites === undefined && declaredSuites.length === 0 ? {} : { suites: plannerSuites }),
         // A plan of several turns says where it stands (#259): with a slow
         // model each turn is minutes, and a lost one is named as it happens.
+        // Each retry of a planning turn is written here, by class (#545),
+        // whether the plan is one batch or many.
+        onRetry: (line) => out.write(`${line}\n`),
         onBatch: (report) => {
           batchCount = report.of
           if (report.of === 1) return
