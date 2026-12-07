@@ -244,3 +244,23 @@ test('a result names only a boundary the runner writes', () => {
   expect(() => loadResult(withBoundary({ mode: 'block', boundary: 'vm', network: 'open' }))).toThrow(/network/)
   expect(loadResult(JSON.stringify(base)).environment?.boundary).toBeUndefined()
 })
+
+// Phase 3: the images the runner pulled and handed in, by digest, and what
+// could not be known before a build ran, are the runner's to record.
+test('collect records the images the runner handed in, by digest, in its own boundary.json and nowhere the guest wrote', async () => {
+  const dir = scratch()
+  writeFileSync(join(dir, 'output.img'), disk(tar(GOOD)))
+  const images = {
+    images: [
+      { ref: 'busybox:1.36', digest: `sha256:${'b'.repeat(64)}`, for: ['head service web (Dockerfile), FROM busybox:1.36'], handedIn: true },
+      { ref: 'ghcr.io/acme/app:base', for: ['base.image'], handedIn: false, reason: 'docker pull exited 1: manifest unknown' },
+    ],
+    unresolved: [{ for: 'head service api', reason: 'its Dockerfile /repo/api/Dockerfile could not be read' }],
+  }
+  const outcome = await collectEvidence({ output: join(dir, 'output.img'), evidenceDir: join(dir, 'evidence'), boundary: BOUNDARY, images })
+  expect(outcome.ok).toBe(true)
+  const boundary = JSON.parse(readFileSync(join(dir, 'evidence/boundary.json'), 'utf8'))
+  expect(boundary).toEqual({ schemaVersion: '1', ...BOUNDARY, images: images.images, unresolvedImages: images.unresolved, guestExit: 0, complete: true })
+  // result.json carries the boundary, not the image list.
+  expect(loadResult(readFileSync(join(dir, 'evidence/result.json'), 'utf8')).environment?.boundary).toEqual(BOUNDARY)
+})

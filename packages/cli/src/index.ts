@@ -36,6 +36,7 @@ import {
   collectEvidence,
   isCommandBoot,
   refuseWholeRun,
+  stackImagesOf,
   BUILTIN_REDACTION_RULES,
   BROWSER_FLOW_DRIVER,
   loadProfile,
@@ -119,6 +120,7 @@ import type {
   RunContext,
   RunResult,
   RunVerdict,
+  BoundaryImages,
   MetricsStore,
   SweepPayload,
 } from '@qare/core'
@@ -559,9 +561,12 @@ async function jobSummaryCommand(argv: string[], out: Writer, err: Writer): Prom
  *   own boundary.json, and records the boundary in result.json. It prints one
  *   JSON line: `{"ok":true,"verdict":...,"exit":...}`, or `{"ok":false,
  *   "reason":...}` for a run that must be blocked, and exits 0 either way.
- * - `images --profile <dir>` prints the images the guest needs beside the
- *   flavour image, one a line: phase 2 hands in the image a command boot
- *   names (`app.boot.image`).
+ * - `images <qare run arguments>` prints, as one JSON line, the images the
+ *   guest needs beside the flavour image (phase 3): what each profile of the
+ *   job boots and builds from, on the head and the base side, with what needs
+ *   each, and what cannot be known before a build runs (`stackImagesOf`). It
+ *   resolves compose files with compose's own `config`, which needs the
+ *   docker client and its compose plugin but no daemon and no network.
  */
 async function boundaryCommand(argv: string[], out: Writer, err: Writer, stdin: Readable): Promise<number> {
   const [kind, ...rest] = argv
@@ -582,7 +587,10 @@ async function boundaryCommand(argv: string[], out: Writer, err: Writer, stdin: 
     if (kind === 'collect') {
       for (const name of ['--output', '--evidence', '--monitor', '--monitor-version', '--vm-image'])
         if (flag(rest, name) === undefined) throw new Error(`qare boundary collect requires ${name}`)
+      const imagesFile = flag(rest, '--images')
+      const images = imagesFile === undefined ? undefined : boundaryImagesFrom(await readFile(resolve(imagesFile), 'utf8'), imagesFile)
       const outcome = await collectEvidence({
+        ...(images === undefined ? {} : { images }),
         output: resolve(flag(rest, '--output') as string),
         evidenceDir: resolve(flag(rest, '--evidence') as string),
         boundary: {
@@ -601,23 +609,35 @@ async function boundaryCommand(argv: string[], out: Writer, err: Writer, stdin: 
       return 0
     }
     if (kind === 'images') {
-      const dir = flag(rest, '--profile')
-      if (dir === undefined) throw new Error('qare boundary images requires --profile <dir>')
-      let profile: QaProfile
-      try {
-        profile = await loadProfile(resolve(dir))
-      } catch (error) {
-        if (error instanceof ProfileMissingError) return 0
-        throw error
-      }
-      if (profile.app !== undefined && isCommandBoot(profile.app.boot)) out.write(`${profile.app.boot.image}\n`)
+      const job = await jobFromRunArgs(rest, err, stdin)
+      const baseRepo = flag(rest, '--base-repo')
+      const list = await stackImagesOf(job, baseRepo === undefined ? {} : { baseRepo: resolve(baseRepo) })
+      out.write(`${JSON.stringify(list)}\n`)
       return 0
     }
-    throw new Error('usage: qare boundary refuse --verdict <refused|blocked> --reason <text> <qare run arguments> | qare boundary collect --output <disk> --evidence <dir> --monitor <name> --monitor-version <version> --vm-image <ref> | qare boundary images --profile <dir>')
+    throw new Error('usage: qare boundary refuse --verdict <refused|blocked> --reason <text> <qare run arguments> | qare boundary collect --output <disk> --evidence <dir> --monitor <name> --monitor-version <version> --vm-image <ref> | qare boundary images <qare run arguments>')
   } catch (error) {
     err.write(`${formatError(error)}\n`)
     return 4
   }
+}
+
+/** The runner's record of the images it handed in, held to its shape: a record that cannot be read is an error, never dropped. */
+function boundaryImagesFrom(text: string, file: string): BoundaryImages {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    throw new Error(`qare boundary collect --images ${file} is not JSON`)
+  }
+  const record = parsed as { images?: unknown; unresolved?: unknown }
+  const isEntry = (value: unknown): boolean => {
+    const entry = value as { ref?: unknown; for?: unknown; handedIn?: unknown }
+    return typeof value === 'object' && value !== null && typeof entry.ref === 'string' && Array.isArray(entry.for) && typeof entry.handedIn === 'boolean'
+  }
+  if (typeof parsed !== 'object' || parsed === null || !Array.isArray(record.images) || !Array.isArray(record.unresolved) || !record.images.every(isEntry))
+    throw new Error(`qare boundary collect --images ${file} is not the record qare-vm-run writes: {"images":[{"ref","for","handedIn",...}],"unresolved":[...]}`)
+  return parsed as BoundaryImages
 }
 
 /** The arguments with each named flag and its value left out. */
