@@ -215,7 +215,7 @@ export { isolatedHealthUrl, isolateRun, mintIsolation } from './isolation.js'
 export type { RunIsolation } from './isolation.js'
 export { reapProjects } from './reap.js'
 export type { ReapOutcome, ReapOpts } from './reap.js'
-export { SUITE_TAIL_BYTES, installCancelCleanup, runJob } from './run.js'
+export { SUITE_TAIL_BYTES, installCancelCleanup, refuseWholeRun, runJob } from './run.js'
 export { prepareBaseCheckout } from './base-checkout.js'
 export type { BaseCheckout, BaseCheckoutInput, BaseCheckoutOutcome } from './base-checkout.js'
 export type { BaseSideRequest, FlowSessionFactory, MailSourceFactory, RunJobOpts, RunJobOutcome } from './run.js'
@@ -556,6 +556,21 @@ export type { MissingStub, StubIssueDraft, StubIssueScan, StubIssueRefusedEntry,
 export { CheckInputError, checkCriteria, defaultCheckEvidenceDir, nareRunners } from './check.js'
 export type { CheckOptions, CheckOutcome } from './check.js'
 export { detectExecution, runEnvironment } from './environment.js'
+export {
+  BOUNDARY_KINDS,
+  BOUNDARY_MODES,
+  DEFAULT_STREAM_BOUNDS,
+  EVIDENCE_ROOT,
+  OUTPUT_HEADER_BYTES,
+  RUNNER_OWNED,
+  bufferSource,
+  checkEvidenceStream,
+  collectEvidence,
+  extractEvidenceStream,
+  fileSource,
+  readOutputHeader,
+} from './vm-boundary.js'
+export type { ByteSource, CollectOpts, CollectOutcome, OutputHeader, RunBoundary, StreamBounds, StreamCheck, StreamEntry } from './vm-boundary.js'
 export type { ExecutionKind, RunEnvironment } from './environment.js'
 export { attachedAndroidDevices, describeHost, describeRequirements, detectHost, placementProblem, rememberProbes, requirementsOf, unmetReason, unmetRequirements } from './placement.js'
 export { inspectRunnerSafety, RUNNER_CHECKLIST_ITEMS } from './runner-safety.js'
