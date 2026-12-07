@@ -1,6 +1,7 @@
 import { expect, test, vi } from 'vitest'
 import { attemptOf, BROWSER_FLOW_DRIVER, makePlaywrightFlowSession, markInPage, runAxeInPage, textPattern, unmarkInPage } from '../src/flow-playwright.js'
 import { FlowAssertUndecidedError, FlowTextAssertError } from '../src/flow.js'
+import { failureOf, TEXT_CASES } from './text-case.js'
 
 const NOT_INSTALLED_MESSAGE =
   'playwright-core is not installed; flow checks are unverified without a browser backend'
@@ -279,18 +280,6 @@ test('an assertText pattern holds the letter case as written, in part, with whit
   expect(textPattern('a.c').test('abc')).toBe(false)
 })
 
-test('assertText asks the page for the text with its letter case as written (#536)', async () => {
-  const events: string[] = []
-  const session = await makePlaywrightFlowSession({
-    loadPlaywright: async () => ({ chromium: fakeChromium(events, { texts: ['Export 7', 'Ready', '4 tasks'] }) }) as never,
-    assertTimeoutMs: 30,
-    pollIntervalMs: 5,
-  })
-
-  await expect(session.page.assertText('Ready')).resolves.toBeUndefined()
-  await expect(session.page.assertText('Ready to download')).rejects.toThrow('assert failed: the text "Ready to download" is not visible')
-})
-
 test('assertText fails on a text that differs in letter case alone, quoting what the page shows (#536)', async () => {
   const session = await makePlaywrightFlowSession({
     loadPlaywright: async () => ({ chromium: fakeChromium([], { texts: ['Export 7', 'Queued', 'We email you a link when it is ready.'] }) }) as never,
@@ -304,6 +293,21 @@ test('assertText fails on a text that differs in letter case alone, quoting what
     'assert failed: the text "Ready" is not visible: the page shows it only in another letter case, "ready" in "We email you a link when it is ready."',
   )
 })
+
+for (const textCase of TEXT_CASES) {
+  test(`the browser driver's assertText: ${textCase.name} (#536)`, async () => {
+    const session = await makePlaywrightFlowSession({
+      loadPlaywright: async () => ({ chromium: fakeChromium([], { texts: textCase.shown }) }) as never,
+      assertTimeoutMs: 20,
+      pollIntervalMs: 5,
+    })
+    const outcome = await session.page.assertText(textCase.text).then(
+      () => 'held',
+      (error: Error) => error.message,
+    )
+    expect(outcome).toBe(textCase.holds ? 'held' : failureOf(textCase, ''))
+  })
+}
 
 test('assertElement throws when the element is not visible (#70)', async () => {
   const events: string[] = []

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
 import { FlowAssertUndecidedError, FlowTextAssertError } from '../src/flow.js'
+import { failureOf, TEXT_CASES } from './text-case.js'
 import { ELECTRON_FLOW_DRIVER, ElectronFlowSessionError, electronDisplayProblem, makeElectronFlowSession, pathInApplication, startVirtualDisplay } from '../src/flow-electron.js'
 
 const ENDPOINT = 'ws://127.0.0.1:41000/devtools/browser/abc'
@@ -449,6 +450,20 @@ test('assertText holds the letter case as written in every window, and names a t
   await expect(started.page.assertText('Ready')).resolves.toBeUndefined()
   await started.dispose()
 })
+
+for (const textCase of TEXT_CASES) {
+  test(`the Electron driver's assertText: ${textCase.name} (#536)`, async () => {
+    const main = fakeWindow([], 'Exports', HOME, textCase.shown.map((text) => `text=${text}`))
+    const { session } = harness({ windows: [main], findTimeoutMs: 20 })
+    const started = await session()
+    const outcome = await started.page.assertText(textCase.text).then(
+      () => 'held',
+      (error: Error) => error.message,
+    )
+    await started.dispose()
+    expect(outcome).toBe(textCase.holds ? 'held' : failureOf(textCase, ' in any open window'))
+  })
+}
 
 test('an element no window shows fails the action naming the element and the windows that are open (#72)', async () => {
   const main = fakeWindow([], 'Greeter', HOME)
