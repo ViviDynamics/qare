@@ -1,8 +1,8 @@
 # Execute in a VM on GitHub-hosted runners, with egress enforced outside it
 
 Issue #314. Decision record: [ADR-0014](../decisions/adr-0014-execute-in-a-vm-on-hosted-runners.md)
-(proposed). Status: design for the owner's review; nothing here is
-implemented.
+(accepted). Status: design accepted by the owner on 2026-12-07, with the
+answers to its open questions recorded at the end; built in phases.
 
 ## Scope
 
@@ -42,9 +42,9 @@ run-wide record, and any inspection of what travels to a declared host.
   extractor after the VM has stopped. The runner writes `boundary.json`
   beside it, which the guest cannot touch, and an undeclared destination
   refuses the run.
-- **A pipeline input `execute-vm`**: `block` or `off`, opt-in until the last
-  phase, when the owner decides whether `block` becomes the default on
-  GitHub-hosted runners.
+- **A pipeline input `execute-vm`**: `block` or `off`. `block` is offered
+  from phase 4, enforcing by address, and becomes the default on
+  GitHub-hosted runners once phase 5 checks names. No record-only value.
 - **What it costs, measured on `ubuntu-latest`:** KVM is there; Firecracker
   reached a docker daemon in 2.7 to 3.5 s with a stock kernel; the whole
   addition to an execute job is about 15 to 20 s for the core flavour and 40
@@ -143,9 +143,12 @@ naming both. The execute job takes the files out with `docker create` and
 boots anything.
 
 **Signed:** the family is trusted today by digest, resolved from the release
-tag at run time; the VM image is the same. Build provenance attestations
-for the whole family, verified in execute before a boot, are an open
-question below; they would add a trust anchor beyond the registry's tag.
+tag at run time, and the VM image is pinned the same way. On top of that,
+decided on 2026-12-07, the release attests the build provenance of
+`qare-vm` (GitHub's artifact attestations, signed for this repository's
+release workflow), and execute verifies the attestation for the digest it
+pulled before it boots anything. The attestation is made from phase 1;
+execute checks it from phase 2, when it first boots the image.
 
 **Versioned alongside qare's images:** the same release tag, built in the
 same release run, so a `qare-ref` names one flavour image and one VM image.
@@ -237,7 +240,7 @@ of the three to boot by about a second, and up to a quarter slower to load
 the web image, with the stock kernel and initramfs. That is five seconds or
 so in a job that already spends minutes. It is not a reason to trade its
 smaller device model and its jailer for a faster boot, but it is recorded
-so the owner can weigh it (open question 10). Cloud Hypervisor's network
+so the owner could weigh it. The owner chose Firecracker on 2026-12-07. Cloud Hypervisor's network
 was misconfigured in the experiment, so its pull and compose rows are
 missing; its boot and load rows stand.
 
@@ -253,7 +256,7 @@ the run will, and writes `policy.json`. Its sources:
 | `target.url` and `target.hosts` | Yes, with the same `*.` wildcard rule | The browser, the command cell's gate and suites reach the target |
 | `client.hosts` | Yes | The client cell's gate dials them on the build's behalf |
 | `mail.source.url` of `kind: inbox`, when execute reads it | Yes | A mail check reads it |
-| `outbound.hosts` (new, proposed name) | Yes | Hosts a build's `RUN` steps or a suite fetch from: a package index, a font CDN |
+| `outbound.hosts` (new) | Yes | Hosts a build's `RUN` steps or a suite fetch from: a package index, a font CDN |
 | `stubs[].hosts` | **Never**, and recorded by name if looked up | The stack's resolver answers them inside the VM. A lookup that reaches the runner came from outside the stack (a suite, a build) and would have reached the real vendor |
 | The relay | Nothing | The relay publishes the stack's ports on the guest's loopback, where the run and its browser are. Nothing on the runner reaches into the VM, and the VM publishes nothing |
 | Registries of the images the stack names | No, by default | Images are pulled on the runner (below). A registry is on the list only if `outbound.hosts` names it, for an image the runner cannot know in advance |
@@ -444,7 +447,8 @@ the guest's daemon and still writes no per-check record. What changes is
 the run-wide boundary around it. CONSTITUTION.md rule 7 lists suites as an
 exception to "reaches nothing outside the declared stubs"; under `block` a
 suite reaches the allow list, which the profile declares, and nothing else.
-The rule's wording is the owner's to amend after ADR-0014 is accepted.
+The owner decided on 2026-12-07 that rule 7's exceptions apply only where
+there is no VM; its text says so when `block` first ships, in phase 4.
 
 ## Failure modes
 
@@ -476,13 +480,12 @@ other refused or blocked run.
 
 | Input | Default | What it is |
 | --- | --- | --- |
-| `execute-vm` | `off` until phase 6, then the owner's choice (proposed: `block` on GitHub-hosted runners) | `block` runs execute and main_execute in a VM on the runner and holds what leaves it to the allow list derived from the profile. `off` runs them as ADR-0005 describes, and the evidence says the run had no VM boundary. Any other value stops the run by name. |
+| `execute-vm` | `off` until phase 5 lands, then `block` on GitHub-hosted runners (decided 2026-12-07); `off` elsewhere | `block` runs execute and main_execute in a VM on the runner and holds what leaves it to the allow list derived from the profile. `off` runs them as ADR-0005 describes, and the evidence says the run had no VM boundary. Any other value stops the run by name. |
 
-A value that only records was asked for in #314's original criteria. It is
-not proposed as a step toward `block`, per the owner's decision of
-2026-10-10. A `record` mode, the same VM and the same complete record with
-an allow-everything list, would help a profile author find the hosts to
-declare; whether to offer it at all is an open question.
+A value that only records was asked for in #314's original criteria. There
+is none, by the owner's decisions of 2026-10-10 and 2026-12-07: `block` is
+the only boundary, and it still records what it refuses as evidence, which
+is how a profile author finds the hosts to declare.
 
 The execute job records the input and the outcome in `result.json` under
 `environment.boundary`, beside `environment.runnerSafety`.
@@ -496,7 +499,8 @@ and is proven in CI on `ubuntu-latest`.
 
 - [ ] `images/vm/` builds a kernel and a root filesystem from pinned
   sources, and the release publishes `ghcr.io/vividynamics/qare-vm:<version>`
-  with Firecracker and its jailer, each checked against committed SHA-256s.
+  with Firecracker and its jailer, each checked against committed SHA-256s,
+  and attests the image's build provenance.
 - [ ] CI boots the image on `ubuntu-latest` under the jailer, loads the
   core image from an image disk, runs `qare --version` in the guest, and
   holds the boot to a budget it records.
@@ -508,8 +512,10 @@ and is proven in CI on `ubuntu-latest`.
 
 **Phase 2: a command profile runs in the VM.**
 
-- [ ] The pipeline input `execute-vm` (`off` by default, `block`) and
-  `qare boundary refuse`.
+- [ ] The pipeline input `execute-vm` (`off` by default; `block` not yet
+  offered to callers outside CI) and `qare boundary refuse`.
+- [ ] execute verifies the `qare-vm` provenance attestation for the pulled
+  digest before it boots, and a digest without one is `blocked`.
 - [ ] Under `block`, execute runs `qare run` in the VM for a profile that
   boots nothing, with the workspace, base worktree, plan and quarantine store
   on the inputs disk, and the evidence back through the extractor. The VM has
@@ -548,6 +554,11 @@ and is proven in CI on `ubuntu-latest`.
   declared stub host looked up from a suite resolves to nothing and is named
   as a stub.
 - [ ] A dead resolver and a full attempts set leave the run `blocked`.
+- [ ] `execute-vm: block` is offered to callers, documented as enforcing by
+  address; android and `requires.virtualisation` profiles are refused under
+  it, naming `execute-vm: off`.
+- [ ] CONSTITUTION.md rule 7 says its exceptions apply only where the run
+  has no VM boundary (the owner's decision of 2026-12-07).
 
 **Phase 5: names, not only addresses, on ports 80 and 443.**
 
@@ -556,46 +567,35 @@ and is proven in CI on `ubuntu-latest`.
   and the address it resolved to, and records the name.
 - [ ] CI shows a connection to an allowed address that asks for another
   name refused and named, and a connection that names no host refused.
+- [ ] `execute-vm` defaults to `block` on GitHub-hosted runners (the owner's
+  decision of 2026-12-07), and stays `off` elsewhere.
 
-**Phase 6: the rest of execute, and the default.**
+**Phase 6: the rest of execute.**
 
 - [ ] main_execute runs in the VM, with the build cache in and out by disk.
 - [ ] Client artefacts and the build cache reach the guest; a client
   profile's cell works inside it.
 - [ ] qare's own caller runs `execute-vm: block`.
-- [ ] Docs: SPEC, pipeline.md ("What the runner needs", the input,
-  "The stack's egress is contained"), ADR-0005's status line; the
-  constitution text proposed to the owner.
-- [ ] The owner's decision on the default is applied and recorded.
+- [ ] Docs: SPEC and pipeline.md ("What the runner needs", the input,
+  "The stack's egress is contained").
 
-## Open questions for the owner
+## The owner's answers (2026-12-07)
 
-1. **The default.** Should `execute-vm` default to `block` on GitHub-hosted
-   runners once phase 6 lands, or stay opt-in? Proposed: `block`.
-2. **A record-only mode.** Offer `record` (the same VM and complete record,
-   nothing refused) as an aid for writing a profile's list, never as the
-   default and never counted toward #314? Or drop it, as the 2026-10-10
-   decision suggests? Proposed: drop it; a profile author reads the
-   refusals of a `block` run instead.
-3. **Images on the runner.** Pull the stack's images on the runner and hand
-   them in (registries stay off the allow list, at the cost of a save and a
-   load), or pull them in the VM through the allow list? Proposed: on the
-   runner.
-4. **What an undeclared destination does.** Refuse the run, as a missing
-   stub does (proposed), or only fail the checks that needed it?
-5. **The profile key** for hosts a build or suite fetches from. Proposed:
-   `outbound.hosts`.
-6. **Name checking before blocking ships.** Should `block` be offered before
-   phase 5, with enforcement by address alone and the docs saying so, or
-   only once names are checked on 80 and 443? Proposed: offer it at phase 4,
-   default it only after phase 5.
-7. **Emulator profiles** (`flavour: android`, `requires.virtualisation`):
-   refused under `block` (proposed), or run on the runner with the evidence
-   saying so?
-8. **Provenance.** Is digest pinning enough for `qare-vm`, as it is for the
-   family today, or should the release attest the family's build provenance
-   and execute verify it before a boot?
-9. **Constitution rule 7.** Once ADR-0014 is accepted, should the rule say
-   its exceptions hold only where the run has no VM boundary?
-10. **Firecracker or Cloud Hypervisor.** Firecracker is proposed for its
-    smaller device model; the measurements below show what each costs.
+The design's open questions were answered by the owner on #538:
+
+1. **The default.** `block` is offered from phase 4, by address, and is the
+   default on GitHub-hosted runners only after phase 5.
+2. **A record-only mode.** Dropped. `block` only; the boundary still records
+   what it refuses, as evidence.
+3. **Images.** Pulled on the runner and handed in.
+4. **An undeclared destination** refuses the whole run.
+5. **The profile key** is `outbound.hosts`.
+6. **Name checking before blocking.** As in 1: offered at phase 4, default
+   after phase 5.
+7. **Emulator profiles** (`flavour: android`, `requires.virtualisation`) are
+   refused under `block`.
+8. **Provenance.** Digest pinning plus build provenance attestations for
+   `qare-vm`, which execute checks.
+9. **Constitution rule 7.** Its exceptions apply only where there is no VM.
+10. **The monitor.** Firecracker, under its jailer, with Cloud Hypervisor as
+    the documented fallback.

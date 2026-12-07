@@ -1,10 +1,11 @@
 # ADR-0014: on a GitHub-hosted runner, execute runs pull request code in a VM, and the runner outside it is the boundary
 
 Date: 2026-12-07
-Status: proposed, for the owner's review. The owner chose the direction on
-2026-12-07 (issue #314, option C: a small VM per execute job inside the
-GitHub-hosted runner). This record proposes its shape. Nothing here is
-implemented. Once accepted, it revises
+Status: accepted. The owner chose the direction on 2026-12-07 (issue #314,
+option C: a small VM per execute job inside the GitHub-hosted runner) and
+answered this record's open questions the same day, on #538; the answers
+are under "Owner decisions" below. It is built in phases (the design
+document); nothing of it runs in the pipeline until phase 2. It revises
 [ADR-0005](./adr-0005-execute-docker-access.md) for GitHub-hosted runners;
 ADR-0005 stays as written for runners where the VM is not used.
 
@@ -198,20 +199,20 @@ The VM technology, all open source and pinned by version and digest:
 
 ## Consequences
 
-- **A new pipeline input, `execute-vm`.** `block` runs execute in the VM and
-  enforces the allow list; `off` keeps ADR-0005 as written, and the evidence
-  says the run had no VM boundary. Whether `block` becomes the default on
-  GitHub-hosted runners, and when, is the owner's call (the design proposes
-  the last phase). A `record` value, the same VM with an allow-everything
-  list and the same complete record, is proposed only as an aid for writing
-  a profile's list, never as a substitute for `block`, and is an open
-  question.
+- **A new pipeline input, `execute-vm`,** with two values. `block` runs
+  execute in the VM and enforces the allow list; `off` keeps ADR-0005 as
+  written, and the evidence says the run had no VM boundary. `block` is
+  offered from phase 4, enforcing by address; it becomes the default on
+  GitHub-hosted runners only once phase 5 checks names on ports 80 and 443.
+  There is no record-only value: the boundary records what it refuses, as
+  evidence, under `block`.
 - **A new published image, `qare-vm`,** holding the guest kernel, the guest
-  root filesystem and the monitor binary, versioned with the release and
-  pulled by digest like the rest of the family. The release boots it on a
-  hosted runner before it publishes.
-- **A new profile key** for hosts a build or a suite fetches from (proposed:
-  `outbound.hosts`). A Dockerfile whose `RUN` fetches packages from a host
+  root filesystem and the monitor and jailer binaries, versioned with the
+  release and pulled by digest like the rest of the family. The release
+  boots it on a hosted runner before it publishes, and attests its build
+  provenance; execute verifies the attestation before it boots the image.
+- **A new profile key, `outbound.hosts`,** for hosts a build or a suite
+  fetches from. A Dockerfile whose `RUN` fetches packages from a host
   the profile does not name is refused under `block`, naming the host.
 - **Boot time.** Every execute job pays to boot the VM and load the run's
   images into the guest's daemon. Measured on `ubuntu-latest` with a stock
@@ -221,19 +222,38 @@ The VM technology, all open source and pinned by version and digest:
   Computation in the guest measured no slower than on the runner.
 - **No emulator.** The guest exposes no virtualisation to its own processes,
   so the android flavour and a profile with `requires.virtualisation: true`
-  cannot run under `block`. Such a run is refused, naming `execute-vm: off`.
+  cannot run under `block`. Such a run is refused, naming `execute-vm: off`
+  as the caller's choice.
 - **Linux on x86_64 only, first.** A runner without KVM (macOS, Windows, a
   runner type that does not expose it) cannot take `block`, and is refused.
 - **CONSTITUTION.md rule 7.** Under `block`, suites and uncontained command
   checks no longer reach whatever the runner can: they reach the allow list.
-  The exceptions rule 7 lists would then hold only where the VM is off.
-  Amending the rule is the owner's, after this record is accepted; this PR
-  does not edit it.
+  The owner decided that the exceptions rule 7 lists hold only where the run
+  has no VM boundary. The rule's text says so when `block` first ships
+  (phase 4), so the constitution never describes a boundary that does not
+  run yet.
 - **ADR-0005** stays the record for `execute-vm: off` and for self-hosted
-  runners; on acceptance its status line names this record.
+  runners; its status line names this record.
 - **ADR-0008** is unchanged: a profile with no contained command still runs
   its command checks with the step's network. Under `block` that network is
   the VM's.
+
+## Owner decisions (2026-12-07)
+
+The owner answered the open questions of the design on #538:
+
+1. `execute-vm` is offered with `block` from phase 4, enforcing by address,
+   and defaults to `block` on GitHub-hosted runners only after phase 5.
+2. No record-only mode. `block` only; the boundary still records what it
+   refuses, as evidence.
+3. Firecracker, under its jailer, with Cloud Hypervisor as the documented
+   fallback.
+4. The images a run needs are pulled on the runner and handed in; an
+   undeclared destination refuses the whole run; the new profile key is
+   `outbound.hosts`; android and `requires.virtualisation` profiles are
+   refused under `block`; `qare-vm` is pinned by digest and carries build
+   provenance attestations that execute checks; CONSTITUTION.md rule 7's
+   exceptions apply only where there is no VM.
 
 ## Out of scope
 
@@ -252,7 +272,7 @@ The VM technology, all open source and pinned by version and digest:
 
 ## References
 
-- Issue #314, its feasibility comment (2026-10-09) and the owner decisions of
+- Issue #314, its feasibility comment (2026-10-09), PR #538, and the owner decisions of
   2026-10-10 and 2026-12-07.
 - [ADR-0005](./adr-0005-execute-docker-access.md), [ADR-0006](./adr-0006-client-egress-cell.md),
   [ADR-0008](./adr-0008-command-checks-without-a-cell.md).
