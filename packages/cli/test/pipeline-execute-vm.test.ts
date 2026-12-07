@@ -215,7 +215,7 @@ function runFakes(dir: string): void {
   bin(dir, 'docker', `printf '%s\\n' "$*" >> "$FAKE_DIR/docker-calls"
 case "$*" in
   *"qare boundary refuse"*) mkdir -p evidence; echo '{"verdict":"refused","criteria":[]}' > evidence/result.json; exit 3 ;;
-  *"qare boundary images"*) echo busybox:1.36 ;;
+  *"qare boundary images"*) echo '{"images":[{"ref":"busybox:1.36","for":["app.boot.image"]}],"unresolved":[]}' ;;
 esac
 exit 0`)
 }
@@ -237,9 +237,12 @@ test('under block, a boundary the prepare step could not have is written as the 
   expect(calls[0]).not.toContain('docker.sock')
 })
 
-test('under block, the run goes to qare-vm-run with the same run line, the guest\'s own docker access, the inputs at their paths and the command boot\'s image', () => {
+test('under block, the run goes to qare-vm-run with the same run line, the guest\'s own docker access, the inputs at their paths and the images the job needs', () => {
   const dir = scratch()
   runFakes(dir)
+  mkdirSync(join(dir, 'temp/qare-docker-client'), { recursive: true })
+  writeFileSync(join(dir, 'temp/qare-docker-client/docker'), '')
+  writeFileSync(join(dir, 'temp/qare-docker-client/docker-compose'), '')
   writeFileSync(join(dir, 'temp/qare-vm/image'), `ghcr.io/vividynamics/qare-vm@${DIGEST}\n`)
   writeFileSync(join(dir, 'temp/qare-vm/files/qare-vm-run'), 'printf "%s\\n" "$@" > "$FAKE_DIR/vm-args"; mkdir -p evidence; echo "{\\"verdict\\":\\"passed\\",\\"criteria\\":[]}" > evidence/result.json; exit 0\n')
   const result = runStep(stepOf('Run the plan').run!, dir, runEnv(dir))
@@ -252,11 +255,24 @@ test('under block, the run goes to qare-vm-run with the same run line, the guest
   expect(at('--workspace')).toBe(dir)
   expect(args.filter((_, index) => args[index - 1] === '--input')).toEqual([join(dir, 'temp/qare-base'), join(dir, 'temp/qare-quarantine')])
   expect(at('--extra')).toBe(join(dir, 'temp/qare-quarantine/quarantine.json'))
-  expect(at('--hand-in')).toBe('busybox:1.36')
+  // The images were listed from the job's own arguments, with no network, no
+  // docker socket, the checkouts read-only and the runner's compose plugin.
+  expect(at('--images')).toBe(join(dir, 'temp/qare-vm/images.json'))
+  expect(JSON.parse(readFileSync(join(dir, 'temp/qare-vm/images.json'), 'utf8')).images[0].ref).toBe('busybox:1.36')
+  const listing = readFileSync(join(dir, 'docker-calls'), 'utf8').split('\n').find((call) => call.includes('qare boundary images')) ?? ''
+  expect(listing).toMatch(/^run --rm --network none -u \S+ -e HOME=\/tmp /)
+  expect(listing).toContain(`-v ${dir}:${dir}:ro`)
+  expect(listing).toContain(`-v ${join(dir, 'temp/qare-base')}:${join(dir, 'temp/qare-base')}:ro`)
+  expect(listing).toContain(`-v ${join(dir, 'temp/qare-docker-client/docker-compose')}:/usr/local/lib/docker/cli-plugins/docker-compose:ro`)
+  expect(listing).toContain('qare boundary images --plan plan.json --id pr-7')
+  expect(listing).toContain(`--base-repo ${join(dir, 'temp/qare-base')}`)
+  expect(listing).not.toContain('docker.sock')
   const line = args.slice(args.indexOf('--') + 1)
   // The guest knows the flavour image by its tag; the evidence still names the digest.
   expect(line).toContain('QARE_IMAGE_REF=ghcr.io/vividynamics/qare-core:2026.12.40')
   expect(line).toContain(`QARE_IMAGE_DIGEST=ghcr.io/vividynamics/qare-core@${DIGEST}`)
+  // The guest's run reads the images it was handed from its own daemon.
+  expect(line).toContain('QARE_IMAGES_HANDED_IN=1')
   const image = line.indexOf('ghcr.io/vividynamics/qare-core:2026.12.40')
   expect(line.slice(image + 1, image + 5)).toEqual(['qare', 'run', '--plan', 'plan.json'])
   expect(line.slice(-2)).toEqual(['--evidence', 'evidence'])

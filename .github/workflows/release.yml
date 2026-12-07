@@ -253,8 +253,9 @@ jobs:
           images/vm/boot.sh "ghcr.io/vividynamics/qare-vm@$DIGEST" "$core" "$GITHUB_REF_NAME"
       # The published guest as execute boots it (#314): the pipeline's own
       # steps resolve this release's images, verify the guest's provenance
-      # with no token, and run examples/command-app on the runner and inside
-      # the VM, which must give the same verdict and outcomes.
+      # with no token, and run qare's booted examples on the runner and inside
+      # the VM, with their stacks' images handed in, which must give the same
+      # verdict, outcomes and egress record.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
@@ -275,7 +276,7 @@ jobs:
             exit 1
           fi
       - run: pnpm install --frozen-lockfile
-      - name: Run command-app inside the published guest through the pipeline's execute steps
+      - name: Run the booted examples inside the published guest through the pipeline's execute steps
         run: scripts/vm-run.sh published "$GITHUB_REF_NAME"
       - name: Upload the guest's console
         if: always()

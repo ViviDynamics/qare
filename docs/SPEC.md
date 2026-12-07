@@ -3040,10 +3040,11 @@ generator, Argos for visual review, API before/after on Go services.
   Firecracker VM inside the GitHub-hosted runner, and firewall rules and a
   resolver on the runner, outside the VM, hold what leaves it to an allow
   list derived from the profile. Decided by the owner on 2026-12-07 (#314);
-  built in phases. Phase 2 is in the pipeline behind `execute-vm: block`,
-  not yet offered to callers: the plan runs in a VM with no network
-  interface, and the run is refused or blocked by name, never run on the
-  runner, when the VM cannot be had.
+  built in phases. Phases 2 and 3 are in the pipeline behind
+  `execute-vm: block`, not yet offered to callers: the plan runs in a VM
+  with no network interface, with the images its stack starts and builds
+  from pulled on the runner by digest and handed in, and the run is refused
+  or blocked by name, never run on the runner, when the VM cannot be had.
   ([ADR-0014](./decisions/adr-0014-execute-in-a-vm-on-hosted-runners.md))
 
 ## Open questions

@@ -141,7 +141,28 @@ test('the runner\'s side boots under the jailer with no network interface, never
   expect(run.split('\n').filter((line) => /^\s*(docker run|host_run)\b/.test(line) && line.includes('qare run'))).toEqual([])
 })
 
-test('CI runs command-app on the runner and in the VM through the pipeline\'s steps, and the release does it with the published guest', () => {
+// Phase 3 of #314: a booted stack's images are pulled on the runner, by the
+// digest the pull resolves, and handed in on the image disk; the VM still has
+// no registry and no network.
+
+test('the runner\'s side pulls every listed image on the runner, records its digest, and hands it in beside the flavour image', () => {
+  const run = readFileSync(join(root, 'images/vm/run.sh'), 'utf8')
+  expect(run).toContain('--images) images_file="$2"')
+  // Pulled whatever the daemon already holds, so what goes in is what the registry serves.
+  expect(run).toContain('if docker pull -q --platform linux/amd64 "$ref"')
+  expect(run).not.toContain('docker image inspect "$ref" > /dev/null 2>&1 || docker pull')
+  expect(run).toContain('docker save "${platform[@]}" -o "$work/images.tar" "$image" "${save_refs[@]}"')
+  // A required image that will not pull stops the run, naming it; the record reaches boundary.json.
+  expect(run).toContain('could not be pulled on the runner, and the VM has no registry to pull it from')
+  expect(run).toContain('--images /qare-vm/images.json')
+  expect(run).toContain('-v "$record:/qare-vm/images.json:ro"')
+  // An image pinned by digest is saved under a tag of the run's own and renamed in the archive's index to the pinned reference.
+  expect(run).toContain('tag="qare-vm-pinned/${#pinned_tags[@]}:$$"')
+  expect(run).toContain('.annotations = {"io.containerd.image.name": $to}')
+  expect(run).toContain('tar --delete -f "$work/images.tar" "${members[@]}" && tar -rf "$work/images.tar" -C "$meta" "${members[@]}"')
+})
+
+test('CI runs the booted examples on the runner and in the VM through the pipeline\'s steps, and the release does it with the published guest', () => {
   const ci = runs(workflow('ci.yml')['vm-image']!)
   expect(ci).toContain('scripts/vm-run.sh local qare-vm:ci qare-core:ci')
   const release = runs(workflow('release.yml')['vm-check']!)
@@ -151,4 +172,7 @@ test('CI runs command-app on the runner and in the VM through the pipeline\'s st
   expect(script).toContain("step 'Run the plan'")
   expect(script).toContain('sudo mv /dev/kvm /dev/kvm.withheld')
   expect(script).toContain('QARE_VM_READY_BUDGET_S=1 run_plan block')
+  // Phase 3: the stacks that build, seed, run a suite in a service and are refused by their own record.
+  expect(script).toContain('compared=(examples/command-app examples/compose-app examples/pinned-app examples/egress-app)')
+  expect(script).toContain('run_plan block examples/internet-build-app vm-run/internet-build-app-vm')
 })

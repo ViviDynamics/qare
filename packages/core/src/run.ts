@@ -1,17 +1,18 @@
 import { spawn } from 'node:child_process'
-import { lstat, mkdir, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { a11yConfigOf, asksForAccessibility, type A11yCounts, type ProfileA11y } from './a11y.js'
 import { DEFAULT_A11Y_THEME, settleA11y, type A11yContext } from './a11y-run.js'
 import { parseDurationMs, shellCharacter } from './duration.js'
 import { prepareBaseCheckout, type BaseCheckout, type BaseCheckoutInput, type BaseCheckoutOutcome } from './base-checkout.js'
-import { defaultRunDocker, resolveBaseImage } from './base-image.js'
+import { baseImageRef, defaultRunDocker, resolveBaseImage } from './base-image.js'
 import { collectCriterionFiles, criterionCacheKey, FileCheckCache, planFingerprint, profileFingerprint, resolveRefSha } from './cache.js'
 import { Artefacts, type ArtefactField } from './artefacts.js'
 import { inspectRunnerSafety, type RunnerSafetyProbes } from './runner-safety.js'
 import { detectExecution, runEnvironment, type ExecutionKind } from './environment.js'
 import type { RunBoundary } from './vm-boundary.js'
-import { bootApp, CANCEL_DOWN_TIMEOUT_MS, captureServiceLogs, clientCellStarter, clientExecutablePath, COMMAND_BOOT_SERVICE, inPlaceBuild, killActiveCompose, serviceFailed, stopApp, type BootOpts, type BootedClient, type ServiceLog, type StackEgress } from './boot.js'
+import { composeImages, ImageCollector, type ImageList, type ReadText } from './vm-images.js'
+import { bootApp, CANCEL_DOWN_TIMEOUT_MS, captureServiceLogs, clientCellStarter, clientExecutablePath, COMMAND_BOOT_SERVICE, defaultRunCompose, inPlaceBuild, killActiveCompose, serviceFailed, stopApp, type BootOpts, type BootedClient, type ServiceLog, type StackEgress } from './boot.js'
 import { removeLiveInstalls } from './provision.js'
 import { detectHost, placementProblem, rememberProbes, requirementsOf, unmetReason, unmetRequirements, type HostProbes, type Requirements } from './placement.js'
 import { hasMintedProject, isolatedHealthUrl, isolateRun, type RunIsolation } from './isolation.js'
@@ -2020,6 +2021,63 @@ async function headProfilesOf(job: Job): Promise<HeadProfile[]> {
     }
   }
   return loaded
+}
+
+/** Runs compose with these arguments: the seam the image listing resolves compose files through. */
+type ComposeConfigRunner = (args: string[], timeoutMs: number) => Promise<{ code: number; stdout: string; stderr: string }>
+
+/** The project name the listing hands compose: nothing is started under it, compose only needs one to resolve a file. */
+const IMAGE_LISTING_PROJECT = 'qare-boundary-images'
+
+/**
+ * The images a run inside the VM needs beside the flavour image (#314,
+ * ADR-0014, phase 3), read from the job it executes with no network: for
+ * each of the head's profiles, a command boot's image, every image its
+ * compose file starts or builds from, on the head and, with `baseRepo`, on the
+ * base side (the head's profile, the base tree's compose file, as the base
+ * side boots it), and `base.image` for the base commit, which the base side
+ * can do without. compose resolves each file itself (`config --format json`),
+ * so an `include:`, an override or an interpolated name reads as it boots.
+ */
+export async function stackImagesOf(job: Job, opts: { baseRepo?: string; runCompose?: ComposeConfigRunner; read?: ReadText } = {}): Promise<ImageList> {
+  const into = new ImageCollector()
+  const runCompose = opts.runCompose ?? ((args, timeoutMs) => defaultRunCompose(args, timeoutMs))
+  const read = opts.read ?? ((path: string) => readFile(path, 'utf8').catch(() => undefined))
+  for (const { key, profile } of await headProfilesOf(job)) {
+    const app = profile.app
+    if (app === undefined) continue
+    const named = key === '' ? '' : `${key} `
+    if (isCommandBoot(app.boot)) {
+      into.add(app.boot.image, `${named}app.boot.image`)
+    } else {
+      const head = resolve(job.repoPath, app.boot.compose)
+      const sides: Array<{ label: string; file: string }> = [{ label: `head${key === '' ? '' : ` ${key}`}`, file: head }]
+      const inBase = opts.baseRepo === undefined ? undefined : intoBaseTree(job.repoPath, opts.baseRepo, head)
+      // A base tree without the file has no stack to boot there; the base side says so itself.
+      if (inBase !== undefined && (await exists(inBase))) sides.push({ label: `base${key === '' ? '' : ` ${key}`}`, file: inBase })
+      for (const side of sides) {
+        const config = await runCompose(['-p', IMAGE_LISTING_PROJECT, '-f', side.file, 'config', '--format', 'json'], 60_000).catch((error: unknown) => ({ code: -1, stdout: '', stderr: String(error) }))
+        const said = `${config.stderr}`.trim().split('\n').filter((line) => line.trim() !== '').slice(-1)[0]?.trim() ?? ''
+        if (config.code !== 0) {
+          into.unresolve(`${side.label} compose file ${side.file}`, `compose config exited ${config.code}${said === '' ? '' : `: ${said}`}`)
+          continue
+        }
+        let parsed: unknown
+        try {
+          parsed = JSON.parse(config.stdout) as unknown
+        } catch {
+          into.unresolve(`${side.label} compose file ${side.file}`, 'compose config did not answer with JSON')
+          continue
+        }
+        await composeImages(parsed, { label: side.label, read, into })
+      }
+    }
+    if (profile.base?.image !== undefined) {
+      if (COMMIT_ID.test(job.baseRef)) into.add(baseImageRef(profile.base.image, job.baseRef), `${named}base.image`, true)
+      else into.unresolve(`${named}base.image`, `the base ${job.baseRef} is not a full commit, so ${profile.base.image} names no one image`)
+    }
+  }
+  return into.list()
 }
 
 /**

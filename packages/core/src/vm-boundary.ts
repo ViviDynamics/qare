@@ -343,6 +343,23 @@ export interface CollectOpts {
   /** The runner's record of the boundary, written into boundary.json and result.json. */
   boundary: RunBoundary & { boundary: 'vm' }
   bounds?: StreamBounds
+  /** The images the runner pulled and handed in (#314, phase 3), recorded in boundary.json only. */
+  images?: BoundaryImages
+}
+
+/** One image the runner pulled for the guest: handed in by the digest the pull resolved, or left out, naming why. */
+export interface BoundaryImage {
+  ref: string
+  digest?: string
+  for: string[]
+  handedIn: boolean
+  reason?: string
+}
+
+/** What the runner handed into the VM, and what could not be known before a build ran (`qare boundary images`). */
+export interface BoundaryImages {
+  images: BoundaryImage[]
+  unresolved: Array<{ for: string; reason: string }>
 }
 
 const VERDICTS = ['passed', 'failed', 'blocked', 'refused', 'waived']
@@ -364,7 +381,8 @@ export async function collectEvidence(opts: CollectOpts): Promise<CollectOutcome
     const check = checkEvidenceStream(source, OUTPUT_HEADER_BYTES, header.bytes, opts.bounds)
     if (!check.ok) return { ok: false, reason: `the guest's evidence stream was refused whole: ${check.rule}`, guestExit: header.exit }
     const { written, dropped } = extractEvidenceStream(source, check.entries, opts.evidenceDir)
-    await writeFile(join(opts.evidenceDir, 'boundary.json'), `${JSON.stringify({ schemaVersion: '1', ...opts.boundary, guestExit: header.exit, complete: true }, null, 2)}\n`)
+    const images = opts.images === undefined ? {} : { images: opts.images.images, unresolvedImages: opts.images.unresolved }
+    await writeFile(join(opts.evidenceDir, 'boundary.json'), `${JSON.stringify({ schemaVersion: '1', ...opts.boundary, ...images, guestExit: header.exit, complete: true }, null, 2)}\n`)
     const resultPath = join(opts.evidenceDir, 'result.json')
     let result: unknown
     try {

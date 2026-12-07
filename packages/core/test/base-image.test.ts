@@ -77,3 +77,24 @@ test('with no known base commit nothing is pulled, and nothing stands in for the
   expect(record).toEqual({ ref: 'ghcr.io/acme/app:{base}', used: false, reason: 'the base commit is not known, so no image can be shown to be built from it; the base side was built from the base tree' })
   expect(calls).toEqual([])
 })
+
+// #314, phase 3: inside the VM there is no registry. The runner pulled the
+// image and handed it in, so the run reads the copy its daemon was given and
+// never asks a registry, and runs it by the reference it was handed in under.
+test('with the images handed in, the base image is read from the daemon, never pulled, and run by its reference (#314)', async () => {
+  const { run, calls } = docker({ inspect: labelled(BASE) })
+  const record = await resolveBaseImage('ghcr.io/acme/app:{base}', BASE, run, { handedIn: true })
+  expect(record).toEqual({ ref: `ghcr.io/acme/app:${BASE}`, used: true, revision: BASE })
+  expect(calls).toEqual([['image', 'inspect', '--', `ghcr.io/acme/app:${BASE}`]])
+})
+
+test('with the images handed in, a base image the runner could not hand in is built instead, and the record says so (#314)', async () => {
+  const { run, calls } = docker({ inspectCode: 1 })
+  const record = await resolveBaseImage('ghcr.io/acme/app:{base}', BASE, run, { handedIn: true })
+  expect(record).toEqual({
+    ref: `ghcr.io/acme/app:${BASE}`,
+    used: false,
+    reason: 'the image was not handed into the VM (the runner could not pull it), so the base side was built from the base tree',
+  })
+  expect(calls.some((call) => call[0] === 'pull')).toBe(false)
+})

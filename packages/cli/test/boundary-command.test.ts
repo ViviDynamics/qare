@@ -79,15 +79,19 @@ test('qare boundary refuse takes no other verdict and needs a reason', async () 
   expect(existsSync(join(dir, 'evidence'))).toBe(false)
 })
 
-test('qare boundary images names a command boot\'s image, and nothing for a profile that names none', async () => {
+test('qare boundary images reads the job the run executes, and prints the images to hand in as JSON', async () => {
   const booted = await repo(COMMAND_BOOT)
   const out = capture()
-  expect(await main(['boundary', 'images', '--profile', join(booted.dir, '.qa')], out.writer, capture().writer)).toBe(0)
-  expect(out.lines.join('')).toBe('busybox:1.36\n')
+  expect(await main(['boundary', 'images', ...booted.runArgs], out.writer, capture().writer)).toBe(0)
+  expect(JSON.parse(out.lines.join(''))).toEqual({ images: [{ ref: 'busybox:1.36', for: ['app.boot.image'] }], unresolved: [] })
   const target = await repo(`target:\n  url: ${['https:', '//app.example.test'].join('')}\n  health: { http: /up, timeout: 2s }\n`)
   const none = capture()
-  expect(await main(['boundary', 'images', '--profile', join(target.dir, '.qa')], none.writer, capture().writer)).toBe(0)
-  expect(none.lines.join('')).toBe('')
+  expect(await main(['boundary', 'images', ...target.runArgs], none.writer, capture().writer)).toBe(0)
+  expect(JSON.parse(none.lines.join(''))).toEqual({ images: [], unresolved: [] })
+  // It writes nothing: no evidence, no result.
+  expect(existsSync(join(booted.dir, 'evidence'))).toBe(false)
+  // Without the run's arguments it is an invocation error.
+  expect(await main(['boundary', 'images', '--profile', join(booted.dir, '.qa')], capture().writer, capture().writer)).toBe(4)
 })
 
 test('qare boundary collect prints a refusal for a disk the guest never wrote, and exits 0 so the runner decides', async () => {
@@ -98,4 +102,18 @@ test('qare boundary collect prints a refusal for a disk the guest never wrote, a
   expect(code).toBe(0)
   expect(JSON.parse(out.lines.join(''))).toEqual({ ok: false, reason: 'the guest wrote no evidence stream to its output disk' })
   expect(await main(['boundary', 'collect', '--output', join(dir, 'output.img')], capture().writer, capture().writer)).toBe(4)
+})
+
+test('qare boundary collect takes the runner\'s image record, and refuses one it cannot read rather than dropping it', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'qare-boundary-images-'))
+  await writeFile(join(dir, 'output.img'), Buffer.alloc(16384))
+  await writeFile(join(dir, 'images.json'), '{"images": "busybox"}')
+  const args = ['boundary', 'collect', '--output', join(dir, 'output.img'), '--evidence', join(dir, 'evidence'), '--monitor', 'firecracker', '--monitor-version', 'v1.18.0', '--vm-image', 'qare-vm:ci']
+  const err = capture()
+  expect(await main([...args, '--images', join(dir, 'images.json')], capture().writer, err.writer)).toBe(4)
+  expect(err.lines.join('')).toContain('--images')
+  await writeFile(join(dir, 'images.json'), JSON.stringify({ images: [{ ref: 'busybox:1.36', digest: `sha256:${'b'.repeat(64)}`, for: ['app.boot.image'], handedIn: true }], unresolved: [] }))
+  const out = capture()
+  expect(await main([...args, '--images', join(dir, 'images.json')], out.writer, capture().writer)).toBe(0)
+  expect(JSON.parse(out.lines.join(''))).toEqual({ ok: false, reason: 'the guest wrote no evidence stream to its output disk' })
 })

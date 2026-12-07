@@ -1858,9 +1858,9 @@ jobs:
           fi
           code=0
           if [ "${QARE_EXECUTE_VM:-off}" = block ]; then
-            # The VM boundary (#314, ADR-0014, phase 2): the same run, started
-            # with the same docker run line, against the guest's own daemon,
-            # inside a VM with no network interface. The guest knows the
+            # The VM boundary (#314, ADR-0014, phases 2 and 3): the same run,
+            # started with the same docker run line, against the guest's own
+            # daemon, inside a VM with no network interface. The guest knows the
             # flavour image by its release tag, since it loads it from a disk
             # and has no registry to name a digest from; the evidence still
             # names the digest that was pulled and verified here. The guest
@@ -1872,6 +1872,7 @@ jobs:
             [ "$vm_image" = "$IMAGE_REF" ] || docker tag "$IMAGE_REF" "$vm_image"
             vm_options=(--rm -u "$(id -u):$(id -g)" -e HOME=/tmp
               -e QARE_IMAGE_REF="$vm_image" -e QARE_IMAGE_TAG="$IMAGE_TAG_REF" -e QARE_IMAGE_DIGEST="$IMAGE_DIGEST"
+              -e QARE_IMAGES_HANDED_IN=1
               -e QARE_RUNNER_ENVIRONMENT="${RUNNER_ENVIRONMENT:-}" -e QARE_REPOSITORY_VISIBILITY="${QARE_REPOSITORY_VISIBILITY:-}"
               -e QARE_SELF_HOSTED="${QARE_SELF_HOSTED:-}" -e QARE_EPHEMERAL_RUNNERS="${QARE_EPHEMERAL_RUNNERS:-}"
               -v "$PWD:$PWD" -w "$PWD" "${base_mount[@]}" "${quarantine_mount[@]}")
@@ -1885,18 +1886,29 @@ jobs:
               docker run --network none "${vm_options[@]}" "$vm_image" \
                 qare boundary refuse --verdict "$verdict" --reason "$reason" "${vm_run[@]:2}" || code=$?
             else
-              # The images the guest needs beside the flavour image, named by
-              # the profile and read with no network: a command boot's.
-              hand_in=()
-              while IFS= read -r image; do
-                [ -n "$image" ] && hand_in+=(--hand-in "$image")
-              done < <(docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:$PWD:ro" -w "$PWD" \
-                "$vm_image" qare boundary images --profile "$PROFILE")
+              # The images the guest needs beside the flavour image, read from
+              # the job with no network and no daemon: what each profile boots
+              # and builds from, on both sides. compose resolves the compose
+              # files, with the runner's compose plugin and no docker socket.
+              # The guest's run reads them from its own daemon, since the VM
+              # has no registry (QARE_IMAGES_HANDED_IN).
+              list_mounts=(-v "$PWD:$PWD:ro")
+              [ -z "${base_args[*]}" ] || list_mounts+=(-v "$base_dir:$base_dir:ro")
+              client="$RUNNER_TEMP/qare-docker-client"
+              [ ! -f "$client/docker" ] || list_mounts+=(-v "$client/docker:/usr/bin/docker:ro")
+              [ ! -f "$client/docker-compose" ] || list_mounts+=(-v "$client/docker-compose:/usr/local/lib/docker/cli-plugins/docker-compose:ro")
+              images_args=()
+              if docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp "${list_mounts[@]}" -w "$PWD" \
+                  "$vm_image" qare boundary images "${vm_run[@]:2}" > "$vm/images.json"; then
+                images_args=(--images "$vm/images.json")
+              else
+                echo "the images the stack needs could not be listed, so only the flavour image is handed into the VM; the run says what it could not find" >> "$GITHUB_STEP_SUMMARY"
+              fi
               vm_inputs=()
               [ -z "${base_args[*]}" ] || vm_inputs+=(--input "$base_dir")
               [ -z "${quarantine_args[*]}" ] || vm_inputs+=(--input "$quarantine_dir" --extra "$quarantine_dir/quarantine.json")
               bash "$vm/files/qare-vm-run" --files "$vm/files" --vm-image "$(cat "$vm/image")" --image "$vm_image" \
-                --workspace "$PWD" "${vm_inputs[@]}" "${hand_in[@]}" --out "$vm/out" \
+                --workspace "$PWD" "${vm_inputs[@]}" "${images_args[@]}" --out "$vm/out" \
                 -- "${vm_options[@]}" "$vm_image" "${vm_run[@]}" || code=$?
             fi
           else

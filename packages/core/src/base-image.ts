@@ -45,11 +45,45 @@ function firstLine(text: string): string {
   return text.trim().split('\n')[0]?.trim() ?? ''
 }
 
-/** Pull the image the profile named, and say whether it is the base commit's. Never throws. */
-export async function resolveBaseImage(written: string, baseCommit: string | undefined, runDocker: RunDocker = defaultRunDocker): Promise<BaseImageRecord> {
+/**
+ * Whether the run's images were handed in rather than left to pull (#314,
+ * phase 3): set by the execute job for a run inside the VM, whose daemon
+ * holds only what the runner pulled and loaded into it, and which has no
+ * registry to ask.
+ */
+export const IMAGES_HANDED_IN_ENV = 'QARE_IMAGES_HANDED_IN'
+
+/**
+ * Pull the image the profile named, and say whether it is the base commit's.
+ * Never throws. With the images handed in (`handedIn`, or
+ * QARE_IMAGES_HANDED_IN=1), nothing is pulled: the copy the daemon was given
+ * is read, held to the same label, and run by its reference, since a loaded
+ * image answers to the name it was handed in under.
+ */
+export async function resolveBaseImage(
+  written: string,
+  baseCommit: string | undefined,
+  runDocker: RunDocker = defaultRunDocker,
+  opts: { handedIn?: boolean } = {},
+): Promise<BaseImageRecord> {
   if (baseCommit === undefined)
     return { ref: written, used: false, reason: `the base commit is not known, so no image can be shown to be built from it; ${BUILT_INSTEAD}` }
   const ref = baseImageRef(written, baseCommit)
+  const handedIn = opts.handedIn ?? process.env[IMAGES_HANDED_IN_ENV] === '1'
+  if (handedIn) {
+    try {
+      const present = await runDocker(['image', 'inspect', '--', ref], 60_000)
+      if (present.code !== 0) return { ref, used: false, reason: `the image was not handed into the VM (the runner could not pull it), so ${BUILT_INSTEAD}` }
+      const image = readInspect(JSON.parse(present.stdout) as unknown)
+      if (image.revision === undefined)
+        return { ref, used: false, reason: `the image carries no ${REVISION_LABEL} label, so it cannot show it was built from the base commit; ${BUILT_INSTEAD}` }
+      if (image.revision.toLowerCase() !== baseCommit.toLowerCase())
+        return { ref, revision: image.revision, used: false, reason: `the image says it was built from ${image.revision}, not the base commit ${baseCommit}, so ${BUILT_INSTEAD}` }
+      return { ref, revision: image.revision, used: true }
+    } catch (error) {
+      return { ref, used: false, reason: `the handed-in image could not be inspected (${error instanceof Error ? error.message : String(error)}), so ${BUILT_INSTEAD}` }
+    }
+  }
   try {
     const pulled = await runDocker(['pull', '--', ref], BASE_IMAGE_PULL_TIMEOUT_MS)
     if (pulled.code !== 0) {

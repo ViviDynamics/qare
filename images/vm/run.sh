@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # qare-vm-run: the runner's side of one run inside the VM (#314, ADR-0014,
-# phase 2). Shipped in the qare-vm image as /qare-vm-run, beside the kernel,
+# phases 2 and 3). Shipped in the qare-vm image as /qare-vm-run, beside the kernel,
 # the root filesystem and the monitor it boots, and checked against VM.json
 # like them, so the pipeline runs the copy the release attested.
 #
 #   qare-vm-run --files <dir> --vm-image <ref> --image <ref> --workspace <dir>
-#               [--input <dir>]... [--extra <file>]... [--hand-in <image>]...
+#               [--input <dir>]... [--extra <file>]... [--images <file>]
 #               --out <dir> -- <docker run arguments>
 #
 # --files      a directory holding VM.json and the files it names, taken out
@@ -17,8 +17,10 @@
 # --input      each directory the run reads besides the workspace (the base
 #              worktree, the quarantine store), laid out at its own path
 # --extra      a file the guest copies into evidence/ after the run
-# --hand-in    an image the guest needs beside the flavour image (a command
-#              boot's), pulled here, on the runner, and handed in on a disk
+# --images     what `qare boundary images` printed: the images the guest needs
+#              beside the flavour image (what the stack starts and builds
+#              from), each pulled here, on the runner, and handed in on the
+#              image disk; the digest each pull resolved goes in boundary.json
 # --out        where the console, the timings and the guest's facts go
 # After --: the arguments `docker run` takes, exactly as the pipeline's run
 # step hands them to the runner's docker, without the docker access, which
@@ -40,7 +42,7 @@
 set -uo pipefail
 
 files="" vm_image="" image="" workspace="" out=""
-inputs=() extras=() hand_in=()
+inputs=() extras=() images_file=
 while [ $# -gt 0 ]; do
   case "$1" in
     --files) files="$2"; shift 2 ;;
@@ -49,7 +51,7 @@ while [ $# -gt 0 ]; do
     --workspace) workspace="$2"; shift 2 ;;
     --input) inputs+=("$2"); shift 2 ;;
     --extra) extras+=("$2"); shift 2 ;;
-    --hand-in) hand_in+=("$2"); shift 2 ;;
+    --images) images_file="$2"; shift 2 ;;
     --out) out="$2"; shift 2 ;;
     --) shift; break ;;
     *) echo "qare-vm-run: unknown argument $1" >&2; exit 4 ;;
@@ -57,7 +59,7 @@ while [ $# -gt 0 ]; do
 done
 args=("$@")
 if [ -z "$files" ] || [ -z "$vm_image" ] || [ -z "$image" ] || [ -z "$workspace" ] || [ -z "$out" ] || [ "${#args[@]}" -eq 0 ]; then
-  echo "usage: qare-vm-run --files <dir> --vm-image <ref> --image <ref> --workspace <dir> [--input <dir>]... [--extra <file>]... [--hand-in <image>]... --out <dir> -- <docker run arguments>" >&2
+  echo "usage: qare-vm-run --files <dir> --vm-image <ref> --image <ref> --workspace <dir> [--input <dir>]... [--extra <file>]... [--images <file>] --out <dir> -- <docker run arguments>" >&2
   exit 4
 fi
 
@@ -164,18 +166,124 @@ for arg in "${args[@]}"; do
   case "$arg" in *$'\n'*) blocked "could not start: a docker run argument carries a newline, which run.args cannot hold" ;; esac
 done
 
+# The images the guest needs, pulled here, on the runner, where a registry is
+# reachable: the VM has none. Each is pulled whatever this daemon already
+# holds, so what goes in is what the registry serves for that reference, and
+# its digest is recorded. One the run cannot do without that will not pull
+# stops the run, naming it and what needs it; an optional one (base.image,
+# which the base side builds in place of) is left out, and the record says
+# why.
+step="$(now)"
+hand_in=()
+record="$out/images.json"
+echo '{"images":[],"unresolved":[]}' > "$record"
+if [ -n "$images_file" ]; then
+  jq -e '(.images | type == "array") and (.unresolved | type == "array")' "$images_file" > /dev/null 2>&1 \
+    || blocked "could not start: the image list $images_file is not what qare boundary images prints"
+  jq '{images: [], unresolved: .unresolved}' "$images_file" > "$record"
+  while IFS=$'\t' read -r ref optional needer; do
+    if docker pull -q --platform linux/amd64 "$ref" > /dev/null 2> "$work/pull.err"; then
+      case "$ref" in
+        *@sha256:*) digest="${ref##*@}" ;;
+        # The listed reference always carries its tag, so the repository is
+        # what comes before the last colon; an image known by several names
+        # has a digest for each, and the one recorded is this repository's.
+        *) digest="$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$ref" 2> /dev/null \
+          | awk -v repo="${ref%:*}" '{ at = index($0, "@"); name = substr($0, 1, at - 1); sub("^docker.io/(library/)?", "", name); want = repo; sub("^docker.io/(library/)?", "", want); if (name == want) { print substr($0, at + 1); exit } }')" ;;
+      esac
+      hand_in+=("$ref")
+      jq --arg ref "$ref" --arg digest "$digest" --slurpfile all "$images_file" \
+        '.images += [($all[0].images[] | select(.ref == $ref) | {ref, for}) + (if $digest == "" then {} else {digest: $digest} end) + {handedIn: true}]' \
+        "$record" > "$record.new" && mv "$record.new" "$record"
+    else
+      said="$(tr '\n' ' ' < "$work/pull.err" | head -c 300)"
+      if [ "$optional" != true ]; then
+        blocked "could not start: the image $ref, which $needer needs, could not be pulled on the runner, and the VM has no registry to pull it from: ${said:-docker pull failed}"
+      fi
+      jq --arg ref "$ref" --arg reason "docker pull failed on the runner: $said" --slurpfile all "$images_file" \
+        '.images += [($all[0].images[] | select(.ref == $ref) | {ref, for}) + {handedIn: false, reason: $reason}]' \
+        "$record" > "$record.new" && mv "$record.new" "$record"
+    fi
+  done < <(jq -r '.images[] | [.ref, (.optional // false | tostring), .for[0]] | @tsv' "$images_file")
+fi
+mark pull_s "$(since "$step")"
+
 # The image disk: the flavour image and the images handed in, one docker save
 # stream, made on the runner, where they were pulled.
+#
+# An image pinned by digest (`busybox:1.36@sha256:...`) must be in the guest
+# under that digest, or a build that names it asks a registry for it. Saved
+# for one platform, a multi-platform image keeps only that platform's
+# manifest and loses the name. So it is saved under a tag of the run's own,
+# for its blobs, and the archive's index then names the pinned reference at
+# the pinned digest: the registry's own index, read here and held to that
+# digest, is added beside the platform's manifest it lists. The guest's
+# daemon (containerd's image store) loads it under the pinned reference, with
+# the content of this runner's platform.
+full_name() {
+  local first="${1%%/*}"
+  if [ "$first" = "$1" ]; then echo "docker.io/library/$1"
+  elif [[ "$first" == *.* || "$first" == *:* || "$first" == localhost ]]; then echo "$1"
+  else echo "docker.io/$1"; fi
+}
 step="$(now)"
+save_refs=() pinned_tags=() pinned_refs=()
 for ref in "${hand_in[@]}"; do
-  docker image inspect "$ref" > /dev/null 2>&1 || docker pull -q --platform linux/amd64 "$ref" > /dev/null \
-    || blocked "could not start: the image $ref the guest needs could not be pulled on the runner"
+  case "$ref" in
+    *@sha256:*)
+      tag="qare-vm-pinned/${#pinned_tags[@]}:$$"
+      docker tag "$ref" "$tag" || blocked "could not start: the image $ref could not be named for the image disk"
+      save_refs+=("$tag") pinned_tags+=("$tag") pinned_refs+=("$ref")
+      ;;
+    *) save_refs+=("$ref") ;;
+  esac
 done
 # One platform's content: a multi-platform image pulled for this one has no other.
 platform=()
 docker save --help 2> /dev/null | grep -q -- '--platform' && platform=(--platform linux/amd64)
-docker save "${platform[@]}" -o "$work/images.tar" "$image" "${hand_in[@]}" 2> "$work/save.err" \
-  || blocked "could not start: docker save of $image ${hand_in[*]} failed: $(head -c 300 "$work/save.err" | tr '\n' ' ')"
+saved=0
+docker save "${platform[@]}" -o "$work/images.tar" "$image" "${save_refs[@]}" 2> "$work/save.err" || saved=$?
+for tag in "${pinned_tags[@]}"; do docker image rm "$tag" > /dev/null 2>&1 || true; done
+[ "$saved" -eq 0 ] || blocked "could not start: docker save of $image ${hand_in[*]} failed: $(head -c 300 "$work/save.err" | tr '\n' ' ')"
+if [ "${#pinned_tags[@]}" -gt 0 ]; then
+  meta="$work/images-meta"
+  mkdir -p "$meta/blobs/sha256"
+  tar -xf "$work/images.tar" -C "$meta" index.json manifest.json 2> /dev/null \
+    || blocked "could not start: the saved images carry no index.json and manifest.json to name the images pinned by digest in"
+  tar -xf "$work/images.tar" -C "$meta" repositories 2> /dev/null || true
+  added=()
+  for i in "${!pinned_tags[@]}"; do
+    ref="${pinned_refs[$i]}" tag="${pinned_tags[$i]}"
+    from="$(full_name "$tag")" to="$(full_name "$ref")" digest="${ref##*@}"
+    entry="$(jq -c --arg from "$from" '[.manifests[] | select((.annotations // {})["io.containerd.image.name"] == $from)][0] // empty' "$meta/index.json")"
+    [ -n "$entry" ] || blocked "could not start: the image disk does not hold $ref, which the stack pins by digest"
+    if [ "$(jq -r .digest <<< "$entry")" = "$digest" ]; then
+      # Pinned to this platform's manifest itself: only the name is missing.
+      target="$entry"
+    else
+      blob="$meta/blobs/sha256/${digest#sha256:}"
+      docker buildx imagetools inspect --raw "$ref" > "$blob" 2> "$work/index.err" \
+        || blocked "could not start: the index $ref pins could not be read on the runner: $(head -c 300 "$work/index.err" | tr '\n' ' ')"
+      [ "sha256:$(sha256sum "$blob" | cut -d' ' -f1)" = "$digest" ] \
+        || blocked "could not start: the registry answered $ref with an index that is not the digest the stack pins"
+      jq -e --arg child "$(jq -r .digest <<< "$entry")" '[.manifests[]?.digest] | index($child) != null' "$blob" > /dev/null \
+        || blocked "could not start: the index $ref pins does not list the manifest pulled for linux/amd64"
+      target="$(jq -c --arg digest "$digest" --argjson size "$(stat -c %s "$blob")" '{mediaType: (.mediaType // "application/vnd.oci.image.index.v1+json"), digest: $digest, size: $size}' "$blob")"
+      added+=("blobs/sha256/${digest#sha256:}")
+    fi
+    jq -c --arg from "$from" --arg to "$to" --argjson target "$target" \
+      '.manifests |= map(if (.annotations // {})["io.containerd.image.name"] == $from then ($target | del(.annotations) | .annotations = {"io.containerd.image.name": $to}) else . end)' \
+      "$meta/index.json" > "$meta/index.new" && mv "$meta/index.new" "$meta/index.json"
+    jq -c --arg tag "$tag" 'map(.RepoTags |= ((. // []) - [$tag]))' "$meta/manifest.json" > "$meta/manifest.new" && mv "$meta/manifest.new" "$meta/manifest.json"
+    if [ -f "$meta/repositories" ]; then
+      jq -c --arg repo "${tag%:*}" 'del(.[$repo])' "$meta/repositories" > "$meta/repositories.new" && mv "$meta/repositories.new" "$meta/repositories"
+    fi
+  done
+  members=(index.json manifest.json)
+  [ -f "$meta/repositories" ] && members+=(repositories)
+  { tar --delete -f "$work/images.tar" "${members[@]}" && tar -rf "$work/images.tar" -C "$meta" "${members[@]}" "${added[@]}"; } 2> "$work/tar.err" \
+    || blocked "could not start: the image disk could not name the images pinned by digest: $(head -c 300 "$work/tar.err" | tr '\n' ' ')"
+fi
 mark save_s "$(since "$step")"
 
 # The inputs disk: the workspace and every input at its own absolute path,
@@ -287,7 +395,7 @@ for key in docker_s loaded_s run_started_s run_s written_s; do
 done
 
 monitor_exit="$(grep -a 'QARE-VM-HOST monitor_exit ' "$console" | tail -1 | sed 's/.*monitor_exit //' | tr -d '\r')"
-[ "$(value net)" = none ] || blocked "ran with a network interface in the guest ($(value net)), which phase 2 never attaches" console
+[ "$(value net)" = none ] || blocked "ran with a network interface in the guest ($(value net)), which the VM is not given before the network boundary of phase 4" console
 if [ "$(value exit)" != 0 ]; then
   if [ "$monitor_exit" = 124 ] || [ "$monitor_exit" = 137 ]; then
     blocked "stopped the run: it outlived its budget of ${run_budget_s} seconds inside the VM; its console is in the evidence" console
@@ -303,8 +411,8 @@ fi
 step="$(now)"
 sudo chown "$(id -u):$(id -g)" "$root/output.img" || blocked "could not read the output disk back" console
 if [ -d "$workspace/evidence" ] || [ -L "$workspace/evidence" ]; then rm -rf "$workspace/evidence"; fi
-collected="$(host_run -v "$root/output.img:/qare-vm/output.img:ro" "$image" qare boundary collect \
-  --output /qare-vm/output.img --evidence "$workspace/evidence" \
+collected="$(host_run -v "$root/output.img:/qare-vm/output.img:ro" -v "$record:/qare-vm/images.json:ro" "$image" qare boundary collect \
+  --output /qare-vm/output.img --evidence "$workspace/evidence" --images /qare-vm/images.json \
   --monitor firecracker --monitor-version "$monitor_version" --vm-image "$vm_image")"
 mark collect_s "$(since "$step")"
 ok="$(jq -r '.ok' <<< "$collected" 2> /dev/null)"
@@ -320,6 +428,9 @@ code="$(jq -r '.exit' <<< "$collected")"
   echo "| --- | --- |"
   echo "| Guest image | \`$vm_image\` |"
   echo "| Monitor | Firecracker $monitor_version under its jailer, uid $jail_uid, $vcpus vCPUs, $mem_mib MiB, no network interface |"
+  echo "| Images handed in | $(jq -r '[.images[] | select(.handedIn) | "`\(.ref)`"] | if length == 0 then "none beside the flavour image" else join(", ") end' "$record") |"
+  jq -r '.images[] | select(.handedIn | not) | "| Not handed in | `\(.ref)` (\(.for | join("; "))): \(.reason) |"' "$record"
+  jq -r '.unresolved[] | "| Not known before the build | \(.for): \(.reason) |"' "$record"
   echo "| Verdict | $(jq -r '.verdict' <<< "$collected") (the guest's run exited $(jq -r '.guestExit' <<< "$collected")) |"
   echo "| Wall clock | $(IFS=' '; echo "${timings[*]}") |"
 } >> "$summary"

@@ -328,10 +328,14 @@ jobs:
   # of its own and with no network interface. The guest must answer with
   # docker, load the core image from a disk and run qare in it, and report
   # that it has no /dev/kvm, no module loading and no network. Then the
-  # pipeline's own execute steps run examples/command-app on the runner and
-  # inside the VM (execute-vm: block), and the two must give the same verdict
-  # and outcomes; a runner with /dev/kvm withheld must be refused by name, and
-  # a guest that never reports ready blocked with its console. The core image
+  # pipeline's own execute steps run qare's booted examples (command-app,
+  # compose-app, pinned-app, egress-app) on the runner and inside the VM
+  # (execute-vm: block), with the images their stacks name pulled on the
+  # runner and handed in, and the two must give the same verdict, outcomes
+  # and egress record; a build that fetches from the internet must be blocked
+  # in the VM, naming the build; a runner with /dev/kvm withheld must be
+  # refused by name, and a guest that never reports ready blocked with its
+  # console. The core image
   # is built beside the guest, so the job waits on the slower of the two. The
   # checkout is two commits deep, like execute's, for the base side.
   vm-image:
@@ -385,7 +389,7 @@ jobs:
           echo "qare-vm image $size bytes, under budget $budget" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Boot the guest to a working docker daemon
         run: images/vm/boot.sh qare-vm:ci qare-core:ci "$(docker run --rm qare-core:ci qare --version)"
-      - name: Run command-app on the runner and inside the VM through the pipeline's execute steps
+      - name: Run the booted examples on the runner and inside the VM through the pipeline's execute steps
         run: scripts/vm-run.sh local qare-vm:ci qare-core:ci
       - name: Upload the guest's console
         if: always()
