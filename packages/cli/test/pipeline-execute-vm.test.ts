@@ -1,0 +1,285 @@
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { afterEach, expect, test } from 'vitest'
+import { parse } from 'yaml'
+
+// The pipeline input execute-vm (#314, ADR-0014, phase 2): off by default,
+// and under block the execute job verifies the guest's provenance with no
+// token, runs the plan inside the VM, and never runs it on the runner when
+// the VM cannot be had. The boot itself is proven on a hosted runner by CI's
+// vm-image job and the release's vm-check (scripts/vm-run.sh).
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
+const text = readFileSync(join(root, '.github/workflows/pipeline.yml'), 'utf8')
+interface Step { name?: string; if?: string; uses?: string; run?: string; env?: Record<string, string> }
+interface Job { env?: Record<string, string>; steps: Step[] }
+const workflow = parse(text) as { on: { workflow_call: { inputs: Record<string, { default?: string; description?: string }> } }; jobs: Record<string, Job> }
+const execute = workflow.jobs.execute!
+const stepOf = (name: string): Step => {
+  const step = execute.steps.find((candidate) => candidate.name === name)
+  expect(step, name).toBeDefined()
+  return step!
+}
+const dirs: string[] = []
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+function scratch(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'qare-execute-vm-'))
+  dirs.push(dir)
+  return dir
+}
+function bin(dir: string, name: string, script: string): void {
+  mkdirSync(join(dir, 'bin'), { recursive: true })
+  writeFileSync(join(dir, 'bin', name), `#!/usr/bin/env bash\n${script}\n`, { mode: 0o755 })
+}
+function runStep(source: string, dir: string, env: Record<string, string>): { status: number | null; stdout: string; stderr: string; summary: string } {
+  const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', source], {
+    cwd: dir,
+    encoding: 'utf8',
+    env: { PATH: `${join(dir, 'bin')}:${process.env.PATH ?? ''}`, HOME: dir, RUNNER_TEMP: join(dir, 'temp'), GITHUB_STEP_SUMMARY: join(dir, 'summary.md'), ...env },
+  })
+  const summary = existsSync(join(dir, 'summary.md')) ? readFileSync(join(dir, 'summary.md'), 'utf8') : ''
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr, summary }
+}
+
+test('execute-vm is an input that defaults to off, and says block is not offered to callers yet', () => {
+  const input = workflow.on.workflow_call.inputs['execute-vm']
+  expect(input?.default).toBe('off')
+  expect(input?.description).toContain("'block' is not offered to callers yet")
+  expect(input?.description).toContain('no network interface')
+  expect(input?.description).toContain('Any other value stops the run by name')
+  expect(execute.env?.QARE_EXECUTE_VM).toBe('${{ inputs.execute-vm }}')
+})
+
+test('the prepare step runs only when the VM is asked for, after the flavour image is pulled, and holds no token (rule 7)', () => {
+  const names = execute.steps.map((step) => step.name)
+  const prepare = names.indexOf('Prepare the VM boundary')
+  expect(prepare).toBeGreaterThan(names.indexOf('Pull the flavour image'))
+  expect(prepare).toBeLessThan(names.indexOf('Run the plan'))
+  const step = stepOf('Prepare the VM boundary')
+  expect(step.if).toBe("env.QARE_EXECUTE_VM != 'off' && env.QARE_EXECUTE_VM != ''")
+  expect(Object.keys(step.env ?? {})).toEqual(['QARE_VERSION'])
+  // The attestation is read from the registry anonymously and verified
+  // offline: no token reaches the job that runs pull request code.
+  const source = JSON.stringify(step)
+  for (const forbidden of ['secrets.', 'github.token', 'GH_TOKEN', 'GITHUB_TOKEN']) expect(source).not.toContain(forbidden)
+  expect(step.run).toContain('gh attestation verify "oci://$immutable" --bundle attestation.json')
+  expect(step.run).toContain('--repo ViviDynamics/qare --signer-workflow ViviDynamics/qare/.github/workflows/release.yml')
+  // Nothing in execute names a secret or a token, with the VM or without.
+  const job = JSON.stringify(execute)
+  expect(job).not.toContain('secrets.')
+  expect(job).not.toContain('github.token')
+})
+
+test('execute-vm takes off or block, and any other value stops the run by name', () => {
+  const dir = scratch()
+  const result = runStep(stepOf('Prepare the VM boundary').run!, dir, { QARE_EXECUTE_VM: 'record', QARE_VERSION: '2026.12.40' })
+  expect(result.status).toBe(1)
+  expect(result.stdout).toContain("::error::execute-vm takes 'off' or 'block', not 'record': nothing was run")
+  expect(result.summary).toContain("execute-vm takes 'off' or 'block', not 'record'")
+})
+
+/** The prepare step with /dev/kvm standing for a device the test chooses: /dev/null is a character device, a missing path is none. */
+function prepare(dir: string, kvm: string, env: Record<string, string> = {}) {
+  bin(dir, 'uname', '[ "$1" = -m ] && echo "${FAKE_ARCH:-x86_64}" || echo Linux')
+  const source = stepOf('Prepare the VM boundary').run!
+  expect(source).toContain('[ -c /dev/kvm ]')
+  return runStep(source.replace('[ -c /dev/kvm ]', `[ -c ${kvm} ]`), dir, { QARE_EXECUTE_VM: 'block', QARE_VERSION: '2026.12.40', ...env })
+}
+const state = (dir: string, name: string): string => readFileSync(join(dir, 'temp/qare-vm', name), 'utf8').trim()
+
+test('a runner without /dev/kvm, or not x86_64, is refused by name before the registry is asked anything', () => {
+  const dir = scratch()
+  bin(dir, 'docker', 'echo "docker $*" >> "$HOME/calls"; exit 1')
+  bin(dir, 'curl', 'echo "curl $*" >> "$HOME/calls"; exit 1')
+  const missing = prepare(dir, join(dir, 'no-kvm'))
+  expect(missing.status).toBe(0)
+  expect(state(dir, 'verdict')).toBe('refused')
+  expect(state(dir, 'reason')).toBe('refused: unmet requirement: a VM boundary (execute-vm: block): /dev/kvm is not there on this runner. Nothing was provisioned.')
+  expect(existsSync(join(dir, 'temp/qare-vm/image'))).toBe(false)
+  const arm = prepare(dir, '/dev/null', { FAKE_ARCH: 'aarch64' })
+  expect(arm.status).toBe(0)
+  expect(state(dir, 'reason')).toBe('refused: unmet requirement: a VM boundary (execute-vm: block): the VM boots on x86_64, and this runner is aarch64. Nothing was provisioned.')
+  expect(existsSync(join(dir, 'calls'))).toBe(false)
+})
+
+const DIGEST = `sha256:${'c'.repeat(64)}`
+const BUNDLE = `sha256:${'d'.repeat(64)}`
+const LAYER = `sha256:${'e'.repeat(64)}`
+
+/** A registry and a docker that answer as ghcr and a hosted runner would, each switchable to fail. */
+function fakes(dir: string): void {
+  const files = join(dir, 'image-files')
+  mkdirSync(files, { recursive: true })
+  const manifest: Record<string, string> = {}
+  for (const name of ['vmlinux', 'rootfs.img', 'firecracker', 'jailer', 'qare-vm-run']) {
+    writeFileSync(join(files, name), `${name} bytes`)
+    manifest[name] = createHash('sha256').update(`${name} bytes`).digest('hex')
+  }
+  writeFileSync(join(files, 'VM.json'), JSON.stringify({ versions: { firecracker: 'v1.18.0' }, files: manifest }))
+  bin(dir, 'docker', `echo "docker $*" >> "$HOME/calls"
+case "$1 $2" in
+  "buildx imagetools") echo "${DIGEST}" ;;
+  "pull -q") [ -z "\${FAKE_PULL_FAILS:-}" ] ;;
+  "create --platform") echo cid ;;
+  "cp -q") cp "${files}/\${3#cid:/}" "$4" ;;
+  "rm cid") ;;
+  *) exit 1 ;;
+esac`)
+  bin(dir, 'curl', `echo "curl $*" >> "$HOME/calls"
+url="\${*: -1}"
+case "$url" in
+  *token*) echo '{"token":"anonymous"}' ;;
+  */manifests/sha256-*) [ -n "\${FAKE_NO_BUNDLE:-}" ] && echo '{"manifests":[]}' || echo '{"manifests":[{"artifactType":"application/vnd.dev.sigstore.bundle.v0.3+json","digest":"${BUNDLE}"}]}' ;;
+  */manifests/${BUNDLE}) echo '{"layers":[{"digest":"${LAYER}"}]}' ;;
+  */blobs/${LAYER}) while [ $# -gt 0 ]; do [ "$1" = -o ] && echo '{"bundle":true}' > "$2"; shift; done ;;
+  *) exit 22 ;;
+esac`)
+  bin(dir, 'gh', 'echo "gh $*" >> "$HOME/calls"; [ -z "${FAKE_VERIFY_FAILS:-}" ] || { echo "verifying with issuer sigstore.dev: no matching attestation" >&2; exit 1; }')
+}
+
+test('under block the guest is resolved to its digest, its attestation read anonymously from the registry and verified, and its files held to VM.json', () => {
+  const dir = scratch()
+  fakes(dir)
+  const result = prepare(dir, '/dev/null')
+  expect(result.status, result.stderr).toBe(0)
+  expect(existsSync(join(dir, 'temp/qare-vm/verdict'))).toBe(false)
+  expect(state(dir, 'image')).toBe(`ghcr.io/vividynamics/qare-vm@${DIGEST}`)
+  const calls = readFileSync(join(dir, 'calls'), 'utf8')
+  expect(calls).toContain(`docker buildx imagetools inspect ghcr.io/vividynamics/qare-vm:2026.12.40`)
+  expect(calls).toContain('ghcr.io/token?scope=repository:vividynamics/qare-vm:pull')
+  expect(calls).toContain(`gh attestation verify oci://ghcr.io/vividynamics/qare-vm@${DIGEST} --bundle attestation.json --repo ViviDynamics/qare --signer-workflow ViviDynamics/qare/.github/workflows/release.yml`)
+  // Verified before it is pulled, and pulled before anything is taken out of it.
+  expect(calls.indexOf('gh attestation verify')).toBeLessThan(calls.indexOf('docker pull'))
+  expect(calls.indexOf('docker pull')).toBeLessThan(calls.indexOf('docker create'))
+  // No credential is sent anywhere but the registry's own anonymous token.
+  expect(calls).not.toMatch(/Bearer (?!anonymous)/)
+  expect(readFileSync(join(dir, 'temp/qare-vm/files/qare-vm-run'), 'utf8')).toBe('qare-vm-run bytes')
+  expect(result.summary).toContain(`provenance verified against ViviDynamics/qare's release workflow`)
+})
+
+test('a guest with no attestation, one that does not verify, or a file that does not match VM.json is blocked by name, and nothing of it is pulled or run', () => {
+  for (const [env, reason] of [
+    [{ FAKE_NO_BUNDLE: '1' }, `the VM boundary (execute-vm: block) could not start: ghcr.io/vividynamics/qare-vm@${DIGEST} has no provenance attestation in the registry`],
+    [{ FAKE_VERIFY_FAILS: '1' }, `the VM boundary (execute-vm: block) could not start: ghcr.io/vividynamics/qare-vm@${DIGEST} has no provenance attestation that verifies against ViviDynamics/qare's release workflow`],
+  ] as const) {
+    const dir = scratch()
+    fakes(dir)
+    const result = prepare(dir, '/dev/null', env)
+    expect(result.status, result.stderr).toBe(0)
+    expect(state(dir, 'verdict')).toBe('blocked')
+    expect(state(dir, 'reason').startsWith(reason)).toBe(true)
+    expect(existsSync(join(dir, 'temp/qare-vm/image'))).toBe(false)
+    expect(readFileSync(join(dir, 'calls'), 'utf8')).not.toContain('docker pull')
+  }
+  const dir = scratch()
+  fakes(dir)
+  writeFileSync(join(dir, 'image-files/qare-vm-run'), 'tampered')
+  prepare(dir, '/dev/null')
+  expect(state(dir, 'verdict')).toBe('blocked')
+  expect(state(dir, 'reason')).toBe(`the VM boundary (execute-vm: block) could not start: a file in ghcr.io/vividynamics/qare-vm@${DIGEST} does not match the SHA-256 its VM.json names`)
+  expect(existsSync(join(dir, 'temp/qare-vm/image'))).toBe(false)
+})
+
+/** The run step's environment, as compose-boot.sh hands it. */
+function runEnv(dir: string): Record<string, string> {
+  return {
+    IMAGE_REF: `ghcr.io/vividynamics/qare-core@${DIGEST}`,
+    IMAGE_TAG_REF: 'ghcr.io/vividynamics/qare-core:2026.12.40',
+    IMAGE_DIGEST: `ghcr.io/vividynamics/qare-core@${DIGEST}`,
+    BASE_SHA: 'base',
+    HEAD_SHA: 'head',
+    PR_NUMBER: '7',
+    PROFILE: '.qa',
+    FLAKE_ATTEMPTS: '2',
+    QUARANTINE: '.qa',
+    BUILD_CACHE: '',
+    QARE_EXECUTE_VM: 'block',
+    RUNNER_ENVIRONMENT: 'github-hosted',
+    FAKE_DIR: dir,
+  }
+}
+
+function runFakes(dir: string): void {
+  mkdirSync(join(dir, 'temp/qare-vm/files'), { recursive: true })
+  writeFileSync(join(dir, 'temp/qare-docker-access'), '--network\nhost\n-v\n/var/run/docker.sock:/var/run/docker.sock\n')
+  // git: the base worktree is made, as on a runner.
+  bin(dir, 'git', 'if [ "$1" = worktree ]; then mkdir -p "${@: -2:1}"; fi; [ "$1" = cat-file ] && exit 0; exit 0')
+  // docker: records each call; refuse and images answer as the image would.
+  bin(dir, 'docker', `printf '%s\\n' "$*" >> "$FAKE_DIR/docker-calls"
+case "$*" in
+  *"qare boundary refuse"*) mkdir -p evidence; echo '{"verdict":"refused","criteria":[]}' > evidence/result.json; exit 3 ;;
+  *"qare boundary images"*) echo busybox:1.36 ;;
+esac
+exit 0`)
+}
+
+test('under block, a boundary the prepare step could not have is written as the run\'s result, and the plan never runs on the runner', () => {
+  const dir = scratch()
+  runFakes(dir)
+  writeFileSync(join(dir, 'temp/qare-vm/verdict'), 'refused\n')
+  writeFileSync(join(dir, 'temp/qare-vm/reason'), 'refused: unmet requirement: a VM boundary (execute-vm: block): /dev/kvm is not there on this runner. Nothing was provisioned.\n')
+  const result = runStep(stepOf('Run the plan').run!, dir, runEnv(dir))
+  // A refusal it recorded exits 0, as every refused run does.
+  expect(result.status, result.stderr).toBe(0)
+  // The image is tagged for the guest; the one container started is the refusal's.
+  const calls = readFileSync(join(dir, 'docker-calls'), 'utf8').trim().split('\n').filter((call) => call.startsWith('run '))
+  expect(calls).toHaveLength(1)
+  expect(calls[0]).toMatch(/^run --network none --rm -u \S+ -e HOME=\/tmp /)
+  expect(calls[0]).toContain('ghcr.io/vividynamics/qare-core:2026.12.40 qare boundary refuse --verdict refused --reason refused: unmet requirement: a VM boundary (execute-vm: block): /dev/kvm is not there on this runner. Nothing was provisioned. --plan plan.json --id pr-7')
+  expect(calls[0]).not.toContain(' qare run ')
+  expect(calls[0]).not.toContain('docker.sock')
+})
+
+test('under block, the run goes to qare-vm-run with the same run line, the guest\'s own docker access, the inputs at their paths and the command boot\'s image', () => {
+  const dir = scratch()
+  runFakes(dir)
+  writeFileSync(join(dir, 'temp/qare-vm/image'), `ghcr.io/vividynamics/qare-vm@${DIGEST}\n`)
+  writeFileSync(join(dir, 'temp/qare-vm/files/qare-vm-run'), 'printf "%s\\n" "$@" > "$FAKE_DIR/vm-args"; mkdir -p evidence; echo "{\\"verdict\\":\\"passed\\",\\"criteria\\":[]}" > evidence/result.json; exit 0\n')
+  const result = runStep(stepOf('Run the plan').run!, dir, runEnv(dir))
+  expect(result.status, result.stderr).toBe(0)
+  const args = readFileSync(join(dir, 'vm-args'), 'utf8').trim().split('\n')
+  const at = (name: string): string | undefined => args[args.indexOf(name) + 1]
+  expect(at('--files')).toBe(join(dir, 'temp/qare-vm/files'))
+  expect(at('--vm-image')).toBe(`ghcr.io/vividynamics/qare-vm@${DIGEST}`)
+  expect(at('--image')).toBe('ghcr.io/vividynamics/qare-core:2026.12.40')
+  expect(at('--workspace')).toBe(dir)
+  expect(args.filter((_, index) => args[index - 1] === '--input')).toEqual([join(dir, 'temp/qare-base'), join(dir, 'temp/qare-quarantine')])
+  expect(at('--extra')).toBe(join(dir, 'temp/qare-quarantine/quarantine.json'))
+  expect(at('--hand-in')).toBe('busybox:1.36')
+  const line = args.slice(args.indexOf('--') + 1)
+  // The guest knows the flavour image by its tag; the evidence still names the digest.
+  expect(line).toContain('QARE_IMAGE_REF=ghcr.io/vividynamics/qare-core:2026.12.40')
+  expect(line).toContain(`QARE_IMAGE_DIGEST=ghcr.io/vividynamics/qare-core@${DIGEST}`)
+  const image = line.indexOf('ghcr.io/vividynamics/qare-core:2026.12.40')
+  expect(line.slice(image + 1, image + 5)).toEqual(['qare', 'run', '--plan', 'plan.json'])
+  expect(line.slice(-2)).toEqual(['--evidence', 'evidence'])
+  // The runner's docker is never handed into the VM, and the build cache stays out.
+  expect(line.join(' ')).not.toContain('docker.sock')
+  expect(line).not.toContain('--network')
+  expect(line.join(' ')).not.toContain('build-cache')
+  // The guest copied the quarantine store in itself; the step does not lay the runner's over it.
+  expect(existsSync(join(dir, 'evidence/quarantine.json'))).toBe(false)
+  // The flavour image was tagged for the guest, and the plan ran nowhere else.
+  const calls = readFileSync(join(dir, 'docker-calls'), 'utf8')
+  expect(calls).toContain(`tag ghcr.io/vividynamics/qare-core@${DIGEST} ghcr.io/vividynamics/qare-core:2026.12.40`)
+  expect(calls).not.toContain(' qare run ')
+})
+
+test('under block, the teardown step leaves the runner\'s daemon alone: the stack ended with the VM', () => {
+  const dir = scratch()
+  mkdirSync(join(dir, 'evidence'))
+  writeFileSync(join(dir, 'evidence/isolation.json'), '{"project":"qare-pr-7"}')
+  mkdirSync(join(dir, 'temp'))
+  writeFileSync(join(dir, 'temp/qare-docker-access'), '')
+  bin(dir, 'docker', 'echo "$*" >> "$HOME/calls"')
+  const result = runStep(stepOf('Tear down what the run booted').run!, dir, { QARE_EXECUTE_VM: 'block', IMAGE_REF: 'qare-core:ci' })
+  expect(result.status).toBe(0)
+  expect(result.stdout).toContain('what it booted ended with the VM')
+  expect(existsSync(join(dir, 'calls'))).toBe(false)
+})

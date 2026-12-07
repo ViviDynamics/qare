@@ -128,6 +128,8 @@ test('the interface a caller sees: its inputs, their defaults, and its secrets',
     'build-cache',
     'ephemeral-runners',
     'execute-runs-on',
+    // #314: the VM boundary, off by default and not offered to callers yet.
+    'execute-vm',
     // #380: one retry for a failing check by default.
     'flake-attempts',
     // #294: the main lane, off by default, and a dry run unless told otherwise.
@@ -170,6 +172,7 @@ test('the interface a caller sees: its inputs, their defaults, and its secrets',
   // empty string, which nare treats as false.
   expect(call.inputs['nare-stream']?.default).toBe('')
   expect(call.inputs['ephemeral-runners']?.default).toBe('')
+  expect(call.inputs['execute-vm']?.default).toBe('off')
   expect(call.inputs['model-key-env']?.default).toBe('OPENAI_API_KEY')
   expect(call.inputs['main-lane']?.default).toBe('')
   expect(call.inputs['build-cache']?.default).toBe('')
