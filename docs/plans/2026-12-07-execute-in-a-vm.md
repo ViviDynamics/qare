@@ -644,26 +644,34 @@ writes overrides for the build cache. Nothing changes for a profile author,
 and no registry joins the allow list. The owner chose it on 2026-12-07
 (answers 12 and 13 below), and phase 4 builds it.
 
-**Phase 4: the network boundary.** Shipped in #314's phase 4 pull request;
-see "What phase 4 changed from this plan" below.
+**Phase 4: the network boundary.** Done in #553, released in 2026.12.46;
+see "What phase 4 changed from this plan" below. In the release's
+`vm-check` (the published, attested guest through the pipeline's own steps),
+every example gave the same verdict on the runner and in the VM; the VM
+added 15.4 to 18.1 s to "Run the plan", of which the network boundary's own
+setup was about 0.4 s. `boundary-app` was refused for its stub's host, an
+undeclared name, the runner's own address, UDP to `1.1.1.1:53`,
+`168.63.129.16`, `169.254.169.254`, a literal address and IPv6, with both of
+its criteria proven; `outbound-app`'s build of its digest-pinned base looked
+up its declared host alone.
 
-- [ ] The tap, the `nftables` table, `qare boundary dns`, `qare boundary
+- [x] The tap, the `nftables` table, `qare boundary dns`, `qare boundary
   policy` and `outbound.hosts`; `boundary.json` and `policy.json` in the
   evidence; the merge into the verdict.
-- [ ] A CI profile whose suite, run in the VM, tries an undeclared name, a
+- [x] A CI profile whose suite, run in the VM, tries an undeclared name, a
   literal address, `169.254.169.254`, `168.63.129.16`, the runner's own
   address, IPv6 and UDP: each fails, each is named in `boundary.json` and
   the comment, and the run is `refused`.
-- [ ] A declared target host and an `outbound.hosts` entry are reached; a
+- [x] A declared target host and an `outbound.hosts` entry are reached; a
   declared stub host looked up from a suite resolves to nothing and is named
   as a stub.
-- [ ] A dead resolver and a full attempts set leave the run `blocked`.
-- [ ] `execute-vm: block` is offered to callers, documented as enforcing by
+- [x] A dead resolver and a full attempts set leave the run `blocked`.
+- [x] `execute-vm: block` is offered to callers, documented as enforcing by
   address; android and `requires.virtualisation` profiles are refused under
   it, naming `execute-vm: off`.
-- [ ] CONSTITUTION.md rule 7 says its exceptions apply only where the run
+- [x] CONSTITUTION.md rule 7 says its exceptions apply only where the run
   has no VM boundary (the owner's decision of 2026-12-07).
-- [ ] A Dockerfile base pinned by digest builds inside the VM from the
+- [x] A Dockerfile base pinned by digest builds inside the VM from the
   handed-in images, with no registry on the allow list (the owner's
   decision of 2026-12-07).
 
