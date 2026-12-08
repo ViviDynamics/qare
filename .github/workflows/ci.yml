@@ -328,16 +328,21 @@ jobs:
   # of its own and with no network interface. The guest must answer with
   # docker, load the core image from a disk and run qare in it, and report
   # that it has no /dev/kvm, no module loading and no network. Then the
-  # pipeline's own execute steps run qare's booted examples (command-app,
-  # compose-app, pinned-app, egress-app) on the runner and inside the VM
-  # (execute-vm: block), with the images their stacks name pulled on the
-  # runner and handed in, and the two must give the same verdict, outcomes
-  # and egress record; a build that fetches from the internet must be blocked
-  # in the VM, naming the build; a runner with /dev/kvm withheld must be
-  # refused by name, and a guest that never reports ready blocked with its
-  # console. The core image
-  # is built beside the guest, so the job waits on the slower of the two. The
-  # checkout is two commits deep, like execute's, for the base side.
+  # pipeline's own execute steps run qare's examples (command-app,
+  # compose-app, pinned-app, egress-app, outbound-app, target-site) on the
+  # runner and inside the VM (execute-vm: block), with the images their
+  # stacks name pulled on the runner and handed in and everything that leaves
+  # the VM held to the profile's allow list, and the two must give the same
+  # verdict, outcomes and egress record; a build that fetches from a host its
+  # profile does not declare must be refused, naming it; root in the guest
+  # must reach its declared host and be refused, by name, for an undeclared
+  # name, a stub's host, a literal address, the metadata and platform
+  # addresses, the runner's own address, UDP and IPv6; a runner with
+  # /dev/kvm withheld must be refused by name, a guest that never reports
+  # ready blocked with its console, and a resolver that dies or a record at
+  # its bound must leave the run blocked. The core image is built beside the
+  # guest, so the job waits on the slower of the two. The checkout is two
+  # commits deep, like execute's, for the base side.
   vm-image:
     runs-on: ubuntu-latest
     steps:

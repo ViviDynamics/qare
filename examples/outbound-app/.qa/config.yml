@@ -1,0 +1,13 @@
+app:
+  boot: { compose: examples/outbound-app/compose.yaml, service: web }
+  health: { http: "http://localhost:{{run.app_port}}/up", timeout: 120s }
+  seed: { command: "true" }
+  login: { fixture: fixtures/users.yml, role: reader }
+stubs: []
+# The one host the image build fetches from (#314): on the VM's allow list.
+outbound:
+  hosts: [example.com]
+visual:
+  widths: [1440]
+  themes: [light]
+suites: []

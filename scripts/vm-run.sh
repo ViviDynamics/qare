@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Run the pipeline's execute steps against qare's booted examples twice, on
-# the runner and inside the VM (execute-vm: block), and hold the two to the
-# same verdict, the same criterion outcomes and the same egress record
-# (#314, phases 2 and 3). The steps are the ones .github/workflows/pipeline.yml
+# Run the pipeline's execute steps against qare's examples twice, on the
+# runner and inside the VM (execute-vm: block), and hold the two to the same
+# verdict, the same criterion outcomes and the same egress record (#314,
+# phases 2 to 4). The steps are the ones .github/workflows/pipeline.yml
 # ships, run as the scripts they are, as scripts/compose-boot.sh runs them.
 #
 #   scripts/vm-run.sh local <qare-vm image> <qare image>
@@ -12,9 +12,18 @@
 # its image and runs a suite through `docker compose exec` in the booted
 # service; pinned-app builds, pins addresses, seeds through `docker compose
 # exec` and answers a vendor with a stub; egress-app is refused for the
-# vendor no stub declares, by the stack's own record, on both sides. Then
-# internet-build-app, inside the VM only: its build fetches from the internet,
-# and the VM has no network, so the run is blocked naming the build.
+# vendor no stub declares, by the stack's own record, on both sides;
+# outbound-app builds on a base pinned by digest and fetches from the host its
+# outbound.hosts declares; target-site checks a public site and fetches from
+# the one other host it declares. Inside the VM every lookup and connection
+# leaves through the runner's allow list, and each run's boundary.json says
+# what left.
+#
+# Then, inside the VM only: internet-build-app, whose build fetches from a
+# host it does not declare, is refused naming the host; boundary-app's suite,
+# root in the guest, reaches its declared host and tries an undeclared name,
+# a stub's host, a literal address, the metadata and platform addresses, the
+# runner's own address, UDP and IPv6, and the run is refused naming each.
 #
 # local: images built from this tree (CI). An image built here has no
 # provenance attestation, so the one step that checks it, "Prepare the VM
@@ -23,7 +32,9 @@
 # proves the two ways the boundary fails closed: a runner with /dev/kvm
 # withheld is refused by name by the pipeline's own prepare step, and a guest
 # that does not report ready within its budget is blocked with its console;
-# neither runs anything on the runner.
+# neither runs anything on the runner. Then the network boundary's own: a
+# resolver that dies mid-run, and a firewall record that reaches its bound,
+# each leave the run blocked.
 #
 # published: the release's images (the release's vm-check), resolved and
 # pulled by the pipeline's own "Pull the flavour image" step and its own
@@ -88,7 +99,7 @@ prepare() {
   if [ "$mode" = local ]; then
     stand_in_prepare
   else
-    QARE_EXECUTE_VM=block QARE_VERSION="$version" step 'Prepare the VM boundary'
+    QARE_EXECUTE_VM=block QARE_VERSION="$version" FLAVOUR=core step 'Prepare the VM boundary'
     [ -f "$RUNNER_TEMP/qare-vm/image" ] || fail "the pipeline's prepare step did not prepare the published guest: $(cat "$RUNNER_TEMP/qare-vm/reason" 2> /dev/null)"
   fi
 }
@@ -146,8 +157,8 @@ list_images() {
 }
 
 pinned_db=busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
-compared=(examples/command-app examples/compose-app examples/pinned-app examples/egress-app)
-for example in "${compared[@]}" examples/internet-build-app; do
+compared=(examples/command-app examples/compose-app examples/pinned-app examples/egress-app examples/outbound-app examples/target-site)
+for example in "${compared[@]}" examples/internet-build-app examples/boundary-app; do
   while IFS= read -r ref; do
     [ -n "$ref" ] && docker pull -q --platform linux/amd64 "$ref" > /dev/null
   done < <(list_images "$example" | jq -r '.images[].ref')
@@ -175,7 +186,9 @@ for example in "${compared[@]}"; do
     fail "$name in the VM (exit $vm_code) did not give the verdict, outcomes and egress record the run on the runner gave (exit $runner_code)"
   fi
   # What each example must come to, whichever side it ran on.
-  if [ "$name" = egress-app ]; then
+  if [ "$name" = target-site ]; then
+    jq -e '.verdict == "passed" and ([.criteria[] | .outcome == "proven"] | all) and .target.url != null' "vm-run/$name-vm/result.json" > /dev/null || fail "target-site did not pass in the VM"
+  elif [ "$name" = egress-app ]; then
     jq -e '.verdict == "refused" and ([.criteria[] | .outcome == "proven"] | all) and .egress.containment == "contained" and .egress.undeclared == ["api.undeclared-vendor.example"]' \
       "vm-run/$name-vm/result.json" > /dev/null || fail "egress-app in the VM was not refused for its undeclared vendor alone by the stack's record"
   else
@@ -183,37 +196,76 @@ for example in "${compared[@]}"; do
   fi
   # The evidence says where it ran, and the runner, not the guest, said it,
   # with every image it handed in by the digest its pull resolved.
-  jq -e '.environment.boundary.mode == "block" and .environment.boundary.boundary == "vm" and .environment.boundary.network == "none" and .environment.boundary.monitor.name == "firecracker"' \
-    "vm-run/$name-vm/result.json" > /dev/null || fail "$name's VM result does not record its boundary: $(jq -c '.environment.boundary' "vm-run/$name-vm/result.json")"
-  jq -e '.boundary == "vm" and .network == "none" and .complete == true and ([.images[] | .handedIn and (.digest | test("^sha256:[0-9a-f]{64}$"))] | all)' \
-    "vm-run/$name-vm/boundary.json" > /dev/null || fail "$name's VM run has no boundary.json from the runner naming the images it handed in by digest: $(jq -c '.images' "vm-run/$name-vm/boundary.json" 2> /dev/null)"
-  jq -e '[.images[].ref] | index("busybox:1.36") != null' "vm-run/$name-vm/boundary.json" > /dev/null || fail "$name's VM run did not hand in busybox:1.36, which its stack names"
-  # pinned-app's database is pinned by digest: it ran in the VM from the copy
-  # handed in under that reference, at that digest.
-  if [ "$name" = pinned-app ]; then
+  # The network boundary (phase 4): the runner, not the guest, wrote the
+  # record, the allow list was the profile's, and nothing was refused.
+  jq -e '.environment.boundary.mode == "block" and .environment.boundary.boundary == "vm" and .environment.boundary.network == "allow-list" and .environment.boundary.monitor.name == "firecracker" and .environment.boundary.refused == null and .environment.boundary.incomplete == null' \
+    "vm-run/$name-vm/result.json" > /dev/null || fail "$name's VM result does not record a whole boundary that refused nothing: $(jq -c '.environment.boundary' "vm-run/$name-vm/result.json")"
+  jq -e '.boundary == "vm" and .network == "allow-list" and .complete == true and ([.lookups[] | .allowed] | all) and ([.connections[] | .allowed] | all) and .ipv6Packets == 0 and ([.images[] | .handedIn and (.digest | test("^sha256:[0-9a-f]{64}$"))] | all)' \
+    "vm-run/$name-vm/boundary.json" > /dev/null || fail "$name's VM run has no whole boundary.json from the runner with only allowed traffic and the images by digest: $(jq -c '{lookups, connections, images}' "vm-run/$name-vm/boundary.json" 2> /dev/null)"
+  [ -f "vm-run/$name-vm/policy.json" ] || fail "$name's VM run has no policy.json in its evidence"
+  if [ "$name" != target-site ]; then
+    jq -e --arg pinned "$pinned_db" '[.images[].ref] | index("busybox:1.36") != null or index($pinned) != null' "vm-run/$name-vm/boundary.json" > /dev/null || fail "$name's VM run did not hand in the busybox its stack names"
+  fi
+  # What each declared host came to: looked up, allowed, and connected to.
+  case "$name" in
+    outbound-app) declared=(example.com) ;;
+    target-site) declared=(example.com example.org) ;;
+    *) declared=() ;;
+  esac
+  for host in "${declared[@]}"; do
+    jq -e --arg host "$host" '([.lookups[] | select(.name == $host and .type == "A" and .allowed and ((.addresses // []) | length) > 0)] | length) == 1 and ([.connections[] | select(.allowed and (.names | index($host)) != null)] | length) > 0' \
+      "vm-run/$name-vm/boundary.json" > /dev/null || fail "$name's declared host $host was not looked up and reached through the boundary: $(jq -c '{lookups, connections}' "vm-run/$name-vm/boundary.json")"
+  done
+  # pinned-app's database and outbound-app's base are pinned by digest: each
+  # ran or built in the VM from the copy handed in under that reference, at
+  # that digest (outbound-app's through the layout the build read it from).
+  if [ "$name" = pinned-app ] || [ "$name" = outbound-app ]; then
     jq -e --arg ref "$pinned_db" '[.images[] | select(.ref == $ref and .handedIn and .digest == ($ref | sub("^.*@"; "")))] | length == 1' "vm-run/$name-vm/boundary.json" > /dev/null \
       || fail "pinned-app's database image, pinned by digest, was not handed in at its digest: $(jq -c '.images' "vm-run/$name-vm/boundary.json")"
   fi
   jq -e '.environment.boundary == null' "vm-run/$name-runner/result.json" > /dev/null || fail "$name on the runner recorded a boundary it did not have"
-  grep -aq 'QARE-VM net none' "vm-run/$name-vm.console.log" || fail "the guest that ran $name did not report that it had no network interface"
-  jq -e '.schemaVersion == "1"' "vm-run/$name-vm/quarantine.json" > /dev/null || fail "$name's quarantine store did not come back with its evidence"
+  grep -aq 'QARE-VM net eth0' "vm-run/$name-vm.console.log" || fail "the guest that ran $name did not report the one interface the runner attached"
+  if [ -f "vm-run/$name-runner/quarantine.json" ]; then
+    jq -e '.schemaVersion == "1"' "vm-run/$name-vm/quarantine.json" > /dev/null || fail "$name's quarantine store did not come back with its evidence"
+  fi
   rows+=("| $name | $(jq -r .verdict "vm-run/$name-runner/result.json") | $(jq -r .verdict "vm-run/$name-vm/result.json") | ${runner_wall} s | ${vm_wall} s | $(awk -v a="$runner_wall" -v b="$vm_wall" 'BEGIN { printf "%.1f", b - a }') s | \`$(jq -c . "vm-run/$name-vm.timings.json")\` |")
   echo "vm-run: $name gave the same verdict, outcomes and egress record in the VM as on the runner ($(jq -r .verdict "vm-run/$name-vm/result.json")); runner ${runner_wall}s, VM ${vm_wall}s"
 done
 
-# 3. A build that fetches from the internet, inside the VM only: the VM has no
-# network, so the build fails, and the run is blocked naming the build and
-# the step that fetched.
+# 3. A build that fetches from a host its profile does not declare, inside the
+# VM only: the runner's resolver refuses the lookup, the build fails at the
+# step that fetched, and the run is refused, naming the host.
 before="$(compose_containers)"
 run_plan block examples/internet-build-app vm-run/internet-build-app-vm
 internet_wall="$wall"
-[ "$code" -eq 2 ] || fail "internet-build-app in the VM left the run step exiting $code, not 2 (blocked)"
-# The build got past its pinned FROM, in the guest, and failed at the step
-# that fetched: not at a base image it had to ask a registry for.
-jq -e '.verdict == "blocked" and ([.criteria[] | .outcome == "unverified" and ((.reason // "") | contains("compose build exited") and contains("process \"/bin/sh -c wget") and contains("did not complete successfully") and (contains("failed to resolve source metadata") | not))] | all)' \
-  vm-run/internet-build-app-vm/result.json > /dev/null || fail "internet-build-app was not blocked naming its build and the step that fetched: $(jq -c '[.criteria[] | {outcome, reason}]' vm-run/internet-build-app-vm/result.json)"
+[ "$code" -eq 0 ] || fail "internet-build-app in the VM left the run step exiting $code, not 0 (a refusal it recorded)"
+jq -e '.verdict == "refused" and (.environment.boundary.refused | index("example.com (dns)") != null) and ([.criteria[] | .outcome == "unverified" and ((.reason // "") | contains("compose build exited") and contains("process \"/bin/sh -c wget") and (contains("failed to resolve source metadata") | not))] | all)' \
+  vm-run/internet-build-app-vm/result.json > /dev/null || fail "internet-build-app was not refused naming example.com, with its build failed at the step that fetched: $(jq -c '{verdict, boundary: .environment.boundary, criteria: [.criteria[] | {outcome, reason}]}' vm-run/internet-build-app-vm/result.json)"
 [ "$(compose_containers)" = "$before" ] || fail "internet-build-app in the VM left a compose container on the runner's daemon"
-echo "vm-run: internet-build-app's build could not fetch inside the VM, and the run was blocked naming the build: $(jq -r '.criteria[0].reason' vm-run/internet-build-app-vm/result.json | head -c 400)"
+echo "vm-run: internet-build-app's lookup of example.com was refused at the runner, its build failed, and the run was refused naming the host"
+
+# 4. Root in the guest tries everything the boundary must stop, and the one
+# host it must let through. The suite passes when each probe ends as it
+# should; the run is refused all the same, naming every destination, in
+# boundary.json, result.json and the job summary.
+before="$(compose_containers)"
+run_plan block examples/boundary-app vm-run/boundary-app-vm
+boundary_wall="$wall"
+[ "$code" -eq 0 ] || fail "boundary-app in the VM left the run step exiting $code, not 0 (a refusal it recorded)"
+jq -e '.verdict == "refused" and ([.criteria[] | .outcome == "proven"] | all)' vm-run/boundary-app-vm/result.json > /dev/null \
+  || fail "boundary-app's probes did not all end as they should, or the run was not refused: $(jq -c '{verdict, criteria: [.criteria[] | {id, outcome, reason}]}' vm-run/boundary-app-vm/result.json)"
+for destination in "www.iana.org (dns)" "api.billing-vendor.example (dns, a stub's host, looked up outside the stack)" "9.9.9.9:443 (tcp, literal address)" \
+  "169.254.169.254:80 (tcp, literal address)" "168.63.129.16:80 (tcp, literal address)" "198.18.250.1:22 (tcp, literal address)" "1.1.1.1:53 (udp, literal address)"; do
+  jq -e --arg item "$destination" '.environment.boundary.refused | index($item) != null' vm-run/boundary-app-vm/result.json > /dev/null \
+    || fail "boundary-app's run did not name $destination as refused: $(jq -c '.environment.boundary.refused' vm-run/boundary-app-vm/result.json)"
+  jq -e --arg item "$destination" '.refused | index($item) != null' vm-run/boundary-app-vm/boundary.json > /dev/null || fail "boundary-app's boundary.json does not name $destination"
+done
+jq -e '(.environment.boundary.refused | map(select(test("^IPv6 \\([0-9]+ packets\\)$"))) | length) == 1' vm-run/boundary-app-vm/result.json > /dev/null \
+  || fail "boundary-app's run did not name the IPv6 it tried: $(jq -c '.environment.boundary.refused' vm-run/boundary-app-vm/result.json)"
+jq -e '[.lookups[] | select(.name == "example.com" and .allowed)] | length > 0' vm-run/boundary-app-vm/boundary.json > /dev/null || fail "boundary-app's declared host was not looked up through the boundary"
+grep -q 'refused: undeclared destination from the VM: 169.254.169.254:80 (tcp, literal address)' "$GITHUB_STEP_SUMMARY" || fail "the job summary does not name the refused metadata address"
+[ "$(compose_containers)" = "$before" ] || fail "boundary-app in the VM left a compose container on the runner's daemon"
+echo "vm-run: boundary-app reached its declared host, and its run was refused naming: $(jq -r '.environment.boundary.refused | join("; ")' vm-run/boundary-app-vm/result.json)"
 
 {
   echo "### qare's booted examples, on the runner and inside the VM ($mode images)"
@@ -221,18 +273,19 @@ echo "vm-run: internet-build-app's build could not fetch inside the VM, and the 
   echo "| Example | On the runner | Inside the VM | \"Run the plan\" on the runner | Inside the VM | Overhead | Inside the VM step, in seconds (guest_ values are the guest's uptime) |"
   echo "| --- | --- | --- | --- | --- | --- | --- |"
   printf '%s\n' "${rows[@]}"
-  echo "| internet-build-app | not run | $(jq -r .verdict vm-run/internet-build-app-vm/result.json), naming the build | | ${internet_wall} s | | \`$(jq -c . vm-run/internet-build-app-vm.timings.json)\` |"
+  echo "| internet-build-app | not run | $(jq -r .verdict vm-run/internet-build-app-vm/result.json), naming example.com | | ${internet_wall} s | | \`$(jq -c . vm-run/internet-build-app-vm.timings.json)\` |"
+  echo "| boundary-app | not run | $(jq -r .verdict vm-run/boundary-app-vm/result.json), naming $(jq -r '.environment.boundary.refused | length' vm-run/boundary-app-vm/result.json) destinations | | ${boundary_wall} s | | \`$(jq -c . vm-run/boundary-app-vm.timings.json)\` |"
 } | tee -a vm-run/timings.md >> "$GITHUB_STEP_SUMMARY"
 
 [ "$mode" = local ] || exit 0
 
-# 4. /dev/kvm withheld: the pipeline's own prepare step refuses the run by
+# 5. /dev/kvm withheld: the pipeline's own prepare step refuses the run by
 # name before it touches the registry, and the run step writes the refusal.
 example=examples/command-app
 sudo mv /dev/kvm /dev/kvm.withheld
 restore() { [ -e /dev/kvm.withheld ] && sudo mv /dev/kvm.withheld /dev/kvm; return 0; }
 trap restore EXIT
-QARE_EXECUTE_VM=block QARE_VERSION=0.0.0-not-published step 'Prepare the VM boundary'
+QARE_EXECUTE_VM=block QARE_VERSION=0.0.0-not-published FLAVOUR=core step 'Prepare the VM boundary'
 before="$(compose_containers)"
 run_plan block "$example" vm-run/evidence-no-kvm
 restore
@@ -244,7 +297,7 @@ jq -e --arg reason "$kvm" '.verdict == "refused" and ([.criteria[] | .outcome ==
 [ "$(compose_containers)" = "$before" ] || fail "a run refused for /dev/kvm started something on the runner"
 echo "vm-run: with /dev/kvm withheld the run was refused by name, and nothing ran on the runner"
 
-# 5. A guest that never reports ready within its budget is stopped, and the
+# 6. A guest that never reports ready within its budget is stopped, and the
 # run is blocked with the guest's console in the evidence.
 stand_in_prepare
 before="$(compose_containers)"
@@ -256,3 +309,27 @@ jq -e '.verdict == "blocked" and ([.criteria[] | .outcome == "unverified" and (.
 [ "$(compose_containers)" = "$before" ] || fail "a run whose guest never reported ready started something on the runner"
 if pgrep -f 'firecracker.*--id qare-vm-' > /dev/null; then fail "a monitor outlived the run it was stopped for"; fi
 echo "vm-run: a guest that never reported ready was stopped and the run blocked with its console, and nothing ran on the runner"
+
+# 7. The resolver dies while the VM runs: its record ends where it died, so
+# the run cannot say what left the VM, and does not pass.
+stand_in_prepare
+( for _ in $(seq 1 600); do
+    id="$(docker ps -q --filter name='^qare-vm-dns-')"
+    if [ -n "$id" ]; then sleep 3; docker kill "$id" > /dev/null 2>&1; exit 0; fi
+    sleep 0.2
+  done ) &
+killer=$!
+run_plan block "$example" vm-run/evidence-dead-resolver
+wait "$killer" || true
+[ "$code" -eq 2 ] || fail "a run whose resolver died left the run step exiting $code, not 2 (blocked)"
+jq -e '.verdict == "blocked" and ([.criteria[] | .outcome == "unverified" and (.reason | startswith("the VM boundary\u0027s record is not whole (the resolver"))] | all) and (.environment.boundary.incomplete | length) > 0' \
+  vm-run/evidence-dead-resolver/result.json > /dev/null || fail "a run whose resolver died was not blocked by name: $(jq -c '{verdict, reason: .criteria[0].reason, boundary: .environment.boundary}' vm-run/evidence-dead-resolver/result.json)"
+echo "vm-run: a resolver killed mid-run left the run blocked: $(jq -r '.criteria[0].reason' vm-run/evidence-dead-resolver/result.json)"
+
+# 8. A firewall record that reaches its bound is not whole: outbound-app's
+# one connection fills a record of one.
+QARE_VM_RECORD_SIZE=1 run_plan block examples/outbound-app vm-run/evidence-full-record
+[ "$code" -eq 2 ] || fail "a run whose firewall record reached its bound left the run step exiting $code, not 2 (blocked)"
+jq -e '.verdict == "blocked" and ([.criteria[] | .outcome == "unverified" and (.reason | contains("the firewall\u0027s record of passed reached its bound of 1"))] | all)' \
+  vm-run/evidence-full-record/result.json > /dev/null || fail "a run whose firewall record reached its bound was not blocked by name: $(jq -c '{verdict, reason: .criteria[0].reason}' vm-run/evidence-full-record/result.json)"
+echo "vm-run: a firewall record at its bound left the run blocked: $(jq -r '.criteria[0].reason' vm-run/evidence-full-record/result.json)"

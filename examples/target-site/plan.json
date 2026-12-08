@@ -1,0 +1,21 @@
+{
+  "schemaVersion": "1",
+  "criteria": [
+    {
+      "id": "target-answers",
+      "text": "The target serves its page",
+      "checks": [
+        {
+          "kind": "command",
+          "name": "target-has-heading",
+          "command": "node examples/compose-app/page-has.mjs https://example.com/ Example"
+        }
+      ]
+    },
+    {
+      "id": "outbound-reached",
+      "text": "A suite fetches a page from the host outbound.hosts declares",
+      "checks": [{ "kind": "flow", "name": "outbound", "suite": "outbound" }]
+    }
+  ]
+}
