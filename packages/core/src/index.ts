@@ -670,3 +670,5 @@ export type {
 export { runSeed } from './seed.js'
 export { NEVER_RANGES, boundaryPolicyOf, decideName, ipv4Number, isNeverAddress, parseBoundaryPolicy } from './vm-policy.js'
 export type { BoundaryPolicy, NameDecision, PolicyAddress, PolicyHost, PolicyUnreachable } from './vm-policy.js'
+export { BoundaryResolver, DEFAULT_MAX_LOOKUPS, startResolverServers } from './vm-resolver.js'
+export type { ResolverDeps, ResolverLookup, ResolverRecord, ResolverServers, UpstreamAnswer } from './vm-resolver.js'
