@@ -88,6 +88,7 @@ function canonicalCriterion(criterion: PlanCriterion): PlanCriterion {
     text: criterion.text,
     ...(criterion.profile === undefined ? {} : { profile: criterion.profile }),
     unplannable: criterion.unplannable,
+    ...(criterion.unplannableClass === undefined ? {} : { unplannableClass: criterion.unplannableClass }),
   }
 }
 

@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { latestRunPerPullRequest, ratePercent, type FleetWindow } from './rate.js'
+import { latestRunPerPullRequest, outOfReachOf, outOfReachTotal, ratePercent, reachableRateText, type FleetWindow } from './rate.js'
+import { REACH_CLASSES, type ReachClass } from './reach.js'
 import { OCCASIONAL_REASON_CLASSES, UNVERIFIED_REASON_CLASSES, unverifiedReasonClass, type UnverifiedReasonClass } from './reason-class.js'
 
 /**
@@ -235,6 +236,10 @@ export interface StandingRate {
   withoutCriteria: number
   /** The unverified criteria of the counted runs, by the class of their recorded reason. */
   unverified: Record<UnverifiedReasonClass, number>
+  /** Of `criteria`, the unverified ones outside a pull request's reach (#546), left out of the rate within reach. */
+  outOfReach: number
+  /** The same, by class. */
+  outOfReachByClass: Record<ReachClass, number>
 }
 
 export interface StandingRates {
@@ -307,7 +312,7 @@ function standingRateOf(runs: RunMetricsRecord[], window?: FleetWindow): Standin
     return { runId: run.runId, recordedAt: run.recordedAt, ...(pr === undefined ? {} : { pr }), run }
   })
   const { latest, withoutPullRequest } = latestRunPerPullRequest(keyed, window)
-  const rate: StandingRate = { pullRequests: 0, criteria: 0, decided: 0, withoutPullRequest, withoutCriteria: 0, unverified: emptyClasses() }
+  const rate: StandingRate = { pullRequests: 0, criteria: 0, decided: 0, withoutPullRequest, withoutCriteria: 0, unverified: emptyClasses(), outOfReach: 0, outOfReachByClass: outOfReachOf([]) }
   for (const { run } of latest) {
     const selected = Array.isArray(run.criteria.selected) ? run.criteria.selected : []
     if (selected.length === 0) {
@@ -320,6 +325,10 @@ function standingRateOf(runs: RunMetricsRecord[], window?: FleetWindow): Standin
       if (criterion?.outcome === 'proven' || criterion?.outcome === 'failed') rate.decided += 1
       else if (criterion?.outcome === 'unverified') rate.unverified[unverifiedReasonClass(typeof criterion.reason === 'string' ? criterion.reason : undefined)] += 1
     }
+    // Counted by the function the fleet report counts with (#546).
+    const byClass = outOfReachOf(selected)
+    for (const reachClass of REACH_CLASSES) rate.outOfReachByClass[reachClass] += byClass[reachClass]
+    rate.outOfReach += outOfReachTotal(byClass)
   }
   return rate
 }
@@ -452,13 +461,18 @@ function standingRateText(rate: StandingRate): string {
 function standingRateLines(rates: StandingRates): string[] {
   const window = `over the last ${RATE_WINDOW_DAYS} days (${rates.window.since} to ${rates.window.until ?? 'today'})`
   const lines = [`proven or failed ${window}: ${standingRateText(rates.windowed)}`]
+  // The same rate over the criteria a pull request can reach (#546), beside it, never in its place.
+  lines.push(`proven or failed within a pull request's reach ${window}: ${reachableRateText(rates.windowed)}`)
   lines.push(
     rates.version === undefined
       ? `proven or failed on the latest released version: no released version has at least ${VERSION_MIN_RUNS} runs recorded with their version`
       : `proven or failed on ${rates.version.version}, the latest released version with at least ${VERSION_MIN_RUNS} runs recorded (${rates.version.runs}): ${standingRateText(rates.version)}`,
   )
+  if (rates.version !== undefined) lines.push(`proven or failed within a pull request's reach on ${rates.version.version}: ${reachableRateText(rates.version)}`)
   const unverified = rates.windowed.unverified
-  const named = UNVERIFIED_REASON_CLASSES.map(([key, words]) => `${words} ${unverified[key]}`)
+  const byClass = rates.windowed.outOfReachByClass
+  const classes = REACH_CLASSES.filter((reachClass) => byClass[reachClass] > 0).map((reachClass) => `${reachClass} ${byClass[reachClass]}`)
+  const named = UNVERIFIED_REASON_CLASSES.map(([key, words]) => `${words} ${unverified[key]}${key === 'out-of-reach' && classes.length > 0 ? ` (${classes.join(', ')})` : ''}`)
   const occasional = OCCASIONAL_REASON_CLASSES.filter(([key]) => unverified[key] > 0).map(([key, words]) => `${words} ${unverified[key]}`)
   lines.push(`unverified ${window}, by reason: ${[...named, ...occasional].join(', ')}`)
   return lines

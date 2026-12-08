@@ -7,6 +7,8 @@
  * Nothing here reads a network or a file; it counts what it is given.
  */
 
+import { OUT_OF_REACH, REACH_CLASSES, outOfReachClassOf, type ReachClass } from './reach.js'
+
 /** Whole UTC days, `YYYY-MM-DD`: from the start of `since` to the end of `until`, or with no end. */
 export interface FleetWindow {
   since: string
@@ -37,6 +39,12 @@ export interface FleetRun {
    * read; the rate (#465) takes such a record as one it could not read.
    */
   countsIncomplete?: true
+  /**
+   * Its unverified criteria outside a pull request's reach (#546), read from
+   * the reasons its record keeps (`outOfReachOf`). Absent when there are
+   * none, or the record keeps no reasons.
+   */
+  outOfReach?: number
 }
 
 /**
@@ -49,6 +57,8 @@ export interface FleetRate {
   pullRequests: number
   criteria: number
   decided: number
+  /** Of `criteria`, the unverified ones outside a pull request's reach (#546): left out of the rate within reach. */
+  outOfReach: number
   /** Runs in the window that checked no pull request: left out, and said to be. */
   withoutPullRequest: number
   /** Pull requests whose latest run in the window counted no criterion: not in the sample, and said to be. */
@@ -101,6 +111,7 @@ export function fleetRateOf(runs: FleetRun[], window: FleetWindow, target?: Flee
   let withoutCriteria = 0
   let criteria = 0
   let decided = 0
+  let outOfReach = 0
   for (const run of latest) {
     const counted = Object.values(run.counts).reduce((sum, count) => sum + count, 0)
     // A pull request whose latest run counted nothing adds nothing to the
@@ -112,8 +123,11 @@ export function fleetRateOf(runs: FleetRun[], window: FleetWindow, target?: Flee
     pullRequests += 1
     criteria += counted
     decided += (run.counts.proven ?? 0) + (run.counts.failed ?? 0)
+    // Never more than the run's unverified count: a record whose reasons and
+    // counts disagree cannot leave out criteria it did not count.
+    outOfReach += Math.min(run.outOfReach ?? 0, run.counts.unverified ?? 0)
   }
-  const rate: FleetRate = { window, pullRequests, criteria, decided, withoutPullRequest, withoutCriteria }
+  const rate: FleetRate = { window, pullRequests, criteria, decided, outOfReach, withoutPullRequest, withoutCriteria }
   if (target === undefined) return rate
   const status = pullRequests < target.pullRequests || criteria < target.criteria ? 'short' : decided * 100 >= target.rate * criteria ? 'met' : 'below'
   return { ...rate, target: { ...target, status } }
@@ -122,4 +136,46 @@ export function fleetRateOf(runs: FleetRun[], window: FleetWindow, target?: Flee
 /** The share to one decimal, rounded down, so a rate just short of a target never reads as reaching it. */
 export function ratePercent(decided: number, criteria: number): string {
   return `${(Math.floor((decided * 1000) / criteria) / 10).toFixed(1)}%`
+}
+
+/**
+ * A run's unverified criteria outside a pull request's reach (#546), by
+ * class, read from the reason each selected criterion records, where code
+ * named the class. The standing report and the fleet report both count with
+ * this, so the rate within reach is one number wherever it is shown. A
+ * record that keeps no reasons counts none, and every criterion of it stays
+ * within reach.
+ */
+export function outOfReachOf(selected: unknown): Record<ReachClass, number> {
+  const byClass = Object.fromEntries(REACH_CLASSES.map((reachClass) => [reachClass, 0])) as Record<ReachClass, number>
+  if (!Array.isArray(selected)) return byClass
+  for (const criterion of selected as unknown[]) {
+    if (typeof criterion !== 'object' || criterion === null) continue
+    const { outcome, reason } = criterion as { outcome?: unknown; reason?: unknown }
+    if (outcome !== 'unverified' || typeof reason !== 'string') continue
+    const reachClass = outOfReachClassOf(reason)
+    if (reachClass !== undefined) byClass[reachClass] += 1
+  }
+  return byClass
+}
+
+/** How many criteria a by-class count holds. */
+export function outOfReachTotal(byClass: Record<ReachClass, number>): number {
+  return REACH_CLASSES.reduce((sum, reachClass) => sum + byClass[reachClass], 0)
+}
+
+function criteriaWord(count: number): string {
+  return `${count} ${count === 1 ? 'criterion' : 'criteria'}`
+}
+
+/**
+ * The proven-or-failed rate over the criteria a pull request can reach
+ * (#546), in words: the criteria outside its reach are left out of the
+ * sample, and said to be. The rate as today is beside it, never replaced.
+ */
+export function reachableRateText(rate: { decided: number; criteria: number; outOfReach: number }): string {
+  const reachable = rate.criteria - rate.outOfReach
+  const left = rate.outOfReach === 0 ? `none ${OUT_OF_REACH}` : `leaving out ${criteriaWord(rate.outOfReach)} ${OUT_OF_REACH}`
+  if (reachable <= 0) return `no criterion within a pull request's reach counted, ${left}`
+  return `${rate.decided} of ${criteriaWord(reachable)} (${ratePercent(rate.decided, reachable)}), ${left}`
 }

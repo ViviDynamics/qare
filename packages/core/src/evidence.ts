@@ -3,6 +3,7 @@ import { describeHost, describeRequirements, type HostKind, type Requirements } 
 import type { ModelUsage } from './metrics.js'
 import type { PlanProfileSource } from './plan.js'
 import { missingStubReason } from './egress.js'
+import { OUT_OF_REACH, REACH_CLASSES, outOfReachClassOf, outOfReachDetail, type ReachClass } from './reach.js'
 import { redactResult } from './redact.js'
 import { serviceFailed, type CriterionResult, type RunBootFailure, type RunBootService, type RunEgress, type RunResult, type RunVerdict } from './result.js'
 
@@ -57,7 +58,7 @@ function failedReason(criterion: CriterionResult): string {
   return ''
 }
 
-type UnverifiedCause = 'waived' | 'quarantine' | 'verifier' | 'thin' | 'planning' | 'ran-nothing' | 'environment'
+type UnverifiedCause = 'waived' | 'quarantine' | 'verifier' | 'thin' | 'out-of-reach' | 'planning' | 'ran-nothing' | 'environment'
 
 /**
  * How a run starts the reason of a criterion that nothing could check because
@@ -88,6 +89,8 @@ function unverifiedCause(criterion: CriterionResult): UnverifiedCause {
   if (reason.startsWith('quarantined (')) return 'quarantine'
   if (reason.startsWith(THIN_EVIDENCE_PREFIX)) return 'thin'
   if (reason.startsWith('verifier ')) return 'verifier'
+  // Before planning, whose opening it shares (#546).
+  if (outOfReachClassOf(reason) !== undefined) return 'out-of-reach'
   if (PLANNING_PREFIXES.some((prefix) => reason.startsWith(prefix))) return 'planning'
   if (reason.startsWith(RAN_NOTHING_PREFIX)) return 'ran-nothing'
   return 'environment'
@@ -100,6 +103,8 @@ function outcomeReason(criterion: CriterionResult): string {
     if (cause === 'quarantine') return `quarantined (flake): ${criterion.reason}`
     if (cause === 'verifier') return `not independently checked: ${criterion.reason}`
     if (cause === 'thin') return `thin evidence: ${criterion.reason.slice(THIN_EVIDENCE_PREFIX.length)}`
+    // The class is in the outcome cell (#546); the reason is the planner's own.
+    if (cause === 'out-of-reach') return outOfReachDetail(criterion.reason)
     // The reason already says it in plain words (#472).
     if (cause === 'planning' || cause === 'ran-nothing') return criterion.reason
     return `could not verify (environment): ${criterion.reason}`
@@ -308,15 +313,36 @@ function evidenceCell(criterion: CriterionResult, links: Extract<EvidenceLinks, 
   return parts.join(', ')
 }
 
+/** The class of a criterion outside a pull request's reach (#546), which is only ever unverified. */
+function reachClassOf(criterion: CriterionResult): ReachClass | undefined {
+  return criterion.outcome === 'unverified' && 'reason' in criterion ? outOfReachClassOf(criterion.reason) : undefined
+}
+
 function outcomeCell(criterion: CriterionResult): string {
+  const reachClass = reachClassOf(criterion)
+  if (reachClass !== undefined) return `unverified, ${OUT_OF_REACH} (${reachClass})`
   return `${criterion.outcome}${criterion.regression === true ? ' (regression)' : ''}${criterion.cached === true ? ' (cached)' : ''}`
+}
+
+/**
+ * The criteria in the order a table lists them (#546): those a pull request
+ * run can reach as the run gave them, then those outside its reach, together.
+ */
+function inReachOrder<T extends CriterionResult>(criteria: readonly T[]): T[] {
+  return [...criteria.filter((criterion) => reachClassOf(criterion) === undefined), ...criteria.filter((criterion) => reachClassOf(criterion) !== undefined)]
+}
+
+/** How many criteria are outside a pull request's reach, said after the counts when any are (#546). */
+function outOfReachCounted(result: RunResult): string {
+  const outside = result.criteria.filter((criterion) => reachClassOf(criterion) !== undefined).length
+  return outside === 0 ? '' : `, ${outside} of them ${OUT_OF_REACH}`
 }
 
 const POSTED_TABLE_HEADER = ['| criterion | outcome | reason | evidence |', '| --- | --- | --- | --- |']
 
 /** One row per criterion of the published table (#472); every piece of run or issue text is a code span. */
 function postedRows(criteria: readonly CriterionResult[], links: Extract<EvidenceLinks, { kind: 'artifact' }>, baseRan: boolean): string[] {
-  return criteria.map(
+  return inReachOrder(criteria).map(
     (criterion) => `| ${postedCriterionCell(criterion)} | ${outcomeCell(criterion)} | ${cellSpan(reasonCell(criterion, baseRan))} | ${evidenceCell(criterion, links)} |`,
   )
 }
@@ -352,7 +378,7 @@ export function renderReport(result: RunResult, links: Extract<EvidenceLinks, { 
   return [
     `## ${opts.title ?? 'QARE verdict'}: ${redacted.verdict}`,
     '',
-    `Criteria: ${counts.proven} proven, ${counts.failed} failed, ${counts.unverified} unverified.`,
+    `Criteria: ${counts.proven} proven, ${counts.failed} failed, ${counts.unverified} unverified${outOfReachCounted(redacted)}.`,
     '',
     // A run that recorded no criterion has no rows, so no table either.
     ...(redacted.criteria.length === 0 ? [] : [...renderCriterionTable(redacted, links), '']),
@@ -416,7 +442,7 @@ function usagePhrase(usage: ModelUsage | undefined): string {
 function summaryLines(result: RunResult): string[] {
   const counts = outcomeCounts(result)
   return [
-    `Criteria: ${counts.proven} proven, ${counts.failed} failed, ${counts.unverified} unverified.`,
+    `Criteria: ${counts.proven} proven, ${counts.failed} failed, ${counts.unverified} unverified${outOfReachCounted(result)}.`,
     '',
     `Model tokens: plan ${usagePhrase(result.planUsage)}; judge ${usagePhrase(result.judgeUsage)}.`,
     '',
@@ -452,9 +478,9 @@ export function renderComment(result: RunResult, links: EvidenceLinks = { kind: 
   const table = (criteria: CriterionResult[]): string[] => links.kind === 'artifact' ? [...POSTED_TABLE_HEADER, ...postedRows(criteria, links, baseRan)] : [
     '| criterion | outcome | reason |',
     '| --- | --- | --- |',
-    ...criteria.map(
+    ...inReachOrder(criteria).map(
       criterion =>
-        `| ${criterionCell(criterion, cell)} | ${criterion.outcome}${criterion.regression === true ? ' (regression)' : ''}${criterion.cached === true ? ' (cached)' : ''} | ${cell(reasonCell(criterion, baseRan))} |`,
+        `| ${criterionCell(criterion, cell)} | ${outcomeCell(criterion)} | ${cell(reasonCell(criterion, baseRan))} |`,
     ),
   ]
   // Two sides (#147): say which base the head was compared with, or that it
@@ -694,6 +720,14 @@ export function renderComment(result: RunResult, links: EvidenceLinks = { kind: 
       '',
       'Criteria with thin evidence passed their checks, but the verifier found the evidence did not show the criterion was met: that is a gap in the check, not an environment failure.',
     )
+  if (causes.has('out-of-reach')) {
+    const byClass = REACH_CLASSES.map((reachClass) => [reachClass, unverified.filter((criterion) => reachClassOf(criterion) === reachClass).length] as const)
+    const named = byClass.filter(([, count]) => count > 0).map(([reachClass, count]) => `${reachClass} ${count}`).join(', ')
+    lines.push(
+      '',
+      `Criteria ${OUT_OF_REACH} (${named}) can be shown only by real CI, a release, a deployment, something after the merge or the pull request process, so no check this run makes can show them. They stay unverified and are never proven here: keep them in the issue's done-when list.`,
+    )
+  }
   if (causes.has('planning'))
     lines.push(
       '',
@@ -740,7 +774,7 @@ export function renderCheckRun(result: RunResult, opts: CheckRunOptions = {}): C
   // Regressions are named apart from the failures they are among (#147).
   const regressions = redacted.criteria.filter((criterion) => criterion.regression === true).length
   const regressed = regressions === 0 ? '' : `; ${regressions} regression${regressions === 1 ? '' : 's'} against the base`
-  const verdictLine = `verdict ${redacted.verdict}: ${counts.proven} proven, ${counts.failed} failed, ${counts.unverified} unverified${regressed}${gated ? '; blocked is reported as failing by the caller' : ''}`
+  const verdictLine = `verdict ${redacted.verdict}: ${counts.proven} proven, ${counts.failed} failed, ${counts.unverified} unverified${outOfReachCounted(redacted)}${regressed}${gated ? '; blocked is reported as failing by the caller' : ''}`
   return {
     title: 'QARE',
     summary: checkRunSummary(verdictLine, redacted, opts.links ?? { kind: 'artifact' }, opts.commentUrl),

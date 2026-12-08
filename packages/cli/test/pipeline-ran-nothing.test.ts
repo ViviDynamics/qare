@@ -66,6 +66,18 @@ test('ran nothing counts with the planning gaps: together they still end green, 
   expect(ran.warnings[0]).toContain('criterion c-unit: ')
 })
 
+test("a criterion outside a pull request's reach is a planning gap to the execute step: the run ends green, and no warning is printed for it (#546)", () => {
+  const ran = runPlan(
+    blocked(
+      { id: 'c-ci', outcome: 'unverified', reason: "the planner could not plan it (outside a pull request's reach: ci): only a hosted runner boots the guest" },
+      { id: 'c-ok', outcome: 'proven' },
+    ),
+    2,
+  )
+  expect(ran.status, ran.stderr).toBe(0)
+  expect(ran.warnings).toEqual([])
+})
+
 test("the execute step's shell reads result.json with the jq on PATH, which qare's own unit-test check carries in its build (#548)", () => {
   // In the command cell the build's static jq is first on PATH; one that is missing is a stand-in that fails, and this test with it.
   const jq = spawnSync('jq', ['--version'], { encoding: 'utf8' })

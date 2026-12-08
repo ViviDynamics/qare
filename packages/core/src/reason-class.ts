@@ -1,3 +1,4 @@
+import { outOfReachClassOf } from './reach.js'
 import { MODEL_FAILURES } from './runner.js'
 
 /**
@@ -7,11 +8,13 @@ import { MODEL_FAILURES } from './runner.js'
  * class; what no named cause claims is the environment, as the comment reads
  * it (evidence.ts).
  */
-export type UnverifiedReasonClass = 'planning' | 'ran-nothing' | 'environment' | 'model' | 'verifier' | 'refused' | 'waived' | 'quarantined' | 'unrecorded'
+export type UnverifiedReasonClass = 'planning' | 'out-of-reach' | 'ran-nothing' | 'environment' | 'model' | 'verifier' | 'refused' | 'waived' | 'quarantined' | 'unrecorded'
 
 /** The classes the standing report always names, in its order, with their words. */
 export const UNVERIFIED_REASON_CLASSES: ReadonlyArray<readonly [UnverifiedReasonClass, string]> = [
   ['planning', 'planning gap'],
+  // The planning gaps no pull request run can close (#546), counted apart.
+  ['out-of-reach', "outside a pull request's reach"],
   ['ran-nothing', 'check ran nothing'],
   ['environment', 'environment'],
   ['model', 'model call failed'],
@@ -50,6 +53,9 @@ export function unverifiedReasonClass(reason: string | undefined): UnverifiedRea
   if (reason === undefined || reason.trim() === '') return 'unrecorded'
   if (reason.startsWith('waived by ')) return 'waived'
   if (reason.startsWith('quarantined')) return 'quarantined'
+  // An out-of-reach class (#546) is named by code at the start, before the
+  // planner's own words, so nothing in those words can move it.
+  if (outOfReachClassOf(reason) !== undefined) return 'out-of-reach'
   // Before planning and the verifier: a call that failed is the cause, whichever step lost it.
   if (modelCallFailed(reason)) return 'model'
   if (reason.startsWith('refused: ')) return 'refused'

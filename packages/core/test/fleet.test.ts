@@ -235,11 +235,11 @@ test("the rate counts each pull request's latest run in the window once, and lea
     ],
     { since: '2026-12-01', until: '2026-12-15' },
   )
-  expect(rate).toEqual({ window: { since: '2026-12-01', until: '2026-12-15' }, pullRequests: 2, criteria: 8, decided: 7, withoutPullRequest: 1, withoutCriteria: 0 })
+  expect(rate).toEqual({ window: { since: '2026-12-01', until: '2026-12-15' }, pullRequests: 2, criteria: 8, decided: 7, outOfReach: 0, withoutPullRequest: 1, withoutCriteria: 0 })
 })
 
 test('with no criterion counted there is no rate, and it is not zero', () => {
-  expect(fleetRateOf([], { since: '2026-12-01' })).toEqual({ window: { since: '2026-12-01' }, pullRequests: 0, criteria: 0, decided: 0, withoutPullRequest: 0, withoutCriteria: 0 })
+  expect(fleetRateOf([], { since: '2026-12-01' })).toEqual({ window: { since: '2026-12-01' }, pullRequests: 0, criteria: 0, decided: 0, outOfReach: 0, withoutPullRequest: 0, withoutCriteria: 0 })
 })
 
 test('a target is met only with the sample and the rate; short of the sample is never met, whatever the rate', () => {
@@ -290,9 +290,11 @@ test('with a window the page gives each repository its rate, the sample it rests
     { rate: 80, pullRequests: 5, criteria: 15 },
   )
   const page = renderFleetReport([healthy('acme/web', { rate }), healthy('acme/api', { rate: { unread: 'pr-3.json is not a run record' } })], AT)
-  expect(page).toContain('| repository | latest run | open regressions | ledger | coverage | stale | proven or failed | needs attention |')
-  expect(page).toMatch(/\| `acme\/web` \|.*\| 83% \(short of the sample\) \|/)
-  expect(page).toMatch(/\| `acme\/api` \|.*\| unread \|/)
+  expect(page).toContain("| repository | latest run | open regressions | ledger | coverage | stale | proven or failed | within a pull request's reach | needs attention |")
+  expect(page).toMatch(/\| `acme\/web` \|.*\| 83% \(short of the sample\) \| 83% \|/)
+  expect(page).toMatch(/\| `acme\/api` \|.*\| unread \| unread \|/)
+  // No criterion was outside a pull request's reach, so the rate within it is the same (#546).
+  expect(page).toContain("- Proven or failed within a pull request's reach from 2026-12-01 to 2026-12-15: 5 of 6 criteria (83.3%), none outside a pull request's reach.")
   expect(page).toContain(
     '- Proven or failed from 2026-12-01 to 2026-12-15: 5 of 6 criteria (83.3%), over 1 pull request, counting the latest run of each; 1 run with no pull request left out.',
   )

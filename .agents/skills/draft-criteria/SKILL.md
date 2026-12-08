@@ -25,6 +25,13 @@ run that proves nothing, so the draft is validated mechanically, never by eye.
   is not yet a criterion.
 - No implementation details: the criterion states the behavior, not the code
   that should produce it.
+- Only what a pull request run can show (#546). Flag any draft whose wording names CI, a release, a deployment, a later pull request, a score or the pull request's text, and suggest keeping it in the issue's done-when list instead.
+  Tells: "enforced in CI", "every pull request builds", "the release
+  publishes", "after this merges", "3 of 3 runs on the release that ships
+  this", "the pull request description says". No check a pull request run
+  makes can show it, so it is unverified on every run and counted outside a
+  pull request's reach (SPEC). Draft instead the part a run can check: the
+  unit test of the script, the loader that refuses the value.
 - Every criterion names its **source**: the issue, spec anchor or pull request
   the behavior is stated in. A criterion without a source is a guess.
 - Status is `proposed` until a run proves it `active`. Only a reviewed change
