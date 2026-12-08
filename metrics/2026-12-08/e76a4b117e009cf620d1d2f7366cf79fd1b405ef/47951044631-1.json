@@ -1,0 +1,89 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-08T00:15:00.005Z",
+  "runId": "pr-552",
+  "startedAt": "2026-12-08T00:13:29.628Z",
+  "finishedAt": "2026-12-08T00:13:57.772Z",
+  "wallMs": 28144,
+  "verdict": "failed",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-8309ec29f6e1a6e2",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-e5424bb577eeca08",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-e46da73b70dd2292",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-0610d61d7353d2a9",
+        "outcome": "failed"
+      },
+      {
+        "id": "c-c155a7ca983ae8c7",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it: No runnable check can show this. The skills' flagging is a model's reading of a criterion's wording, and the executing job runs no model, so no session can produce the flag. The skill files (the draft-criteria and review-criteria skills) are not among the declared run inputs, so a source check of their text is not available either. A grep of those files would show the wording exists, not that the skills flag it."
+      },
+      {
+        "id": "c-93d357f1a86cdbf9",
+        "outcome": "proven"
+      }
+    ],
+    "counts": {
+      "proven": 4,
+      "failed": 1,
+      "unverified": 1
+    }
+  },
+  "qareVersion": "2026.12.44",
+  "model": {
+    "plan": {
+      "inputTokens": 382419,
+      "outputTokens": 9718
+    },
+    "judge": {
+      "inputTokens": 431703,
+      "outputTokens": 4720
+    }
+  },
+  "context": {
+    "pr": 552
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-08T00:08:51Z",
+      "completedAt": "2026-12-08T00:10:33Z",
+      "wallMs": 102000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-08T00:10:34Z",
+      "completedAt": "2026-12-08T00:10:55Z",
+      "wallMs": 21000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-08T00:10:57Z",
+      "completedAt": "2026-12-08T00:12:38Z",
+      "wallMs": 101000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-08T00:12:42Z",
+      "completedAt": "2026-12-08T00:14:09Z",
+      "wallMs": 87000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-08T00:14:12Z",
+      "completedAt": "2026-12-08T00:15:04Z",
+      "wallMs": 52000
+    }
+  ]
+}
