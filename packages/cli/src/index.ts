@@ -755,6 +755,10 @@ async function boundaryDns(argv: string[], out: Writer, err: Writer, stdin: Read
         stopped = true
         return save()
       }).then(() => {
+        // Nothing may keep the process up once the record is written: an
+        // open stdin would, and docker stop would wait out its grace for it.
+        stdin.removeAllListeners('data')
+        stdin.destroy()
         err.write(`qare boundary dns stopped (${why}); its record is in ${recordFile}\n`)
         done(0)
       })

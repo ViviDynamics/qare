@@ -175,6 +175,9 @@ test('qare boundary dns answers from the allow list, lets each address through b
     expect(await running).toBe(0)
     await upstream.close()
   }
+  // Its input is let go once it stops, so nothing keeps the process up: a
+  // runner stopping its container is not left waiting out docker's grace.
+  expect(stdin.destroyed).toBe(true)
   const written = JSON.parse(await readFile(record, 'utf8'))
   expect(written).toMatchObject({ schemaVersion: '1', complete: true, stopped: true })
   expect(written.lookups).toEqual([
