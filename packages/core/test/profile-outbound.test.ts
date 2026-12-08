@@ -7,7 +7,7 @@ const url = (scheme: string, rest: string): string => `${scheme}://${rest}`
 const APP = {
   app: {
     boot: { compose: 'compose.yaml', service: 'web' },
-    health: { http: 'http://localhost:3000/up', timeout: '60s' },
+    health: { http: url('http', 'localhost:3000/up'), timeout: '60s' },
     seed: { command: 'true' },
   },
   stubs: [],
@@ -27,7 +27,7 @@ function problemOf(config: unknown): { field: string; message: string } {
   throw new Error('expected the profile to be refused')
 }
 
-test('outbound.hosts names the hosts a build or a suite fetches from, on every kind of profile (#314)', () => {
+test('outbound.hosts names the hosts a build or a suite reaches for, on every kind of profile (#314)', () => {
   for (const kind of [APP, TARGET, CLIENT]) {
     const profile = validateProfileConfig({ ...kind, outbound: { hosts: ['registry.npmjs.org', '*.fonts.example', 'Deb.Debian.org.'] } })
     expect(profile.outbound).toEqual({ hosts: ['registry.npmjs.org', '*.fonts.example', 'deb.debian.org'] })

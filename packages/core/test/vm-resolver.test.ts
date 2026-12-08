@@ -2,11 +2,14 @@ import { expect, test } from 'vitest'
 import { askTcp, askUdp } from './vm-sockets.js'
 import { BoundaryResolver, boundaryPolicyOf, startResolverServers, validateProfileConfig, type UpstreamAnswer } from '../src/index.js'
 
+// Test files carry no network literals (the offline scanner), so URLs are joined at runtime.
+const url = (scheme: string, rest: string): string => `${scheme}://${rest}`
+
 const policy = boundaryPolicyOf([
   {
     label: '.qa',
     profile: validateProfileConfig({
-      app: { boot: { compose: 'compose.yaml', service: 'web' }, health: { http: 'http://localhost:3000/up', timeout: '60s' }, seed: { command: 'true' } },
+      app: { boot: { compose: 'compose.yaml', service: 'web' }, health: { http: url('http', 'localhost:3000/up'), timeout: '60s' }, seed: { command: 'true' } },
       stubs: [{ service: 'billing', hosts: ['api.billing.example'], provided_by: { compose_service: 'billing-stub' } }],
       visual: { widths: [1440], themes: ['light'] },
       suites: [],

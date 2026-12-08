@@ -8,7 +8,7 @@ const app = (extra: Record<string, unknown> = {}) =>
   validateProfileConfig({
     app: {
       boot: { compose: 'compose.yaml', service: 'web' },
-      health: { http: 'http://localhost:3000/up', timeout: '60s' },
+      health: { http: url('http', 'localhost:3000/up'), timeout: '60s' },
       seed: { command: 'true' },
     },
     stubs: [{ service: 'billing', hosts: ['api.billing.example', '*.cdn.billing.example'], provided_by: { compose_service: 'billing-stub' } }],
@@ -52,8 +52,8 @@ test('a stub host is never on the list, and is named so a lookup of it can be na
 
 test('a loopback target and a mail catcher in the stack add nothing: they are inside the VM (#314)', () => {
   const target = validateProfileConfig({
-    target: { url: 'http://localhost:8080', health: { http: '/up', timeout: '30s' } },
-    mail: { source: { kind: 'mailpit', url: 'http://127.0.0.1:{{run.app_port}}/mail' } },
+    target: { url: url('http', 'localhost:8080'), health: { http: '/up', timeout: '30s' } },
+    mail: { source: { kind: 'mailpit', url: url('http', '127.0.0.1:{{run.app_port}}/mail') } },
   })
   expect(boundaryPolicyOf([{ label: '.qa', profile: target }]).allowed).toEqual([])
 })

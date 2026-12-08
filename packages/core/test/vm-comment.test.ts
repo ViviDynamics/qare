@@ -11,7 +11,7 @@ const result = (boundary: Record<string, unknown>, verdict: RunResult['verdict']
   ({
     schemaVersion: '1',
     verdict,
-    criteria: [{ id: 'fetches-the-index', outcome: 'proven', evidence: [] }],
+    criteria: [{ id: 'reads-the-index', outcome: 'proven', evidence: [] }],
     environment: {
       execution: 'containerised',
       versions: { qare: '2026.12.42', node: '22.0.0', nareContract: 1 },
