@@ -564,6 +564,7 @@ export type { CheckOptions, CheckOutcome } from './check.js'
 export { detectExecution, runEnvironment } from './environment.js'
 export {
   BOUNDARY_KINDS,
+  BOUNDARY_NETWORKS,
   BOUNDARY_MODES,
   DEFAULT_STREAM_BOUNDS,
   EVIDENCE_ROOT,
@@ -672,3 +673,5 @@ export { NEVER_RANGES, boundaryPolicyOf, decideName, ipv4Number, isNeverAddress,
 export type { BoundaryPolicy, NameDecision, PolicyAddress, PolicyHost, PolicyUnreachable } from './vm-policy.js'
 export { BoundaryResolver, DEFAULT_MAX_LOOKUPS, startResolverServers } from './vm-resolver.js'
 export type { ResolverDeps, ResolverLookup, ResolverRecord, ResolverServers, UpstreamAnswer } from './vm-resolver.js'
+export { BOUNDARY_REFUSAL, applyBoundaryOutcome, boundaryRecordOf, parseFirewallRecord } from './vm-record.js'
+export type { BoundaryConnection, BoundaryNetworkRecord, FirewallEntry, FirewallRecord } from './vm-record.js'

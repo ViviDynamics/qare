@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
-import { bufferSource, checkEvidenceStream, collectEvidence, extractEvidenceStream, loadResult, OUTPUT_HEADER_BYTES, readOutputHeader } from '../src/index.js'
+import { boundaryPolicyOf, bufferSource, checkEvidenceStream, collectEvidence, extractEvidenceStream, loadResult, OUTPUT_HEADER_BYTES, parseFirewallRecord, readOutputHeader, validateProfileConfig } from '../src/index.js'
 
 // The way out of the VM (#314, ADR-0014): the guest writes its evidence
 // directory to the output disk as one tar stream, and the runner holds it to
@@ -242,6 +242,14 @@ test('a result names only a boundary the runner writes', () => {
   expect(() => loadResult(withBoundary({ mode: 'record', boundary: 'vm' }))).toThrow(/unknown mode "record"/)
   expect(() => loadResult(withBoundary({ mode: 'block', boundary: 'container' }))).toThrow(/unknown boundary "container"/)
   expect(() => loadResult(withBoundary({ mode: 'block', boundary: 'vm', network: 'open' }))).toThrow(/network/)
+  expect(loadResult(withBoundary({ mode: 'block', boundary: 'vm', network: 'allow-list', refused: ['x.example (dns)'], incomplete: ['cut'] })).environment?.boundary).toEqual({
+    mode: 'block',
+    boundary: 'vm',
+    network: 'allow-list',
+    refused: ['x.example (dns)'],
+    incomplete: ['cut'],
+  })
+  expect(() => loadResult(withBoundary({ mode: 'block', boundary: 'vm', refused: [1] }))).toThrow(/refused/)
   expect(loadResult(JSON.stringify(base)).environment?.boundary).toBeUndefined()
 })
 
@@ -263,4 +271,95 @@ test('collect records the images the runner handed in, by digest, in its own bou
   expect(boundary).toEqual({ schemaVersion: '1', ...BOUNDARY, images: images.images, unresolvedImages: images.unresolved, guestExit: 0, complete: true })
   // result.json carries the boundary, not the image list.
   expect(loadResult(readFileSync(join(dir, 'evidence/result.json'), 'utf8')).environment?.boundary).toEqual(BOUNDARY)
+})
+
+// Phase 4: the network boundary. What left the VM is the runner's record,
+// and it decides what the verdict can be.
+const PROVEN: Entry[] = [
+  { name: 'evidence/' },
+  {
+    name: 'evidence/result.json',
+    body: JSON.stringify({
+      schemaVersion: '1',
+      verdict: 'passed',
+      criteria: [{ id: 'reached', outcome: 'proven', evidence: ['checks/c1/output.txt'] }],
+      environment: { execution: 'containerised', versions: { qare: '2026.12.0', node: '22.0.0', nareContract: 1 } },
+    }),
+  },
+  { name: 'evidence/checks/' },
+  { name: 'evidence/checks/c1/output.txt', body: 'hello\n' },
+]
+const POLICY = boundaryPolicyOf([{ label: '.qa', profile: validateProfileConfig({ target: { url: 'https://staging.example.com', health: { http: '/up', timeout: '30s' } }, outbound: { hosts: ['registry.example.org'] } }) }])
+function firewall(refused: unknown[] = [], ipv6 = 0): string {
+  const set = (name: string, elem: unknown[]) => ({ set: { family: 'inet', name, table: 'qare_vm', size: 4096, ...(elem.length === 0 ? {} : { elem }) } })
+  return JSON.stringify({
+    nftables: [
+      set('passed', [{ elem: { val: { concat: ['93.184.215.14', 'tcp', 443] }, counter: { packets: 2, bytes: 120 } } }]),
+      set('refused', refused),
+      set('refused_other', []),
+      { counter: { family: 'inet', name: 'guest_ipv6', table: 'qare_vm', packets: ipv6, bytes: 0 } },
+      { counter: { family: 'inet', name: 'guest_frames', table: 'qare_vm', packets: 0, bytes: 0 } },
+    ],
+  })
+}
+const LOOKUPS = [{ name: 'registry.example.org', type: 'A', allowed: true, entry: 'registry.example.org', addresses: ['93.184.215.14'], count: 1 }]
+
+test('collect writes the policy and the network record beside the evidence, and a run that kept to the list keeps its verdict (#314)', async () => {
+  const dir = scratch()
+  writeFileSync(join(dir, 'output.img'), disk(tar([...PROVEN, { name: 'evidence/policy.json', body: '{"allowed":["*"]}' }])))
+  const outcome = await collectEvidence({
+    output: join(dir, 'output.img'),
+    evidenceDir: join(dir, 'evidence'),
+    boundary: { ...BOUNDARY, network: undefined } as never,
+    network: { policy: POLICY, resolver: { schemaVersion: '1', lookups: LOOKUPS, malformed: 0, complete: true }, firewall: parseFirewallRecord(firewall()) },
+  })
+  expect(outcome).toMatchObject({ ok: true, verdict: 'passed', dropped: ['evidence/policy.json'] })
+  expect(JSON.parse(readFileSync(join(dir, 'evidence/policy.json'), 'utf8'))).toEqual(POLICY)
+  const boundary = JSON.parse(readFileSync(join(dir, 'evidence/boundary.json'), 'utf8'))
+  expect(boundary).toMatchObject({
+    boundary: 'vm',
+    network: 'allow-list',
+    allowed: ['staging.example.com', 'registry.example.org'],
+    lookups: LOOKUPS,
+    connections: [{ address: '93.184.215.14', protocol: 'tcp', port: 443, names: ['registry.example.org'], allowed: true, packets: 2 }],
+    ipv6Packets: 0,
+    complete: true,
+  })
+  expect(boundary.refused).toBeUndefined()
+  const result = loadResult(readFileSync(join(dir, 'evidence/result.json'), 'utf8'))
+  expect(result.verdict).toBe('passed')
+  expect(result.environment?.boundary).toMatchObject({ boundary: 'vm', network: 'allow-list' })
+})
+
+test('collect refuses the whole run for an undeclared destination, naming each in boundary.json and result.json (#314)', async () => {
+  const dir = scratch()
+  writeFileSync(join(dir, 'output.img'), disk(tar(PROVEN)))
+  const outcome = await collectEvidence({
+    output: join(dir, 'output.img'),
+    evidenceDir: join(dir, 'evidence'),
+    boundary: BOUNDARY,
+    network: {
+      policy: POLICY,
+      resolver: { schemaVersion: '1', lookups: [...LOOKUPS, { name: 'exfil.example.net', type: 'A', allowed: false, count: 3 }], malformed: 0, complete: true },
+      firewall: parseFirewallRecord(firewall([{ elem: { val: { concat: ['203.0.113.7', 'tcp', 4444] }, counter: { packets: 6, bytes: 360 } } }], 2)),
+    },
+  })
+  expect(outcome).toMatchObject({ ok: true, verdict: 'refused' })
+  const refused = ['exfil.example.net (dns)', '203.0.113.7:4444 (tcp, literal address)', 'IPv6 (2 packets)']
+  expect(JSON.parse(readFileSync(join(dir, 'evidence/boundary.json'), 'utf8')).refused).toEqual(refused)
+  const result = loadResult(readFileSync(join(dir, 'evidence/result.json'), 'utf8'))
+  expect(result.verdict).toBe('refused')
+  expect(result.criteria[0]?.outcome).toBe('proven')
+  expect(result.environment?.boundary?.refused).toEqual(refused)
+})
+
+test('collect leaves a passing run blocked when the resolver\'s record could not be read (#314)', async () => {
+  const dir = scratch()
+  writeFileSync(join(dir, 'output.img'), disk(tar(PROVEN)))
+  const outcome = await collectEvidence({ output: join(dir, 'output.img'), evidenceDir: join(dir, 'evidence'), boundary: BOUNDARY, network: { policy: POLICY, resolver: undefined, firewall: parseFirewallRecord(firewall()) } })
+  expect(outcome).toMatchObject({ ok: true, verdict: 'blocked' })
+  expect(JSON.parse(readFileSync(join(dir, 'evidence/boundary.json'), 'utf8'))).toMatchObject({ complete: false, incomplete: ["the resolver's record could not be read: it stopped before the VM did"] })
+  const result = loadResult(readFileSync(join(dir, 'evidence/result.json'), 'utf8'))
+  expect(result.criteria[0]).toMatchObject({ outcome: 'unverified', reason: expect.stringContaining("the VM boundary's record is not whole") })
+  expect(result.environment?.boundary?.incomplete).toEqual(["the resolver's record could not be read: it stopped before the VM did"])
 })

@@ -1,6 +1,10 @@
 import { closeSync, fstatSync, mkdirSync, openSync, readSync, writeSync } from 'node:fs'
 import { lstat, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { RunResult } from './result.js'
+import type { BoundaryPolicy } from './vm-policy.js'
+import { applyBoundaryOutcome, boundaryRecordOf, type FirewallRecord } from './vm-record.js'
+import type { ResolverRecord } from './vm-resolver.js'
 
 /**
  * The VM boundary of the execute job (#314, ADR-0014): what crosses it on the
@@ -17,8 +21,16 @@ export interface RunBoundary {
   mode: 'block'
   /** `vm` when the run executed inside the VM; `none` when it never started there. */
   boundary: 'vm' | 'none'
-  /** What the VM could reach: `none`, no network interface at all (phase 2). */
-  network?: 'none'
+  /**
+   * What the VM could reach: `none`, no network interface at all (phases 2
+   * and 3), or `allow-list`, the hosts policy.json names, held by the
+   * runner's resolver and firewall by address (phase 4).
+   */
+  network?: 'none' | 'allow-list'
+  /** Each destination the VM tried that the allow list does not name, as the refusal names it (phase 4). */
+  refused?: string[]
+  /** Why the runner's record of what left the VM is not whole (phase 4). */
+  incomplete?: string[]
   /** The monitor that ran the VM, as the guest image's VM.json names it. */
   monitor?: { name: string; version: string }
   /** The guest image, by digest. */
@@ -27,6 +39,7 @@ export interface RunBoundary {
 
 export const BOUNDARY_MODES = ['block'] as const
 export const BOUNDARY_KINDS = ['vm', 'none'] as const
+export const BOUNDARY_NETWORKS = ['none', 'allow-list'] as const
 
 /** The first block of the output disk: `QARE-VM-OUTPUT 1`, then `exit <code>` and `bytes <length>` lines. */
 export const OUTPUT_HEADER_BYTES = 4096
@@ -345,6 +358,12 @@ export interface CollectOpts {
   bounds?: StreamBounds
   /** The images the runner pulled and handed in (#314, phase 3), recorded in boundary.json only. */
   images?: BoundaryImages
+  /**
+   * The network boundary (phase 4): the policy the run held to and what the
+   * runner's resolver and firewall recorded, each undefined when it could not
+   * be read. Absent for a VM with no network interface.
+   */
+  network?: { policy: BoundaryPolicy; resolver: ResolverRecord | undefined; firewall: FirewallRecord | undefined }
 }
 
 /** One image the runner pulled for the guest: handed in by the digest the pull resolved, or left out, naming why. */
@@ -382,7 +401,34 @@ export async function collectEvidence(opts: CollectOpts): Promise<CollectOutcome
     if (!check.ok) return { ok: false, reason: `the guest's evidence stream was refused whole: ${check.rule}`, guestExit: header.exit }
     const { written, dropped } = extractEvidenceStream(source, check.entries, opts.evidenceDir)
     const images = opts.images === undefined ? {} : { images: opts.images.images, unresolvedImages: opts.images.unresolved }
-    await writeFile(join(opts.evidenceDir, 'boundary.json'), `${JSON.stringify({ schemaVersion: '1', ...opts.boundary, ...images, guestExit: header.exit, complete: true }, null, 2)}\n`)
+    // What left the VM (phase 4), from the runner's own records: the policy
+    // goes beside the evidence as the run held to it, and the record decides
+    // what the run's verdict can be.
+    const network = opts.network === undefined ? undefined : boundaryRecordOf(opts.network)
+    const boundary: RunBoundary = {
+      ...opts.boundary,
+      ...(network === undefined
+        ? {}
+        : { network: 'allow-list' as const, ...(network.refused.length === 0 ? {} : { refused: network.refused }), ...(network.incomplete.length === 0 ? {} : { incomplete: network.incomplete }) }),
+    }
+    if (opts.network !== undefined) await writeFile(join(opts.evidenceDir, 'policy.json'), `${JSON.stringify(opts.network.policy, null, 2)}\n`)
+    await writeFile(
+      join(opts.evidenceDir, 'boundary.json'),
+      `${JSON.stringify(
+        {
+          schemaVersion: '1',
+          ...boundary,
+          ...images,
+          ...(network === undefined
+            ? {}
+            : { allowed: network.allowed, lookups: network.lookups, connections: network.connections, ipv6Packets: network.ipv6Packets, otherFrames: network.otherFrames }),
+          guestExit: header.exit,
+          complete: network === undefined || network.incomplete.length === 0,
+        },
+        null,
+        2,
+      )}\n`,
+    )
     const resultPath = join(opts.evidenceDir, 'result.json')
     let result: unknown
     try {
@@ -392,10 +438,14 @@ export async function collectEvidence(opts: CollectOpts): Promise<CollectOutcome
     }
     if (result === null || typeof result !== 'object' || Array.isArray(result) || !VERDICTS.includes(String((result as { verdict?: unknown }).verdict)))
       return { ok: false, reason: `the run in the VM exited ${header.exit} and its result.json names no verdict`, guestExit: header.exit }
-    const record = result as { verdict: string; environment?: Record<string, unknown> }
+    let record = result as { verdict: string; environment?: Record<string, unknown>; criteria?: unknown }
     if (record.environment !== undefined && (record.environment === null || typeof record.environment !== 'object' || Array.isArray(record.environment)))
       return { ok: false, reason: 'the result.json the run in the VM wrote has an environment that is not a JSON object', guestExit: header.exit }
-    if (record.environment !== undefined) record.environment.boundary = opts.boundary
+    if (network !== undefined) {
+      if (!Array.isArray(record.criteria)) return { ok: false, reason: 'the result.json the run in the VM wrote has no criteria to hold to the boundary\'s record', guestExit: header.exit }
+      record = applyBoundaryOutcome(record as unknown as RunResult, network) as unknown as typeof record
+    }
+    if (record.environment !== undefined) record.environment.boundary = boundary
     await writeFile(resultPath, `${JSON.stringify(record, null, 2)}\n`)
     return { ok: true, verdict: record.verdict, guestExit: header.exit, written, dropped }
   } finally {

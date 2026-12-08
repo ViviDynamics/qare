@@ -179,7 +179,10 @@ test('the resolver answers over UDP and TCP on the address it is given (#314)', 
       let got = Buffer.alloc(0)
       socket.on('data', (chunk) => {
         got = Buffer.concat([got, chunk])
-        if (got.length >= 2 && got.length >= 2 + got.readUInt16BE(0)) (socket.end(), done(got.subarray(2, 2 + got.readUInt16BE(0))))
+        if (got.length >= 2 && got.length >= 2 + got.readUInt16BE(0)) {
+          socket.end()
+          done(got.subarray(2, 2 + got.readUInt16BE(0)))
+        }
       })
       socket.once('error', fail)
       socket.write(framed)

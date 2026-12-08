@@ -4,6 +4,8 @@ import type { ModelUsage } from './metrics.js'
 import type { PlanProfileSource } from './plan.js'
 import { missingStubReason } from './egress.js'
 import { redactResult } from './redact.js'
+import { BOUNDARY_REFUSAL } from './vm-record.js'
+import type { RunBoundary } from './vm-boundary.js'
 import { serviceFailed, type CriterionResult, type RunBootFailure, type RunBootService, type RunEgress, type RunResult, type RunVerdict } from './result.js'
 
 export interface CheckRunPayload {
@@ -552,6 +554,9 @@ export function renderComment(result: RunResult, links: EvidenceLinks = { kind: 
       ? egressLines(result.egress, result.base === undefined ? 'The booted stack' : 'At the head, the booted stack', result.verdict === 'refused' && result.boot === undefined)
       : []),
     ...egressLines(result.base?.egress, 'At the base, the booted stack', result.base?.status === 'executed'),
+    // The VM boundary (#314): that the run was inside it, and every
+    // destination it tried that the allow list does not name.
+    ...boundaryLines(result.environment?.boundary),
     // Where the run executed and what it ran with (issue #91): a host run and
     // an image run are readable side by side.
     ...environment,
@@ -804,6 +809,37 @@ function egressLines(egress: RunEgress | undefined, who: string, refused = true)
     )
   if (egress.capped === true) lines.push('The record was cut at its bound: names looked up past it were not recorded.', '')
   if (egress.unread !== undefined) lines.push(`Its record could not be read (${codeSpan(egress.unread)}), so the run cannot say the stack reached for nothing, and it does not pass.`, '')
+  return lines
+}
+
+/**
+ * The VM boundary a run asked for (#314, ADR-0014), in words: that it never
+ * started inside it, or that it ran inside it, with no network or with what
+ * left it held to the allow list by address, and each destination the
+ * runner refused, as the refusal names it. Read from the runner's record,
+ * never from what the guest wrote.
+ */
+function boundaryLines(boundary: RunBoundary | undefined): string[] {
+  if (boundary === undefined) return []
+  if (boundary.boundary === 'none')
+    return ['The run asked for a VM boundary (`execute-vm: block`) and never started inside it: each criterion says why, and nothing ran on the runner instead.', '']
+  const monitor = boundary.monitor === undefined ? '' : ` under ${boundary.monitor.name} ${codeSpan(boundary.monitor.version)}`
+  const image = boundary.image === undefined ? '' : `, guest image ${codeSpan(boundary.image)}`
+  if (boundary.network !== 'allow-list') return [`The run executed inside a VM with no network interface (\`execute-vm: block\`)${monitor}${image}.`, '']
+  const refused = boundary.refused ?? []
+  const lines = [
+    `The run executed inside a VM (\`execute-vm: block\`)${monitor}${image}. Everything that left it was held by the runner, outside it, to the allow list in policy.json, by address: boundary.json records every lookup and connection it attempted.`,
+    '',
+  ]
+  if (refused.length > 0)
+    lines.push(
+      `It tried ${refused.length === 1 ? 'a destination' : `${refused.length} destinations`} the allow list does not name, which refused the run:`,
+      '',
+      ...refused.map((item) => `- ${codeSpan(`${BOUNDARY_REFUSAL}: ${item}`)}`),
+      '',
+    )
+  if ((boundary.incomplete ?? []).length > 0)
+    lines.push(`Its record of what left the VM is not whole (${(boundary.incomplete ?? []).join('; ')}), so the run cannot say what left it, and it does not pass.`, '')
   return lines
 }
 

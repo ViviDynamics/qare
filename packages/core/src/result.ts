@@ -7,7 +7,7 @@ import { PLAN_PROFILE_SOURCES, type PlanProfileSource } from './plan.js'
 import type { ModelUsage } from './metrics.js'
 import { RUNNER_KINDS, type HostKind, type Requirements, type RunnerKind } from './placement.js'
 import { RUNNER_CHECKLIST_ITEMS, type RunnerSafetyFinding } from './runner-safety.js'
-import { BOUNDARY_KINDS, BOUNDARY_MODES, type RunBoundary } from './vm-boundary.js'
+import { BOUNDARY_KINDS, BOUNDARY_MODES, BOUNDARY_NETWORKS, type RunBoundary } from './vm-boundary.js'
 import { DEVICE_KINDS, HOST_OPERATING_SYSTEMS, isUnsafeProfileName, type DeviceKind, type HostOperatingSystem } from './profile.js'
 
 export const RESULT_SCHEMA_VERSION = '1'
@@ -655,7 +655,16 @@ function parseBoundary(value: unknown): RunBoundary {
   if (!isRecord(value)) fail(field, `${field} must be a JSON object with mode and boundary`)
   if (!(BOUNDARY_MODES as readonly unknown[]).includes(value.mode)) fail(`${field}.mode`, `unknown mode ${JSON.stringify(value.mode)} (expected ${BOUNDARY_MODES.join(' or ')})`)
   if (!(BOUNDARY_KINDS as readonly unknown[]).includes(value.boundary)) fail(`${field}.boundary`, `unknown boundary ${JSON.stringify(value.boundary)} (expected ${BOUNDARY_KINDS.join(' or ')})`)
-  if (value.network !== undefined && value.network !== 'none') fail(`${field}.network`, `${field}.network is "none" when present`)
+  if (value.network !== undefined && !(BOUNDARY_NETWORKS as readonly unknown[]).includes(value.network))
+    fail(`${field}.network`, `unknown network ${JSON.stringify(value.network)} (expected ${BOUNDARY_NETWORKS.join(' or ')})`)
+  const names = (key: 'refused' | 'incomplete'): string[] | undefined => {
+    const list = value[key]
+    if (list === undefined) return undefined
+    if (!Array.isArray(list) || !list.every((entry) => typeof entry === 'string' && entry !== '')) fail(`${field}.${key}`, `${field}.${key} must be an array of non-empty strings`)
+    return list as string[]
+  }
+  const refused = names('refused')
+  const incomplete = names('incomplete')
   let monitor: RunBoundary['monitor']
   if (value.monitor !== undefined) {
     if (!isRecord(value.monitor)) fail(`${field}.monitor`, `${field}.monitor must be a JSON object with name and version`)
@@ -667,9 +676,11 @@ function parseBoundary(value: unknown): RunBoundary {
   return {
     mode: value.mode as RunBoundary['mode'],
     boundary: value.boundary as RunBoundary['boundary'],
-    ...(value.network === 'none' ? { network: 'none' as const } : {}),
+    ...(value.network === undefined ? {} : { network: value.network as NonNullable<RunBoundary['network']> }),
     ...(monitor === undefined ? {} : { monitor }),
     ...(value.image === undefined ? {} : { image: nonEmptyString(value.image, `${field}.image`, 'guest image') }),
+    ...(refused === undefined ? {} : { refused }),
+    ...(incomplete === undefined ? {} : { incomplete }),
   }
 }
 
