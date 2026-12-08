@@ -338,12 +338,12 @@ test('the window\'s unverified criteria are listed by the class of their recorde
     prRun('r3', 3, '2026-10-01T10:00:00.000Z', [['unverified', 'refused: undeclared host: example.test']]),
   ]
   expect(standing(runs)).toContain(
-    'unverified over the last 30 days (2026-11-08 to 2026-12-07), by reason: planning gap 2, check ran nothing 1, environment 1, model call failed 2, verifier finding 1, refused 1, waived 1, reason not recorded 1',
+    "unverified over the last 30 days (2026-11-08 to 2026-12-07), by reason: planning gap 2, outside a pull request's reach 0, check ran nothing 1, environment 1, model call failed 2, verifier finding 1, refused 1, waived 1, reason not recorded 1",
   )
 })
 
 test('every named reason class is listed even when nothing fell in it (#547)', () => {
   expect(standing([prRun('r1', 1, '2026-12-01T10:00:00.000Z', ['proven'])])).toContain(
-    'unverified over the last 30 days (2026-11-08 to 2026-12-07), by reason: planning gap 0, check ran nothing 0, environment 0, model call failed 0, verifier finding 0, refused 0',
+    "unverified over the last 30 days (2026-11-08 to 2026-12-07), by reason: planning gap 0, outside a pull request's reach 0, check ran nothing 0, environment 0, model call failed 0, verifier finding 0, refused 0",
   )
 })

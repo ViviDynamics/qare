@@ -22,6 +22,13 @@ A review that only says "looks good" is not a review.
   criterion rides through a run unproven, and the run reports green for it.
 - **Overlap.** Two criteria that a single behavior would prove. Propose the
   weaker superseded by the stronger, not two proofs of the same sentence.
+- **Outside a pull request's reach (#546).** Flag a criterion whose wording names CI, a release, a deployment, a later pull request, a score or the pull request's text, and suggest keeping it in the issue's done-when list instead.
+  Tells: "enforced in CI", "every pull request builds", "the release
+  publishes", "after this merges", "in 3 of 3 runs", "the proving ground's
+  scenario", "the pull request description says". No pull request run can
+  show it: it ends unverified on every run, comes back on every rerun, and is
+  counted outside a pull request's reach (SPEC). The proposed rewording is
+  the part a run can check, with the rest left in the done-when list.
 - **Missing or impossible proof.** A criterion with no proof type at all; a
   `flow` criterion that never names a page or element a browser could drive; a
   `command` criterion that names no command to run. A criterion the plan step

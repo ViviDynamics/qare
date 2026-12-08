@@ -648,6 +648,8 @@ export {
 } from './metrics.js'
 export type { MetricsNote, MetricsNoteKind, MetricsStore, MetricsSummary, ModelUsage, RunJobTiming, RunMetricsRecord, StandingRate, StandingRates } from './metrics.js'
 export { OCCASIONAL_REASON_CLASSES, UNVERIFIED_REASON_CLASSES, unverifiedReasonClass } from './reason-class.js'
+export { OUT_OF_REACH, REACH_CLASSES, REACH_CLASS_MEANING, REACH_CLASS_SUBJECT, UNPLANNABLE_CLASSES, isReachClass, isUnplannableClass, namesReachClass, outOfReachClassOf, outOfReachDetail, outOfReachReason } from './reach.js'
+export type { ReachClass, UnplannableClass } from './reach.js'
 export type { UnverifiedReasonClass } from './reason-class.js'
 // Findings on main (#154): what a run on main amounts to, who it names, and what the issue says.
 export * from './main-findings.js'

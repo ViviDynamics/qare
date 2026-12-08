@@ -9,6 +9,7 @@ import { identityOfPath, isSnapshotPath } from './locator.js'
 import type { ModelUsage } from './metrics.js'
 import { isUnsafeProfileName } from './profile.js'
 import { DEFAULT_PROFILE_NAME } from './monorepo.js'
+import { UNPLANNABLE_CLASSES, isUnplannableClass, type UnplannableClass } from './reach.js'
 
 export const PLAN_SCHEMA_VERSION = '1'
 
@@ -161,6 +162,15 @@ export interface UnplannableCriterion {
   id: string
   text: string
   unplannable: string
+  /**
+   * Why no check can show it (#546): a class no pull request run can reach
+   * (`ci`, `release`, `deployment`, `after-merge`, `process`), or `gap` for
+   * one a pull request run could check that this plan cannot. Absent is a
+   * gap: a plan written before classes were, or a criterion code marked
+   * unplannable. It changes how the criterion is named and counted, never
+   * its outcome, which is unverified.
+   */
+  unplannableClass?: UnplannableClass
   profile?: string
 }
 
@@ -432,11 +442,19 @@ function parseCriterion(value: unknown, index: number, extraFlowActions: readonl
     fail(base, `criterion "${id}" carries both checks and unplannable; a criterion is planned or unplannable, not both`)
   if (hasUnplannable && value.proofNote !== undefined)
     fail(`${base}.proofNote`, `criterion "${id}" is unplannable, so it has no checks for a proofNote to explain; its unplannable reason says why`)
+  if (!hasUnplannable && value.unplannableClass !== undefined)
+    fail(`${base}.unplannableClass`, `criterion "${id}" has checks, and only an unplannable criterion carries an unplannableClass`)
+  if (value.unplannableClass !== undefined && !isUnplannableClass(value.unplannableClass))
+    fail(
+      `${base}.unplannableClass`,
+      `criterion "${id}" is unplannable as ${JSON.stringify(value.unplannableClass)}, and an unplannableClass is one of ${UNPLANNABLE_CLASSES.join(', ')}`,
+    )
   if (hasUnplannable)
     return {
       id,
       text,
       unplannable: nonEmptyString(value.unplannable, `${base}.unplannable`, 'unplannable reason'),
+      ...(isUnplannableClass(value.unplannableClass) ? { unplannableClass: value.unplannableClass } : {}),
       ...(profile === undefined ? {} : { profile }),
     }
 

@@ -571,11 +571,15 @@ reruns included. Beside it the standing report gives the rate over its last
 30 days, counted as the fleet report counts its rate (the latest run of each pull request once, see "How the rate is counted"), naming the window;
 the rate on the latest released version that has at least five runs
 recorded, counted the same way, naming the version; and the window's
-unverified criteria by reason class: planning gap, check ran nothing, environment, model call failed, verifier finding, refused, and,
+unverified criteria by reason class: planning gap, outside a pull request's reach (with its classes, #546), check ran nothing, environment, model call failed, verifier finding, refused, and,
 only when one falls there, waived, quarantined or reason not recorded (#547). The class is read in code
 from the start of each criterion's recorded reason, which the run's
 metrics record keeps for every unverified criterion, beside the qare version
-that ran it.
+that ran it. The windowed and the version rate are each given a second time
+over the criteria a pull request can reach (#546): the criteria only CI, a
+release, a deployment, something after the merge or the process can show are
+left out of that sample, and said to be. They are still unverified; the rate
+as today stays beside it, and the fleet report gives both the same way.
 
 collect runs the published core image of the pinned version, as plan does
 (#381), so no job of a pull request's run installs or builds qare from
@@ -2168,6 +2172,14 @@ proven or failed rather than unverified. Left out, and said on the page: a run
 that checked no pull request (a main lane run), and a pull request whose
 latest run counted no criterion, which would otherwise add to the sample with
 nothing in it. With no criterion counted there is no rate, and it is not zero.
+
+The page gives the rate a second time within a pull request's reach (#546),
+in a column and a line of its own: the same share with the criteria only CI,
+a release, a deployment, something after the merge or the process can show
+left out of the sample, and how many were left out. Those are read from the
+reason each criterion's record keeps, by the function the standing report
+counts with; a record written before reasons were counts every criterion
+within reach. The target is held to the rate as today.
 
 With a target, each repository is shown as meeting it, below the rate, or
 short of the sample. A repository short of the sample never meets the target,

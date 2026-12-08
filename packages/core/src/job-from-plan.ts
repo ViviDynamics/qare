@@ -1,6 +1,7 @@
 import { parseJob } from './job.js'
 import type { Job, JobCheck, JobCriterion, JobProfileRef, JobPostTarget } from './job.js'
 import type { Plan, PlanCheck } from './plan.js'
+import { isReachClass, outOfReachReason } from './reach.js'
 
 /**
  * What a run knows that a plan does not.
@@ -117,7 +118,12 @@ export function jobFromPlan(plan: Plan, context: RunContext): { job: Job; notes:
     if ('unplannable' in criterion) {
       notes.push(`${criterion.id}: nothing to run, the plan called it unplannable (${criterion.unplannable})`)
       // The planner's reason travels with it, so the result says why nothing ran.
-      return { id: criterion.id, text: criterion.text, unrunnable: `the planner could not plan it: ${criterion.unplannable}` }
+      // An out-of-reach class (#546) is named in code's words at the start,
+      // after the opening every reader of a planning gap keeps.
+      const unrunnable = isReachClass(criterion.unplannableClass)
+        ? outOfReachReason(criterion.unplannableClass, criterion.unplannable)
+        : `the planner could not plan it: ${criterion.unplannable}`
+      return { id: criterion.id, text: criterion.text, unrunnable }
     }
     const checks = criterion.checks.map(runnable).filter((check): check is JobCheck => check !== undefined)
     const skipped = criterion.checks.filter((check) => runnable(check) === undefined)

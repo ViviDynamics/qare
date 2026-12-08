@@ -14,6 +14,7 @@ import { REDACTED, redactText, redactionRules, type ProfileRedaction, type Redac
 import { suiteFilterViolation } from './suite-filter.js'
 import { EVERY_PAGE, qaMdPages } from './qa-md-pages.js'
 import { HTTP_METHODS, MAX_HTTP_BODY_BYTES, MAX_HTTP_HEADERS } from './http-check.js'
+import { REACH_CLASSES, REACH_CLASS_MEANING, REACH_CLASS_SUBJECT, UNPLANNABLE_CLASSES, isReachClass, namesReachClass, type ReachClass } from './reach.js'
 
 export interface PlanCriterionInput {
   id: string
@@ -963,6 +964,7 @@ function planSchemaOver(checkKinds: string[], kinds: string[]) {
           id: { type: 'string' },
           text: { type: 'string' },
           unplannable: { type: 'string' },
+          unplannableClass: { type: 'string', enum: [...UNPLANNABLE_CLASSES] },
           proofNote: { type: 'string' },
           checks: {
             type: 'array',
@@ -1116,6 +1118,7 @@ function prompt(inputs: PlanInputs, correction?: string): string {
     // #541: an assertOrder the criterion never asked for came out undecided and left it unverified.
     "Plan only the checks a criterion's words ask for. A check it does not ask for shows nothing more about it, and",
     'every check counts: one that fails fails the criterion, and one that cannot decide leaves it unverified.',
+    ...reachGuidance(),
     '',
     `Criteria:\n${criteria}`,
     '',
@@ -1498,6 +1501,77 @@ const ORDER_WORDS = [
 function aboutOrder(text: string): boolean {
   const unquoted = text.replace(/"[^"]*"|“[^”]*”|`[^`]*`/g, ' ')
   return ORDER_WORDS.some((words) => words.test(unquoted))
+}
+
+/**
+ * What the planner is told about criteria no pull request run can reach
+ * (#546). Such a criterion is shown only by real CI, a release, a
+ * deployment, something after the merge or the process, so a static check of
+ * the workflow or config that sets it up shows the text, not the behaviour,
+ * and the verifier rightly rejects it. It is marked unplannable with its
+ * class instead, which names and counts it apart and never changes its
+ * outcome: it is still unverified.
+ */
+function reachGuidance(): string[] {
+  return [
+    'Some criteria no check a pull request run makes can show. An unplannable criterion carries an unplannableClass saying why:',
+    ...REACH_CLASSES.map((reachClass) => `- "${reachClass}": ${REACH_CLASS_MEANING[reachClass]}.`),
+    `- "gap": ${REACH_CLASS_MEANING.gap}.`,
+    'When a criterion is one of the first five, mark it unplannable with that class rather than plan a static check of the text that configures it',
+    '(a grep or a test of the workflow, the release script or the deploy config): that shows the text, not what the criterion asks, and the verifier rejects it.',
+    "A criterion a pull request run could check is never given one of those classes: the class must match what the criterion's own words name,",
+    'and any other unplannable criterion is "gap". The class never changes the outcome: an unplannable criterion is unverified whatever its class.',
+  ]
+}
+
+/**
+ * An unplannable answer whose out-of-reach class the criterion's own words
+ * do not name (#546): a criterion a pull request run could check, hidden
+ * where it would no longer count as a gap. The words are read from the
+ * criterion as asked, never from the model's copy of it, the way #541 reads
+ * a criterion's order words.
+ */
+function reachEscapes(plan: Plan, inputs: PlanInputs): Array<{ id: string; reachClass: ReachClass }> {
+  const asked = new Map(inputs.criteria.map((criterion) => [criterion.id, criterion.text]))
+  const escapes: Array<{ id: string; reachClass: ReachClass }> = []
+  for (const criterion of plan.criteria) {
+    if (!('unplannable' in criterion) || !isReachClass(criterion.unplannableClass)) continue
+    const text = asked.get(criterion.id)
+    if (text !== undefined && !namesReachClass(criterion.unplannableClass, text)) escapes.push({ id: criterion.id, reachClass: criterion.unplannableClass })
+  }
+  return escapes
+}
+
+function reachEscapeCorrection(escapes: Array<{ id: string; reachClass: ReachClass }>): string {
+  return escapes
+    .map(
+      ({ id, reachClass }) =>
+        `criterion ${id} is marked unplannable as "${reachClass}", but its words name nothing ${REACH_CLASS_SUBJECT[reachClass]} shows: ` +
+        'plan the check a pull request run can make, or mark it unplannable as "gap"',
+    )
+    .join('; ')
+}
+
+/**
+ * The answer that still held an escape after its one correction (#546): it
+ * stands, with each such criterion kept unplannable and counted as the gap
+ * it is. Refusing the whole answer would cost every other criterion in it
+ * its plan; this costs only the class the criterion's words do not support.
+ */
+function withEscapesAsGaps(plan: Plan, escapes: Array<{ id: string; reachClass: ReachClass }>): Plan {
+  const escaped = new Map(escapes.map((escape) => [escape.id, escape.reachClass]))
+  return {
+    ...plan,
+    criteria: plan.criteria.map((criterion) => {
+      const reachClass = escaped.get(criterion.id)
+      if (reachClass === undefined || !('unplannable' in criterion)) return criterion
+      return {
+        ...criterion,
+        unplannableClass: 'gap',
+        unplannable: `${criterion.unplannable} (marked "${reachClass}", which its words do not name, so it counts as a gap)`,
+      }
+    }),
+  }
 }
 
 /**
@@ -3162,6 +3236,18 @@ async function planTurns(
     if (grep !== undefined) {
       correction = `${grep}.`
       continue
+    }
+    // An out-of-reach class the criterion's words do not name (#546): sent
+    // back once; on the last attempt the criterion stays unplannable, as a
+    // gap. After every refusing rule, so it never spends the one correction
+    // a refusing gap needs: an escape that is left has a way to stand.
+    const escapes = reachEscapes(plan, inputs)
+    if (escapes.length > 0) {
+      if (attempt === 0) {
+        correction = `${reachEscapeCorrection(escapes)}.`
+        continue
+      }
+      plan = withEscapesAsGaps(plan, escapes)
     }
     const unseen = exploredGaps(plan, inputs)
     if (unseen.length > 0) {
