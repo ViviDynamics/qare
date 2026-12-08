@@ -47,11 +47,16 @@ function runStep(source: string, dir: string, env: Record<string, string>): { st
   return { status: result.status, stdout: result.stdout, stderr: result.stderr, summary }
 }
 
-test('execute-vm is an input that defaults to off, and says block is not offered to callers yet', () => {
+test('execute-vm is an input that defaults to off, and offers block, enforcing by address (#314, phase 4)', () => {
   const input = workflow.on.workflow_call.inputs['execute-vm']
   expect(input?.default).toBe('off')
-  expect(input?.description).toContain("'block' is not offered to callers yet")
-  expect(input?.description).toContain('no network interface')
+  expect(input?.description).not.toContain('not offered to callers')
+  expect(input?.description).toContain("'block' runs it inside a Firecracker VM")
+  expect(input?.description).toContain('enforced by address')
+  expect(input?.description).toContain('outbound.hosts')
+  expect(input?.description).toContain('an undeclared destination refuses the whole run')
+  expect(input?.description).toContain("does not yet check the name a connection asks for on ports 80 and 443")
+  expect(input?.description).toContain('naming execute-vm: off')
   expect(input?.description).toContain('Any other value stops the run by name')
   expect(execute.env?.QARE_EXECUTE_VM).toBe('${{ inputs.execute-vm }}')
 })
@@ -63,7 +68,7 @@ test('the prepare step runs only when the VM is asked for, after the flavour ima
   expect(prepare).toBeLessThan(names.indexOf('Run the plan'))
   const step = stepOf('Prepare the VM boundary')
   expect(step.if).toBe("env.QARE_EXECUTE_VM != 'off' && env.QARE_EXECUTE_VM != ''")
-  expect(Object.keys(step.env ?? {})).toEqual(['QARE_VERSION'])
+  expect(Object.keys(step.env ?? {})).toEqual(['QARE_VERSION', 'FLAVOUR'])
   // The attestation is read from the registry anonymously and verified
   // offline: no token reaches the job that runs pull request code.
   const source = JSON.stringify(step)
@@ -105,6 +110,19 @@ test('a runner without /dev/kvm, or not x86_64, is refused by name before the re
   const arm = prepare(dir, '/dev/null', { FAKE_ARCH: 'aarch64' })
   expect(arm.status).toBe(0)
   expect(state(dir, 'reason')).toBe('refused: unmet requirement: a VM boundary (execute-vm: block): the VM boots on x86_64, and this runner is aarch64. Nothing was provisioned.')
+  expect(existsSync(join(dir, 'calls'))).toBe(false)
+})
+
+test('the android flavour is refused under block, naming execute-vm: off, before the registry is asked anything (#314)', () => {
+  const dir = scratch()
+  bin(dir, 'docker', 'echo "docker $*" >> "$HOME/calls"; exit 1')
+  bin(dir, 'curl', 'echo "curl $*" >> "$HOME/calls"; exit 1')
+  const android = prepare(dir, '/dev/null', { FLAVOUR: 'android' })
+  expect(android.status).toBe(0)
+  expect(state(dir, 'verdict')).toBe('refused')
+  expect(state(dir, 'reason')).toBe(
+    'refused: unmet requirement: a VM boundary (execute-vm: block): the android flavour runs an emulator, which the VM does not offer; execute-vm: off runs it on the runner. Nothing was provisioned.',
+  )
   expect(existsSync(join(dir, 'calls'))).toBe(false)
 })
 
@@ -216,6 +234,7 @@ function runFakes(dir: string): void {
 case "$*" in
   *"qare boundary refuse"*) mkdir -p evidence; echo '{"verdict":"refused","criteria":[]}' > evidence/result.json; exit 3 ;;
   *"qare boundary images"*) echo '{"images":[{"ref":"busybox:1.36","for":["app.boot.image"]}],"unresolved":[]}' ;;
+  *"qare boundary policy"*) [ -z "\${FAKE_POLICY_FAILS:-}" ] || { echo 'qare boundary policy: no profile at .qa' >&2; exit 4; }; echo '{"schemaVersion":"1","allowed":[],"addresses":[],"unreachable":[],"stubs":[],"never":["10.0.0.0/8"]}' ;;
 esac
 exit 0`)
 }
@@ -267,6 +286,13 @@ test('under block, the run goes to qare-vm-run with the same run line, the guest
   expect(listing).toContain('qare boundary images --plan plan.json --id pr-7')
   expect(listing).toContain(`--base-repo ${join(dir, 'temp/qare-base')}`)
   expect(listing).not.toContain('docker.sock')
+  // The allow list was derived the same way, and handed to the VM's runner side (phase 4).
+  expect(at('--policy')).toBe(join(dir, 'temp/qare-vm/policy.json'))
+  expect(JSON.parse(readFileSync(join(dir, 'temp/qare-vm/policy.json'), 'utf8')).schemaVersion).toBe('1')
+  const policy = readFileSync(join(dir, 'docker-calls'), 'utf8').split('\n').find((call) => call.includes('qare boundary policy')) ?? ''
+  expect(policy).toMatch(/^run --rm --network none -u \S+ -e HOME=\/tmp /)
+  expect(policy).toContain('qare boundary policy --plan plan.json --id pr-7')
+  expect(policy).not.toContain('docker.sock')
   const line = args.slice(args.indexOf('--') + 1)
   // The guest knows the flavour image by its tag; the evidence still names the digest.
   expect(line).toContain('QARE_IMAGE_REF=ghcr.io/vividynamics/qare-core:2026.12.40')
@@ -286,6 +312,19 @@ test('under block, the run goes to qare-vm-run with the same run line, the guest
   const calls = readFileSync(join(dir, 'docker-calls'), 'utf8')
   expect(calls).toContain(`tag ghcr.io/vividynamics/qare-core@${DIGEST} ghcr.io/vividynamics/qare-core:2026.12.40`)
   expect(calls).not.toContain(' qare run ')
+})
+
+test('under block, an allow list that cannot be derived blocks the run by name, and the VM is never booted without it (#314)', () => {
+  const dir = scratch()
+  runFakes(dir)
+  writeFileSync(join(dir, 'temp/qare-vm/image'), `ghcr.io/vividynamics/qare-vm@${DIGEST}\n`)
+  writeFileSync(join(dir, 'temp/qare-vm/files/qare-vm-run'), 'echo booted > "$FAKE_DIR/vm-booted"; exit 0\n')
+  const result = runStep(stepOf('Run the plan').run!, dir, { ...runEnv(dir), FAKE_POLICY_FAILS: '1' })
+  // The refusal's fake exits 3, as a refused run does; this one is a block, but the fake answers alike.
+  expect(result.status, result.stderr).toBe(0)
+  expect(existsSync(join(dir, 'vm-booted'))).toBe(false)
+  const refusal = readFileSync(join(dir, 'docker-calls'), 'utf8').split('\n').find((call) => call.includes('qare boundary refuse')) ?? ''
+  expect(refusal).toContain('--verdict blocked --reason the VM boundary (execute-vm: block) could not start: the allow list could not be derived from the profile: qare boundary policy: no profile at .qa')
 })
 
 test('under block, the teardown step leaves the runner\'s daemon alone: the stack ended with the VM', () => {

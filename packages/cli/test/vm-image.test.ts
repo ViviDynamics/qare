@@ -125,10 +125,13 @@ test('the guest agent\'s run mode binds the inputs at the runner\'s paths, runs 
   expect(agent.indexOf('of=/dev/vde bs=4096 seek=1')).toBeLessThan(agent.indexOf("printf 'QARE-VM-OUTPUT 1"))
 })
 
-test('the runner\'s side boots under the jailer with no network interface, never runs the plan on the runner, and reads the evidence with qare\'s extractor', () => {
+test('the runner\'s side boots under the jailer, with a network interface only beside an allow list, never runs the plan on the runner, and reads the evidence with qare\'s extractor', () => {
   const run = readFileSync(join(root, 'images/vm/run.sh'), 'utf8')
   expect(run).toContain('--uid "$jail_uid" --gid "$jail_gid"')
-  expect(run).not.toContain('network-interfaces')
+  // The tap is attached only inside the block that sets up the boundary for a policy.
+  const network = run.indexOf('"network-interfaces"')
+  expect(network).toBeGreaterThan(run.indexOf('if [ -n "$policy_file" ]; then\n  step="$(now)"'))
+  expect(run.match(/network-interfaces/g)).toHaveLength(1)
   expect(run).toContain('qare.mode=run')
   expect(run).toContain('[ -c /dev/kvm ] || refused "/dev/kvm is not there on this runner"')
   expect(run).toContain('sha256sum -c --quiet -')
@@ -159,7 +162,8 @@ test('the runner\'s side pulls every listed image on the runner, records its dig
   // An image pinned by digest is saved under a tag of the run's own and renamed in the archive's index to the pinned reference.
   expect(run).toContain('tag="qare-vm-pinned/${#pinned_tags[@]}:$$"')
   expect(run).toContain('.annotations = {"io.containerd.image.name": $to}')
-  expect(run).toContain('tar --delete -f "$work/images.tar" "${members[@]}" && tar -rf "$work/images.tar" -C "$meta" "${members[@]}"')
+  expect(run).toContain('tar --delete -f "$archive" "${members[@]}" && tar -rf "$archive" -C "$meta" "${members[@]}"')
+  expect(run).toContain('name_pinned "$work/images.tar" "$work/images-meta"')
 })
 
 test('CI runs the booted examples on the runner and in the VM through the pipeline\'s steps, and the release does it with the published guest', () => {
@@ -173,6 +177,58 @@ test('CI runs the booted examples on the runner and in the VM through the pipeli
   expect(script).toContain('sudo mv /dev/kvm /dev/kvm.withheld')
   expect(script).toContain('QARE_VM_READY_BUDGET_S=1 run_plan block')
   // Phase 3: the stacks that build, seed, run a suite in a service and are refused by their own record.
-  expect(script).toContain('compared=(examples/command-app examples/compose-app examples/pinned-app examples/egress-app)')
+  expect(script).toContain('compared=(examples/command-app examples/compose-app examples/pinned-app examples/egress-app examples/outbound-app examples/target-site)')
   expect(script).toContain('run_plan block examples/internet-build-app vm-run/internet-build-app-vm')
+  // Phase 4: root in the guest probes the boundary, and the boundary's own failures block.
+  expect(script).toContain('run_plan block examples/boundary-app vm-run/boundary-app-vm')
+  expect(script).toContain('run_plan block "$example" vm-run/evidence-dead-resolver')
+  expect(script).toContain('QARE_VM_RECORD_SIZE=1 run_plan block examples/outbound-app vm-run/evidence-full-record')
+})
+
+// Phase 4 of #314: the network boundary on the runner, outside the VM.
+test('the runner\'s side holds the VM to the allow list with a tap, an nftables table and qare\'s resolver, and records what left (#314)', () => {
+  const run = readFileSync(join(root, 'images/vm/run.sh'), 'utf8')
+  // A profile that needs what the VM cannot offer is refused before anything is pulled.
+  expect(run.indexOf('[ -z "$refusal" ] || refused "$refusal"')).toBeLessThan(run.indexOf('if docker pull -q --platform linux/amd64 "$ref"'))
+  // The tap belongs to the jailer's user; the runner's end is the guest's only resolver.
+  expect(run).toContain('sudo ip tuntap add dev "$tap" mode tap user "$jail_uid" group "$jail_gid"')
+  expect(run).toContain('host_ip=198.18.250.1')
+  expect(run).toContain('boot_net=" qare.net=$guest_ip/30,$host_ip"')
+  // DNS reaches only the resolver; IPv6 and other frames are dropped and counted at ingress.
+  expect(run).toContain('th dport 53 redirect to :$dns_port')
+  expect(run).toContain('meta protocol ip6 counter name "guest_ipv6" drop')
+  // The never set comes before the allowed set, and every drop is recorded in a rule of its own.
+  const out = run.slice(run.indexOf('chain guest_out {'), run.indexOf('chain guest_nat {'))
+  expect(out.indexOf('ip daddr @never drop')).toBeLessThan(out.indexOf('ip daddr @allowed accept'))
+  expect(out).toContain('ct state new update @passed')
+  expect(out.trim().split('\n').slice(-2)[0]?.trim()).toBe('iifname "$tap" drop')
+  // The resolver is qare's own, from the flavour image, as the runner's user, and an address is let through before it is handed out.
+  expect(run).toContain('qare boundary dns --listen "$host_ip:$dns_port" --policy /qare-vm/policy.json --record /qare-vm/dns/dns.json')
+  expect(run).toContain('-u "$(id -u):$(id -g)"')
+  expect(run).toContain('sudo nft add element inet qare_vm allowed "{ $address }" 2>> "$work/allow.err"; then\n            echo "ok $address"')
+  // After the VM stops: the resolver stops and writes its record, the firewall's sets are read, and collect gets both.
+  expect(run.indexOf('docker stop -t 10 "$dns_name"')).toBeLessThan(run.indexOf('sudo nft --json list table inet qare_vm > "$out/firewall.json"'))
+  expect(run).toContain('network_args+=(--dns /qare-vm/dns.json)')
+  expect(run).toContain('network_args+=(--firewall /qare-vm/firewall.json)')
+  // Everything is taken down, whatever happens.
+  expect(run).toContain('sudo nft delete table inet qare_vm')
+  expect(run).toContain('sudo ip link del "$tap"')
+})
+
+test('the guest configures the one interface the runner attached, with IPv6 off, before docker starts (#314)', () => {
+  const agent = readFileSync(join(root, 'images/vm/agent'), 'utf8')
+  const net = agent.indexOf('net="$(arg qare.net)"')
+  expect(net).toBeGreaterThan(-1)
+  expect(net).toBeLessThan(agent.indexOf('dockerd --data-root'))
+  expect(agent).toContain('echo 1 > /proc/sys/net/ipv6/conf/eth0/disable_ipv6')
+  expect(agent).toContain('echo "nameserver $gateway" > /run/resolv.conf')
+})
+
+test('the runner\'s side lays the images pinned by digest out for the guest, and tells the run where (#314)', () => {
+  const run = readFileSync(join(root, 'images/vm/run.sh'), 'utf8')
+  expect(run).toContain('docker save "${platform[@]}" -o "$work/pinned.tar" "${pinned_tags[@]}"')
+  expect(run).toContain('name_pinned "$work/pinned.tar" "$work/pinned-meta"')
+  expect(run).toContain('guest_args=("${options[@]}" -v "$layout_dir:$layout_dir:ro" -e "QARE_IMAGES_LAYOUT=$layout_dir" "${args[@]:$at}")')
+  // The host's own containers are never given the guest's path.
+  expect(run).toContain('docker run --rm --network none "${options[@]}" "$@"')
 })

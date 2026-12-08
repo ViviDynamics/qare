@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # qare-vm-run: the runner's side of one run inside the VM (#314, ADR-0014,
-# phases 2 and 3). Shipped in the qare-vm image as /qare-vm-run, beside the kernel,
+# phases 2 to 4). Shipped in the qare-vm image as /qare-vm-run, beside the kernel,
 # the root filesystem and the monitor it boots, and checked against VM.json
 # like them, so the pipeline runs the copy the release attested.
 #
 #   qare-vm-run --files <dir> --vm-image <ref> --image <ref> --workspace <dir>
 #               [--input <dir>]... [--extra <file>]... [--images <file>]
-#               --out <dir> -- <docker run arguments>
+#               [--policy <file>] --out <dir> -- <docker run arguments>
 #
 # --files      a directory holding VM.json and the files it names, taken out
 #              of the qare-vm image
@@ -21,13 +21,24 @@
 #              beside the flavour image (what the stack starts and builds
 #              from), each pulled here, on the runner, and handed in on the
 #              image disk; the digest each pull resolved goes in boundary.json
+# --policy     what `qare boundary policy` printed: the allow list (phase 4).
+#              With it the VM has one network interface, a tap whose every
+#              packet the runner's nftables table and resolver hold to the
+#              list, by address, and record; without it the VM has none
 # --out        where the console, the timings and the guest's facts go
 # After --: the arguments `docker run` takes, exactly as the pipeline's run
 # step hands them to the runner's docker, without the docker access, which
 # the guest supplies from its own daemon.
 #
-# The VM has no network interface. Pull request code is root inside it and
-# nowhere else: the monitor runs under Firecracker's jailer, as a user of its
+# Without --policy the VM has no network interface. With it, the guest's one
+# interface is a tap on the runner, 198.18.250.1/30 here and .2 in the guest
+# (the benchmarking range, which no real host and no docker pool uses): DNS
+# reaches only `qare boundary dns`, run from the flavour image, and a TCP
+# connection only an address it handed out for a name the list declares.
+# Everything else (other addresses, literal addresses, the runner itself,
+# metadata and private ranges, IPv6, UDP) is dropped and recorded, and the
+# record decides what the verdict can be. Pull request code is root inside it
+# and nowhere else: the monitor runs under Firecracker's jailer, as a user of its
 # own, in a chroot holding only the VM's disks. Inputs arrive on disks the
 # runner makes; the evidence leaves as a tar stream on an output disk, read
 # after the VM has stopped by qare's extractor in the flavour image, with no
@@ -42,7 +53,7 @@
 set -uo pipefail
 
 files="" vm_image="" image="" workspace="" out=""
-inputs=() extras=() images_file=
+inputs=() extras=() images_file= policy_file=
 while [ $# -gt 0 ]; do
   case "$1" in
     --files) files="$2"; shift 2 ;;
@@ -52,6 +63,7 @@ while [ $# -gt 0 ]; do
     --input) inputs+=("$2"); shift 2 ;;
     --extra) extras+=("$2"); shift 2 ;;
     --images) images_file="$2"; shift 2 ;;
+    --policy) policy_file="$2"; shift 2 ;;
     --out) out="$2"; shift 2 ;;
     --) shift; break ;;
     *) echo "qare-vm-run: unknown argument $1" >&2; exit 4 ;;
@@ -59,7 +71,7 @@ while [ $# -gt 0 ]; do
 done
 args=("$@")
 if [ -z "$files" ] || [ -z "$vm_image" ] || [ -z "$image" ] || [ -z "$workspace" ] || [ -z "$out" ] || [ "${#args[@]}" -eq 0 ]; then
-  echo "usage: qare-vm-run --files <dir> --vm-image <ref> --image <ref> --workspace <dir> [--input <dir>]... [--extra <file>]... [--images <file>] --out <dir> -- <docker run arguments>" >&2
+  echo "usage: qare-vm-run --files <dir> --vm-image <ref> --image <ref> --workspace <dir> [--input <dir>]... [--extra <file>]... [--images <file>] [--policy <file>] --out <dir> -- <docker run arguments>" >&2
   exit 4
 fi
 
@@ -92,10 +104,33 @@ work="$(mktemp -d "$temp/qare-vm-work.XXXXXX")"
 console="$out/console.log"
 : > "$console"
 started=""
+# The network boundary (phase 4): one tap, one nftables table, the resolver's
+# container, and two accepts in docker's forward chain, each taken down here
+# whatever happens.
+tap=qvm0
+host_ip=198.18.250.1
+guest_ip=198.18.250.2
+dns_port=10053
+dns_name="qare-vm-dns-$$"
+record_size="${QARE_VM_RECORD_SIZE:-4096}"
+net_up="" fw_chain=""
+net_down() {
+  if [ -n "$net_up" ]; then
+    docker rm -f "$dns_name" > /dev/null 2>&1 || true
+    sudo nft delete table inet qare_vm 2> /dev/null || true
+    if [ -n "$fw_chain" ]; then
+      sudo iptables -D "$fw_chain" -i "$tap" -j ACCEPT 2> /dev/null || true
+      sudo iptables -D "$fw_chain" -o "$tap" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2> /dev/null || true
+    fi
+    sudo ip link del "$tap" 2> /dev/null || true
+    net_up=""
+  fi
+}
 # The monitor's processes, by the id the jailer was given: written as a
 # pattern pkill's own command line does not match.
 cleanup() {
   if [ -n "$started" ]; then sudo pkill -KILL -f -- "--id[ ]$id" 2> /dev/null || true; fi
+  net_down
   sudo rm -rf "$base" 2> /dev/null || true
   rm -rf "$work"
 }
@@ -153,6 +188,15 @@ fi
 monitor_version="$(jq -r '.versions.firecracker // empty' "$files/VM.json")"
 [ -n "$monitor_version" ] || blocked "could not start: $vm_image names no Firecracker version in its VM.json"
 cp "$files/VM.json" "$out/VM.json"
+
+# The allow list (phase 4), read before anything is pulled or made: a
+# profile that needs what the VM cannot offer is refused here, by name.
+if [ -n "$policy_file" ]; then
+  jq -e '.schemaVersion == "1" and (.allowed | type == "array") and (.addresses | type == "array") and (.never | type == "array")' "$policy_file" > /dev/null 2>&1 \
+    || blocked "could not start: the allow list $policy_file is not what qare boundary policy prints"
+  refusal="$(jq -r '.refuse // empty' "$policy_file")"
+  [ -z "$refusal" ] || refused "$refusal"
+fi
 
 # The inputs lie at their own paths on the runner, under a top-level directory
 # the guest binds over its own empty one.
@@ -243,14 +287,22 @@ platform=()
 docker save --help 2> /dev/null | grep -q -- '--platform' && platform=(--platform linux/amd64)
 saved=0
 docker save "${platform[@]}" -o "$work/images.tar" "$image" "${save_refs[@]}" 2> "$work/save.err" || saved=$?
+# The images pinned by digest again, alone, for the layout a build inside the
+# VM reads a pinned base from (phase 4): BuildKit asks the registry for a
+# base pinned by digest even when the daemon holds it.
+if [ "$saved" -eq 0 ] && [ "${#pinned_tags[@]}" -gt 0 ]; then
+  docker save "${platform[@]}" -o "$work/pinned.tar" "${pinned_tags[@]}" 2> "$work/save.err" || saved=$?
+fi
 for tag in "${pinned_tags[@]}"; do docker image rm "$tag" > /dev/null 2>&1 || true; done
 [ "$saved" -eq 0 ] || blocked "could not start: docker save of $image ${hand_in[*]} failed: $(head -c 300 "$work/save.err" | tr '\n' ' ')"
-if [ "${#pinned_tags[@]}" -gt 0 ]; then
-  meta="$work/images-meta"
+# Each archive names its images pinned by digest under the pinned reference,
+# at the pinned digest.
+name_pinned() {
+  local archive="$1" meta="$2" i ref tag from to digest entry target blob added=() members
   mkdir -p "$meta/blobs/sha256"
-  tar -xf "$work/images.tar" -C "$meta" index.json manifest.json 2> /dev/null \
+  tar -xf "$archive" -C "$meta" index.json manifest.json 2> /dev/null \
     || blocked "could not start: the saved images carry no index.json and manifest.json to name the images pinned by digest in"
-  tar -xf "$work/images.tar" -C "$meta" repositories 2> /dev/null || true
+  tar -xf "$archive" -C "$meta" repositories 2> /dev/null || true
   added=()
   for i in "${!pinned_tags[@]}"; do
     ref="${pinned_refs[$i]}" tag="${pinned_tags[$i]}"
@@ -262,7 +314,8 @@ if [ "${#pinned_tags[@]}" -gt 0 ]; then
       target="$entry"
     else
       blob="$meta/blobs/sha256/${digest#sha256:}"
-      docker buildx imagetools inspect --raw "$ref" > "$blob" 2> "$work/index.err" \
+      cp "$work/images-meta/blobs/sha256/${digest#sha256:}" "$blob" 2> /dev/null \
+        || docker buildx imagetools inspect --raw "$ref" > "$blob" 2> "$work/index.err" \
         || blocked "could not start: the index $ref pins could not be read on the runner: $(head -c 300 "$work/index.err" | tr '\n' ' ')"
       [ "sha256:$(sha256sum "$blob" | cut -d' ' -f1)" = "$digest" ] \
         || blocked "could not start: the registry answered $ref with an index that is not the digest the stack pins"
@@ -281,8 +334,13 @@ if [ "${#pinned_tags[@]}" -gt 0 ]; then
   done
   members=(index.json manifest.json)
   [ -f "$meta/repositories" ] && members+=(repositories)
-  { tar --delete -f "$work/images.tar" "${members[@]}" && tar -rf "$work/images.tar" -C "$meta" "${members[@]}" "${added[@]}"; } 2> "$work/tar.err" \
+  { tar --delete -f "$archive" "${members[@]}" && tar -rf "$archive" -C "$meta" "${members[@]}" "${added[@]}"; } 2> "$work/tar.err" \
     || blocked "could not start: the image disk could not name the images pinned by digest: $(head -c 300 "$work/tar.err" | tr '\n' ' ')"
+}
+layout_dir=/opt/qare-vm-images
+if [ "${#pinned_tags[@]}" -gt 0 ]; then
+  name_pinned "$work/images.tar" "$work/images-meta"
+  name_pinned "$work/pinned.tar" "$work/pinned-meta"
 fi
 mark save_s "$(since "$step")"
 
@@ -298,11 +356,20 @@ for path in "$workspace" "${inputs[@]}"; do
   cp -al "$path" "$stage$path" 2> /dev/null || { rm -rf "${stage:?}$path"; cp -a "$path" "$stage$path"; } \
     || blocked "could not start: the input $path could not be copied onto the inputs disk"
 done
+# The images pinned by digest, as an OCI layout at a path of the guest's
+# own, which the run inside reads them from (QARE_IMAGES_LAYOUT).
+guest_args=("${args[@]}")
+if [ -f "$work/pinned.tar" ]; then
+  mkdir -p "$stage$layout_dir"
+  tar -xf "$work/pinned.tar" -C "$stage$layout_dir" || blocked "could not start: the images pinned by digest could not be laid out for the guest"
+  rm -f "$work/pinned.tar" "$stage$layout_dir/manifest.json" "$stage$layout_dir/repositories"
+  guest_args=("${options[@]}" -v "$layout_dir:$layout_dir:ro" -e "QARE_IMAGES_LAYOUT=$layout_dir" "${args[@]:$at}")
+fi
 {
   printf 'workspace=%s\n' "$workspace"
   for extra in "${extras[@]}"; do printf 'extra=%s\n' "$extra"; done
 } > "$stage/.qare-vm/run.env"
-printf '%s\n' "${args[@]}" > "$stage/.qare-vm/run.args"
+printf '%s\n' "${guest_args[@]}" > "$stage/.qare-vm/run.args"
 used_mib=$(( $(du -sbl "$stage" | cut -f1) / 1048576 ))
 inputs_mib=$(( used_mib * 12 / 10 + 2048 ))
 truncate -s "${inputs_mib}M" "$work/inputs.img"
@@ -314,6 +381,133 @@ mkfs.ext4 -q -F -L scratch "$work/scratch.img" || blocked "could not start: the 
 truncate -s "$output_bytes" "$work/output.img"
 mark disks_s "$(since "$step")"
 
+# The network boundary (phase 4), made before the VM boots. The never set
+# comes from the policy, qare's own list, each range held to being one.
+net_config="" boot_net=""
+if [ -n "$policy_file" ]; then
+  step="$(now)"
+  if ! command -v nft > /dev/null; then
+    { sudo apt-get install -y -q --no-install-recommends nftables > "$work/apt.log" 2>&1 \
+      || { sudo apt-get update -q > /dev/null 2>&1 && sudo apt-get install -y -q --no-install-recommends nftables > "$work/apt.log" 2>&1; }; } \
+      || blocked "could not set up the network boundary: this runner has no nft, and nftables would not install: $(tail -n 3 "$work/apt.log" | tr '\n' ' ')"
+  fi
+  never="$(jq -r '.never[]' "$policy_file" | while IFS= read -r range; do
+    [[ "$range" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?$ ]] && printf '%s, ' "$range"
+  done)"
+  [ -n "$never" ] || blocked "could not set up the network boundary: the allow list names no never ranges"
+  [[ "$record_size" =~ ^[1-9][0-9]*$ ]] || blocked "could not set up the network boundary: QARE_VM_RECORD_SIZE takes a whole number, not $record_size"
+  cat > "$work/qare_vm.nft" <<NFT
+table inet qare_vm {
+  set allowed { type ipv4_addr; }
+  set never { type ipv4_addr; flags interval; elements = { ${never%, } } }
+  set passed { type ipv4_addr . inet_proto . inet_service; flags dynamic; counter; size $record_size; }
+  set refused { type ipv4_addr . inet_proto . inet_service; flags dynamic; counter; size $record_size; }
+  set refused_other { type ipv4_addr . inet_proto; flags dynamic; counter; size $record_size; }
+  counter guest_ipv6 { }
+  counter guest_frames { }
+  chain guest_link {
+    type filter hook ingress device "$tap" priority -500; policy accept;
+    meta protocol ip6 counter name "guest_ipv6" drop
+    meta protocol != { ip, arp } counter name "guest_frames" drop
+  }
+  chain guest_dns {
+    type nat hook prerouting priority -100; policy accept;
+    iifname "$tap" ip daddr $host_ip meta l4proto { udp, tcp } th dport 53 redirect to :$dns_port
+  }
+  chain guest_in {
+    type filter hook input priority -10; policy accept;
+    iifname "$tap" ip daddr $host_ip meta l4proto { udp, tcp } th dport $dns_port accept
+    iifname "$tap" meta l4proto { tcp, udp } update @refused { ip daddr . meta l4proto . th dport }
+    iifname "$tap" meta l4proto != { tcp, udp } update @refused_other { ip daddr . meta l4proto }
+    iifname "$tap" drop
+  }
+  chain guest_out {
+    type filter hook forward priority -10; policy accept;
+    oifname "$tap" ct state established,related accept
+    oifname "$tap" drop
+    iifname "$tap" ip daddr @never meta l4proto { tcp, udp } update @refused { ip daddr . meta l4proto . th dport }
+    iifname "$tap" ip daddr @never meta l4proto != { tcp, udp } update @refused_other { ip daddr . meta l4proto }
+    iifname "$tap" ip daddr @never drop
+    iifname "$tap" meta l4proto tcp ip daddr @allowed ct state new update @passed { ip daddr . meta l4proto . th dport }
+    iifname "$tap" meta l4proto tcp ip daddr @allowed accept
+    iifname "$tap" meta l4proto { tcp, udp } update @refused { ip daddr . meta l4proto . th dport }
+    iifname "$tap" meta l4proto != { tcp, udp } update @refused_other { ip daddr . meta l4proto }
+    iifname "$tap" drop
+  }
+  chain guest_nat {
+    type nat hook postrouting priority 100; policy accept;
+    ip saddr $guest_ip oifname != "$tap" masquerade
+  }
+}
+NFT
+  net_up=1
+  sudo ip link del "$tap" 2> /dev/null || true
+  { sudo ip tuntap add dev "$tap" mode tap user "$jail_uid" group "$jail_gid" &&
+    { sudo sysctl -qw "net.ipv6.conf.$tap.disable_ipv6=1" 2> /dev/null || true; } &&
+    sudo ip addr add "$host_ip/30" dev "$tap" && sudo ip link set "$tap" up &&
+    sudo sysctl -qw net.ipv4.ip_forward=1; } > "$work/net.err" 2>&1 \
+    || blocked "could not set up the network boundary: the tap $tap could not be made: $(head -c 300 "$work/net.err" | tr '\n' ' ')"
+  sudo nft -f "$work/qare_vm.nft" > "$work/net.err" 2>&1 \
+    || blocked "could not set up the network boundary: the nftables table could not be made: $(head -c 300 "$work/net.err" | tr '\n' ' ')"
+  # Addresses a profile declares as themselves are let through from the start.
+  while IFS= read -r address; do
+    [[ "$address" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || continue
+    sudo nft add element inet qare_vm allowed "{ $address }" > "$work/net.err" 2>&1 \
+      || blocked "could not set up the network boundary: the declared address $address could not be let through: $(head -c 300 "$work/net.err" | tr '\n' ' ')"
+  done < <(jq -r '.addresses[].address' "$policy_file")
+  # The runner's docker drops what it does not know in its forward chain, so
+  # the guest's traffic, already held by qare's table, is accepted there.
+  if sudo iptables -n -L DOCKER-USER > /dev/null 2>&1; then fw_chain=DOCKER-USER
+  elif [ "$(sudo iptables -S FORWARD 2> /dev/null | head -1)" = "-P FORWARD DROP" ]; then fw_chain=FORWARD; fi
+  if [ -n "$fw_chain" ]; then
+    { sudo iptables -I "$fw_chain" 1 -i "$tap" -j ACCEPT &&
+      sudo iptables -I "$fw_chain" 1 -o "$tap" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT; } > "$work/net.err" 2>&1 \
+      || blocked "could not set up the network boundary: docker's forward chain would not take the tap: $(head -c 300 "$work/net.err" | tr '\n' ' ')"
+  fi
+  # The resolver: qare's own code, from the flavour image, on the runner's
+  # network, as the runner's user, with nothing mounted but the policy and
+  # the directory its record goes to. It asks before it hands out an
+  # address; the loop below lets the address through, then answers.
+  mkdir -p "$out/dns"
+  cp "$policy_file" "$out/policy.json"
+  mkfifo "$work/dns.in"
+  allow_loop() {
+    local line address
+    while IFS= read -r line; do
+      case "$line" in
+        ready) : > "$work/dns.ready" ;;
+        allow\ *)
+          address="${line#allow }"
+          if [[ "$address" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] && sudo nft add element inet qare_vm allowed "{ $address }" 2>> "$work/allow.err"; then
+            echo "ok $address"
+          else
+            echo "no $address"
+          fi
+          ;;
+      esac
+    done
+  }
+  max_lookups=()
+  [ -z "${QARE_VM_MAX_LOOKUPS:-}" ] || max_lookups=(--max-lookups "$QARE_VM_MAX_LOOKUPS")
+  docker run -i --rm --name "$dns_name" --network host -u "$(id -u):$(id -g)" -e HOME=/tmp \
+    -v "$out/policy.json:/qare-vm/policy.json:ro" -v "$out/dns:/qare-vm/dns" \
+    "$image" qare boundary dns --listen "$host_ip:$dns_port" --policy /qare-vm/policy.json --record /qare-vm/dns/dns.json "${max_lookups[@]}" \
+    < "$work/dns.in" 2> "$out/dns.log" | allow_loop > "$work/dns.in" &
+  dns_pid=$!
+  waited=0
+  until [ -f "$work/dns.ready" ]; do
+    waited=$((waited + 1))
+    if [ "$waited" -gt 300 ]; then
+      blocked "could not set up the network boundary: the resolver did not start: $(tail -n 3 "$out/dns.log" 2> /dev/null | tr '\n' ' ')"
+    fi
+    sleep 0.1
+  done
+  net_config=',
+  "network-interfaces": [{"iface_id": "eth0", "guest_mac": "06:00:c6:12:fa:02", "host_dev_name": "'"$tap"'"}]'
+  boot_net=" qare.net=$guest_ip/30,$host_ip"
+  mark net_s "$(since "$step")"
+fi
+
 # The chroot the jailer starts Firecracker in holds the kernel, the disks and
 # the configuration, and nothing else of the runner's.
 root="$base/firecracker/$id/root"
@@ -323,7 +517,7 @@ cat > "$work/vm.json" <<EOF
 {
   "boot-source": {
     "kernel_image_path": "/vmlinux",
-    "boot_args": "console=ttyS0 reboot=k panic=-1 quiet ro init=/sbin/qare-agent qare.mode=run"
+    "boot_args": "console=ttyS0 reboot=k panic=-1 quiet ro init=/sbin/qare-agent qare.mode=run$boot_net"
   },
   "drives": [
     {"drive_id": "root", "path_on_host": "/rootfs.img", "is_root_device": true, "is_read_only": true},
@@ -332,7 +526,7 @@ cat > "$work/vm.json" <<EOF
     {"drive_id": "inputs", "path_on_host": "/inputs.img", "is_root_device": false, "is_read_only": false},
     {"drive_id": "output", "path_on_host": "/output.img", "is_root_device": false, "is_read_only": false}
   ],
-  "machine-config": {"vcpu_count": $vcpus, "mem_size_mib": $mem_mib}
+  "machine-config": {"vcpu_count": $vcpus, "mem_size_mib": $mem_mib}$net_config
 }
 EOF
 if ! { sudo mkdir -p "$root" &&
@@ -395,7 +589,21 @@ for key in docker_s loaded_s run_started_s run_s written_s; do
 done
 
 monitor_exit="$(grep -a 'QARE-VM-HOST monitor_exit ' "$console" | tail -1 | sed 's/.*monitor_exit //' | tr -d '\r')"
-[ "$(value net)" = none ] || blocked "ran with a network interface in the guest ($(value net)), which the VM is not given before the network boundary of phase 4" console
+# The runner's records of what left the VM, read once it has stopped: the
+# resolver is asked to stop and writes its last record (one that died first
+# left a record that says so, or none), then the firewall's sets are read.
+if [ -n "$policy_file" ]; then
+  if [ "$(docker inspect -f '{{.State.Running}}' "$dns_name" 2> /dev/null)" = true ]; then
+    docker stop -t 10 "$dns_name" > /dev/null 2>&1 || true
+  fi
+  docker rm -f "$dns_name" > /dev/null 2>&1 || true
+  wait "$dns_pid" 2> /dev/null || true
+  sudo nft --json list table inet qare_vm > "$out/firewall.json" 2> "$work/net.err" || rm -f "$out/firewall.json"
+  net_down
+  [ "$(value net)" = eth0 ] || blocked "ran with the guest's network as $(value net), not the one interface the runner attached" console
+else
+  [ "$(value net)" = none ] || blocked "ran with a network interface in the guest ($(value net)), which it was not given" console
+fi
 if [ "$(value exit)" != 0 ]; then
   if [ "$monitor_exit" = 124 ] || [ "$monitor_exit" = 137 ]; then
     blocked "stopped the run: it outlived its budget of ${run_budget_s} seconds inside the VM; its console is in the evidence" console
@@ -411,8 +619,15 @@ fi
 step="$(now)"
 sudo chown "$(id -u):$(id -g)" "$root/output.img" || blocked "could not read the output disk back" console
 if [ -d "$workspace/evidence" ] || [ -L "$workspace/evidence" ]; then rm -rf "$workspace/evidence"; fi
-collected="$(host_run -v "$root/output.img:/qare-vm/output.img:ro" -v "$record:/qare-vm/images.json:ro" "$image" qare boundary collect \
-  --output /qare-vm/output.img --evidence "$workspace/evidence" --images /qare-vm/images.json \
+network_args=() network_mounts=()
+if [ -n "$policy_file" ]; then
+  network_mounts=(-v "$out/policy.json:/qare-vm/policy.json:ro")
+  network_args=(--policy /qare-vm/policy.json)
+  if [ -f "$out/dns/dns.json" ]; then network_mounts+=(-v "$out/dns/dns.json:/qare-vm/dns.json:ro"); network_args+=(--dns /qare-vm/dns.json); fi
+  if [ -f "$out/firewall.json" ]; then network_mounts+=(-v "$out/firewall.json:/qare-vm/firewall.json:ro"); network_args+=(--firewall /qare-vm/firewall.json); fi
+fi
+collected="$(host_run -v "$root/output.img:/qare-vm/output.img:ro" -v "$record:/qare-vm/images.json:ro" "${network_mounts[@]}" "$image" qare boundary collect \
+  --output /qare-vm/output.img --evidence "$workspace/evidence" --images /qare-vm/images.json "${network_args[@]}" \
   --monitor firecracker --monitor-version "$monitor_version" --vm-image "$vm_image")"
 mark collect_s "$(since "$step")"
 ok="$(jq -r '.ok' <<< "$collected" 2> /dev/null)"
@@ -427,7 +642,17 @@ code="$(jq -r '.exit' <<< "$collected")"
   echo "| | |"
   echo "| --- | --- |"
   echo "| Guest image | \`$vm_image\` |"
-  echo "| Monitor | Firecracker $monitor_version under its jailer, uid $jail_uid, $vcpus vCPUs, $mem_mib MiB, no network interface |"
+  if [ -n "$policy_file" ]; then
+    echo "| Monitor | Firecracker $monitor_version under its jailer, uid $jail_uid, $vcpus vCPUs, $mem_mib MiB, one tap held to the allow list by address |"
+    echo "| Allow list | $(jq -r '[(.allowed[] | "`\(.host)`"), (.addresses[] | "`\(.address)`")] | if length == 0 then "nothing: no name resolves and no connection leaves" else join(", ") end' "$out/policy.json") |"
+    if [ -f "$workspace/evidence/boundary.json" ]; then
+      echo "| Lookups and connections | $(jq -r '"\(.lookups | length) names looked up, \(.connections | length) connections tried"' "$workspace/evidence/boundary.json" 2> /dev/null) |"
+      jq -r '(.refused // [])[] | "| Refused | `refused: undeclared destination from the VM: \(.)` |"' "$workspace/evidence/boundary.json" 2> /dev/null
+      jq -r '(.incomplete // [])[] | "| Record not whole | \(.) |"' "$workspace/evidence/boundary.json" 2> /dev/null
+    fi
+  else
+    echo "| Monitor | Firecracker $monitor_version under its jailer, uid $jail_uid, $vcpus vCPUs, $mem_mib MiB, no network interface |"
+  fi
   echo "| Images handed in | $(jq -r '[.images[] | select(.handedIn) | "`\(.ref)`"] | if length == 0 then "none beside the flavour image" else join(", ") end' "$record") |"
   jq -r '.images[] | select(.handedIn | not) | "| Not handed in | `\(.ref)` (\(.for | join("; "))): \(.reason) |"' "$record"
   jq -r '.unresolved[] | "| Not known before the build | \(.for): \(.reason) |"' "$record"
