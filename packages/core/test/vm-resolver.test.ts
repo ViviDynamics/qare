@@ -1,6 +1,5 @@
-import { createSocket } from 'node:dgram'
-import { connect } from 'node:net'
 import { expect, test } from 'vitest'
+import { askTcp, askUdp } from './vm-sockets.js'
 import { BoundaryResolver, boundaryPolicyOf, startResolverServers, validateProfileConfig, type UpstreamAnswer } from '../src/index.js'
 
 const policy = boundaryPolicyOf([
@@ -165,28 +164,9 @@ test('the resolver answers over UDP and TCP on the address it is given (#314)', 
   const { resolver } = harness()
   const servers = await startResolverServers(resolver, { host: '127.0.0.1', port: 0 })
   try {
-    const udp = await new Promise<Buffer>((done, fail) => {
-      const socket = createSocket('udp4')
-      socket.once('message', (message) => (socket.close(), done(message)))
-      socket.once('error', fail)
-      socket.send(query('registry.example.org'), servers.udpPort, '127.0.0.1')
-    })
+    const udp = await askUdp(servers.udpPort, query('registry.example.org'))
     expect(readReply(udp).addresses).toEqual(['93.184.215.14', '93.184.215.15'])
-    const tcp = await new Promise<Buffer>((done, fail) => {
-      const socket = connect(servers.tcpPort, '127.0.0.1')
-      const message = query('exfil.example.net', 1, 7)
-      const framed = Buffer.concat([Buffer.from([message.length >> 8, message.length & 0xff]), message])
-      let got = Buffer.alloc(0)
-      socket.on('data', (chunk) => {
-        got = Buffer.concat([got, chunk])
-        if (got.length >= 2 && got.length >= 2 + got.readUInt16BE(0)) {
-          socket.end()
-          done(got.subarray(2, 2 + got.readUInt16BE(0)))
-        }
-      })
-      socket.once('error', fail)
-      socket.write(framed)
-    })
+    const tcp = await askTcp(servers.tcpPort, query('exfil.example.net', 1, 7))
     expect(readReply(tcp)).toMatchObject({ id: 7, rcode: 3 })
   } finally {
     await servers.close()

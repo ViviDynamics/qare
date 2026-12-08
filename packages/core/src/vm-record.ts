@@ -143,6 +143,7 @@ export function boundaryRecordOf(opts: { policy: BoundaryPolicy; resolver: Resol
     if (resolver.capped === true) incomplete.push("the resolver's record reached its bound")
     incomplete.push(...(resolver.problems ?? []))
     if (!resolver.complete && resolver.capped !== true && (resolver.problems ?? []).length === 0) incomplete.push("the resolver's record says it is not whole")
+    if (resolver.stopped === false) incomplete.push('the resolver died before the VM stopped: its record ends where it died')
   }
   if (firewall === undefined) incomplete.push("the firewall's record could not be read")
   else for (const full of firewall.full) incomplete.push(`the firewall's record of ${full.set} reached its bound of ${full.size}`)

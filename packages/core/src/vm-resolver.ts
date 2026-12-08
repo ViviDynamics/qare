@@ -45,6 +45,11 @@ export interface ResolverRecord {
   problems?: string[]
   /** Whether the record holds every lookup the VM made: the run is blocked on one that does not. */
   complete: boolean
+  /**
+   * Whether the resolver stopped when asked, after the VM, and wrote this
+   * last. A record it was still adding to when it died says `false`.
+   */
+  stopped?: boolean
 }
 
 export interface ResolverDeps {
@@ -216,11 +221,12 @@ export interface ResolverServers {
 }
 
 /** The resolver on UDP and TCP at one address, as the guest's DNS server. */
-export async function startResolverServers(resolver: BoundaryResolver, at: { host: string; port: number }): Promise<ResolverServers> {
+export async function startResolverServers(resolver: BoundaryResolver, at: { host: string; port: number }, onAnswer: () => void = () => {}): Promise<ResolverServers> {
   const udp: Socket = createSocket('udp4')
   udp.on('message', (message, from) => {
     void resolver.answer(message).then((answer) => {
       if (answer !== undefined) udp.send(answer, from.port, from.address)
+      onAnswer()
     })
   })
   await new Promise<void>((done, fail) => {
@@ -237,6 +243,7 @@ export async function startResolverServers(resolver: BoundaryResolver, at: { hos
         const message = buffered.subarray(2, 2 + buffered.readUInt16BE(0))
         buffered = buffered.subarray(2 + message.length)
         void resolver.answer(Buffer.from(message)).then((answer) => {
+          onAnswer()
           if (answer === undefined || socket.destroyed) return
           socket.write(Buffer.concat([Buffer.from([answer.length >> 8, answer.length & 0xff]), answer]))
         })

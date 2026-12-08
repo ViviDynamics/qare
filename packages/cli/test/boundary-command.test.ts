@@ -2,9 +2,11 @@ import { existsSync, readdirSync } from 'node:fs'
 import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
 import { expect, test } from 'vitest'
 import { main } from '../src/index.js'
 import type { Writer } from '../src/index.js'
+import { ask, fakeUpstream, freePort } from './boundary-sockets.js'
 
 // The runner's side of the VM boundary (#314, ADR-0014): what the execute job
 // runs outside the VM, in the flavour image, with no network.
@@ -116,4 +118,78 @@ test('qare boundary collect takes the runner\'s image record, and refuses one it
   const out = capture()
   expect(await main([...args, '--images', join(dir, 'images.json')], out.writer, capture().writer)).toBe(0)
   expect(JSON.parse(out.lines.join(''))).toEqual({ ok: false, reason: 'the guest wrote no evidence stream to its output disk' })
+})
+
+// Phase 4: the allow list, and the resolver that holds the VM's lookups to it.
+const OUTBOUND = `${COMMAND_BOOT}outbound:\n  hosts: [registry.example.org]\n`
+
+test('qare boundary policy prints the allow list of the profiles the job executes, writing nothing (#314)', async () => {
+  const { dir, runArgs } = await repo(OUTBOUND)
+  const out = capture()
+  expect(await main(['boundary', 'policy', ...runArgs], out.writer, capture().writer)).toBe(0)
+  const policy = JSON.parse(out.lines.join(''))
+  expect(policy).toMatchObject({ schemaVersion: '1', allowed: [{ host: 'registry.example.org', from: [`outbound.hosts (${join(dir, '.qa')})`] }], stubs: [], addresses: [] })
+  expect(policy.refuse).toBeUndefined()
+  expect(existsSync(join(dir, 'evidence'))).toBe(false)
+  // A profile that needs hardware virtualisation cannot have the VM.
+  const emulator = await repo(`${COMMAND_BOOT}requires: { virtualisation: true }\n`)
+  const refused = capture()
+  expect(await main(['boundary', 'policy', ...emulator.runArgs], refused.writer, capture().writer)).toBe(0)
+  expect(JSON.parse(refused.lines.join('')).refuse).toContain('execute-vm: off')
+})
+
+test('qare boundary dns answers from the allow list, lets each address through before it hands it out, and writes its record when it stops (#314)', async () => {
+  const { dir, runArgs } = await repo(OUTBOUND)
+  const policyOut = capture()
+  await main(['boundary', 'policy', ...runArgs], policyOut.writer, capture().writer)
+  await writeFile(join(dir, 'policy.json'), policyOut.lines.join(''))
+  const upstream = await fakeUpstream({ 'registry.example.org': ['93.184.215.14', '169.254.169.254'] })
+  const port = await freePort()
+  const stdin = new PassThrough()
+  const said: string[] = []
+  let ready: () => void = () => {}
+  const listening = new Promise<void>((done) => (ready = done))
+  const out: Writer = {
+    write: (chunk) => {
+      for (const line of chunk.split('\n').filter((entry) => entry !== '')) {
+        said.push(line)
+        if (line === 'ready') ready()
+        // The runner's side: the address is let through, and only then answered.
+        if (line.startsWith('allow ')) stdin.write(`ok ${line.slice(6)}\n`)
+      }
+      return true
+    },
+  }
+  const record = join(dir, 'dns.json')
+  const running = main(['boundary', 'dns', '--listen', `127.0.0.1:${port}`, '--policy', join(dir, 'policy.json'), '--record', record, '--upstream', `127.0.0.1:${upstream.port}`], out, capture().writer, {}, stdin)
+  try {
+    await listening
+    expect(await ask(port, 'registry.example.org')).toEqual({ rcode: 0, addresses: ['93.184.215.14'] })
+    expect(await ask(port, 'exfil.example.net')).toEqual({ rcode: 3, addresses: [] })
+    expect(said).toEqual(['ready', 'allow 93.184.215.14'])
+    expect(upstream.asked).toEqual(['registry.example.org'])
+    // While it runs, its record says it has not stopped.
+    expect(JSON.parse(await readFile(record, 'utf8')).stopped).toBe(false)
+  } finally {
+    stdin.write('stop\n')
+    expect(await running).toBe(0)
+    await upstream.close()
+  }
+  const written = JSON.parse(await readFile(record, 'utf8'))
+  expect(written).toMatchObject({ schemaVersion: '1', complete: true, stopped: true })
+  expect(written.lookups).toEqual([
+    { name: 'registry.example.org', type: 'A', allowed: true, entry: 'registry.example.org', addresses: ['93.184.215.14'], withheld: ['169.254.169.254'], count: 1 },
+    { name: 'exfil.example.net', type: 'A', allowed: false, count: 1 },
+  ])
+})
+
+test('qare boundary collect with a policy blocks when the resolver left no record (#314)', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'qare-boundary-network-'))
+  await writeFile(join(dir, 'output.img'), Buffer.alloc(16384))
+  await writeFile(join(dir, 'policy.json'), '{"schemaVersion":"2"}')
+  const args = ['boundary', 'collect', '--output', join(dir, 'output.img'), '--evidence', join(dir, 'evidence'), '--monitor', 'firecracker', '--monitor-version', 'v1.18.0', '--vm-image', 'qare-vm:ci']
+  // A policy that cannot be read is an invocation error, never an empty list.
+  const err = capture()
+  expect(await main([...args, '--policy', join(dir, 'policy.json')], capture().writer, err.writer)).toBe(4)
+  expect(err.lines.join('')).toContain('boundary policy')
 })

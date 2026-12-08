@@ -111,6 +111,7 @@ test('a resolver record that is missing, cut or not whole, and a firewall set at
     'the firewall did not take 1.2.3.4',
   ])
   expect(boundaryRecordOf({ policy, resolver: resolver([]), firewall: undefined }).incomplete).toEqual(["the firewall's record could not be read"])
+  expect(boundaryRecordOf({ policy, resolver: resolver([], { stopped: false }), firewall }).incomplete).toEqual(['the resolver died before the VM stopped: its record ends where it died'])
   const full = parseFirewallRecord(table({ passed: [elem(['93.184.215.14', 'tcp', 443], 1)] }, undefined, 1))
   expect(boundaryRecordOf({ policy, resolver: resolver([]), firewall: full }).incomplete).toEqual(["the firewall's record of passed reached its bound of 1"])
 })
