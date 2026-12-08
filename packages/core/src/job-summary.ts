@@ -1,5 +1,6 @@
 import { cellSpan, postedCriterionCell, renderReport } from './evidence.js'
 import type { Plan, PlanCheck } from './plan.js'
+import { OUT_OF_REACH, isReachClass } from './reach.js'
 import { redactText } from './redact.js'
 import type { RunResult } from './result.js'
 
@@ -34,7 +35,7 @@ export function renderPlanSummary(plan: Plan): string {
     '| --- | --- | --- | --- |',
     ...criteria.map((criterion, index) => {
       if ('unplannable' in criterion)
-        return `| ${index + 1} | ${postedCriterionCell(criterion)} | none: unplannable | ${cellSpan(redact(criterion.unplannable))} |`
+        return `| ${index + 1} | ${postedCriterionCell(criterion)} | none: ${isReachClass(criterion.unplannableClass) ? `${OUT_OF_REACH} (${criterion.unplannableClass})` : 'unplannable'} | ${cellSpan(redact(criterion.unplannable))} |`
       const checks = criterion.checks.map((check) => `${checkKind(check)} ${cellSpan(redact(check.name))}`).join(', ')
       return `| ${index + 1} | ${postedCriterionCell(criterion)} | ${checks} | ${cellSpan(redact(criterion.proofNote ?? ''))} |`
     }),

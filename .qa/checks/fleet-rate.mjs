@@ -105,7 +105,7 @@ if (check === 'config') {
   for (const one of runs) show('run', `${one.runId} at ${one.recordedAt}, pull request ${one.pr ?? 'none'}, ${JSON.stringify(one.counts)}`)
   const rate = core.fleetRateOf(runs, WINDOW, TARGET)
   show('rate', rate)
-  assert.deepEqual(rate, { window: WINDOW, pullRequests: 2, criteria: 8, decided: 7, withoutPullRequest: 1, withoutCriteria: 1, target: { ...TARGET, status: 'met' } })
+  assert.deepEqual(rate, { window: WINDOW, pullRequests: 2, criteria: 8, decided: 7, outOfReach: 0, withoutPullRequest: 1, withoutCriteria: 1, target: { ...TARGET, status: 'met' } })
   const page = core.renderFleetReport([{ repository: 'acme/web', ledger: 'absent', runs: [], issues: { regression: [], environment: [], failure: [] }, rate }], '2026-12-16T00:00:00.000Z')
   for (const line of page.split('\n').filter((line) => line.includes('proven or failed') || line.startsWith('- Proven or failed') || line.startsWith('- Target') || line.startsWith('| `acme/web`'))) show('page', line)
 } else if (check === 'target') {

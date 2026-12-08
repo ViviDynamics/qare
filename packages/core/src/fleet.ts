@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { isRunMetricsRecord } from './metrics.js'
-import { ratePercent, type FleetRate, type FleetRun, type FleetTarget, type FleetWindow } from './rate.js'
+import { outOfReachOf, outOfReachTotal, ratePercent, reachableRateText, type FleetRate, type FleetRun, type FleetTarget, type FleetWindow } from './rate.js'
 import type { SweepClassification } from './sweep.js'
 
 export { fleetRateOf, inFleetWindow, latestRunPerPullRequest, ratePercent } from './rate.js'
@@ -226,7 +226,7 @@ export function fleetRunOf(input: unknown): FleetRun | undefined {
   const record = input as unknown as Record<string, unknown>
   const recorded = Date.parse(input.recordedAt)
   if (!Number.isFinite(recorded)) return undefined
-  const criteria = record.criteria as { counts?: unknown } | undefined
+  const criteria = record.criteria as { counts?: unknown; selected?: unknown } | undefined
   const counts: Record<string, number> = {}
   let incomplete = typeof criteria?.counts !== 'object' || criteria.counts === null || Array.isArray(criteria.counts)
   if (!incomplete)
@@ -235,6 +235,8 @@ export function fleetRunOf(input: unknown): FleetRun | undefined {
       else incomplete = true
     }
   const pr = (record.context as { pr?: unknown } | undefined)?.pr
+  // Counted from the reasons the record keeps, as the standing report counts them (#546).
+  const outOfReach = outOfReachTotal(outOfReachOf(criteria?.selected))
   // The moment is written back as the harness writes one, so nothing of the record's own text rides in on it.
   return {
     runId: input.runId,
@@ -243,6 +245,7 @@ export function fleetRunOf(input: unknown): FleetRun | undefined {
     ...(typeof pr === 'number' && Number.isInteger(pr) && pr > 0 ? { pr } : {}),
     counts,
     ...(incomplete ? { countsIncomplete: true as const } : {}),
+    ...(outOfReach === 0 ? {} : { outOfReach }),
   }
 }
 
@@ -333,6 +336,14 @@ function rateCell(rate: FleetRate | Unread | undefined): string {
   return rate.target === undefined ? share : `${share} (${TARGET_STATUS[rate.target.status]})`
 }
 
+/** The rate within a pull request's reach (#546), as a whole percentage, beside the rate as today. */
+function reachableCell(rate: FleetRate | Unread | undefined): string {
+  if (rate === undefined) return ''
+  if (isUnread(rate)) return 'unread'
+  const reachable = rate.criteria - rate.outOfReach
+  return reachable <= 0 ? 'none counted' : `${Math.floor((rate.decided * 100) / reachable)}%`
+}
+
 /** The rate's lines in a repository's detail: what it is, what it rests on, and the target. */
 function rateLines(rate: FleetRate | Unread): string[] {
   if (isUnread(rate)) return [`- Proven or failed: could not be read: ${code(rate.unread)}`]
@@ -344,6 +355,7 @@ function rateLines(rate: FleetRate | Unread): string[] {
   ]
   const lines = [
     `- Proven or failed ${window}: ${share}, over ${plural(rate.pullRequests, 'pull request', 'pull requests')}, counting the latest run of each${left.length === 0 ? '' : `; ${left.join(' and ')} left out`}.`,
+    `- Proven or failed within a pull request's reach ${window}: ${reachableRateText(rate)}.`,
   ]
   const target = rate.target
   if (target !== undefined) {
@@ -378,10 +390,10 @@ export function renderFleetReport(states: FleetRepositoryState[], at: string): s
     '',
     ...(rated
       ? [
-          "Proven or failed is the share of criteria that ended proven or failed rather than unverified, over the window, counting each pull request's latest run once. It is not the standing report's all-time rate, which counts every run ever recorded; its rate over its last 30 days is counted this way.",
+          "Proven or failed is the share of criteria that ended proven or failed rather than unverified, over the window, counting each pull request's latest run once. It is not the standing report's all-time rate, which counts every run ever recorded; its rate over its last 30 days is counted this way. Within a pull request's reach is the same share with the criteria only CI, a release, a deployment, something after the merge or the process can show left out: they stay unverified, and are counted apart.",
           '',
-          '| repository | latest run | open regressions | ledger | coverage | stale | proven or failed | needs attention |',
-          '| --- | --- | --- | --- | --- | --- | --- | --- |',
+          "| repository | latest run | open regressions | ledger | coverage | stale | proven or failed | within a pull request's reach | needs attention |",
+          '| --- | --- | --- | --- | --- | --- | --- | --- | --- |',
         ]
       : ['| repository | latest run | open regressions | ledger | coverage | stale | needs attention |', '| --- | --- | --- | --- | --- | --- | --- |']),
   ]
@@ -393,7 +405,7 @@ export function renderFleetReport(states: FleetRepositoryState[], at: string): s
     const coverage = isUnread(state.ledger) || state.ledger === 'absent' ? '' : coverageOf(state.ledger) === undefined ? '' : `${coverageOf(state.ledger)}%`
     const stale = isUnread(state.ledger) || state.ledger === 'absent' ? '' : String(state.ledger.stale.length)
     const needs = mine === 0 ? 'no' : `yes (${mine})`
-    lines.push(`| ${code(state.repository)} | ${run} | ${regressions} | ${ledger} | ${coverage} | ${stale} |${rated ? ` ${rateCell(state.rate)} |` : ''} ${needs} |`)
+    lines.push(`| ${code(state.repository)} | ${run} | ${regressions} | ${ledger} | ${coverage} | ${stale} |${rated ? ` ${rateCell(state.rate)} | ${reachableCell(state.rate)} |` : ''} ${needs} |`)
   }
   for (const state of sorted) {
     lines.push('', `## ${code(state.repository)}`, '')

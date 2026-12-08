@@ -420,7 +420,7 @@ test("with a window, every run record in it is read and each pull request's late
   const config = parseFleetConfig({ repositories: ['acme/pilot'], runs: 2, window: WINDOW, target: TARGET })
   const report = await buildFleetReport(config, clients({ 'acme/pilot': pilot }), { now: NOW })
 
-  expect(report.states[0]?.rate).toEqual({ window: WINDOW, pullRequests: 3, criteria: 8, decided: 7, withoutPullRequest: 0, withoutCriteria: 0, target: { ...TARGET, status: 'met' } })
+  expect(report.states[0]?.rate).toEqual({ window: WINDOW, pullRequests: 3, criteria: 8, decided: 7, outOfReach: 0, withoutPullRequest: 0, withoutCriteria: 0, target: { ...TARGET, status: 'met' } })
   // The runs shown are still the latest few, whatever the window.
   const runs = report.states[0]?.runs
   expect(Array.isArray(runs) ? runs.map((run) => run.runId) : runs).toEqual(['pr-6', 'pr-5'])
@@ -477,7 +477,7 @@ test('a run recorded in the window and published days later still counts, and on
   commitFiles(pilot, 'qa-assets', files)
   const config = parseFleetConfig({ repositories: ['acme/pilot'], runs: 1, window: WINDOW })
   const report = await buildFleetReport(config, clients({ 'acme/pilot': pilot }), { now: NOW })
-  expect(report.states[0]?.rate).toEqual({ window: WINDOW, pullRequests: 2, criteria: 6, decided: 5, withoutPullRequest: 0, withoutCriteria: 0 })
+  expect(report.states[0]?.rate).toEqual({ window: WINDOW, pullRequests: 2, criteria: 6, decided: 5, outOfReach: 0, withoutPullRequest: 0, withoutCriteria: 0 })
 
   // A file published after the window that is not a record may be a late run of the window's: never skipped.
   const late = await fakeRepo()

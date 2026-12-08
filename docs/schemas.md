@@ -33,7 +33,7 @@ that can settle it or to a reason it cannot be planned.
   "usage": { "inputTokens": 900, "outputTokens": 120 },
   "criteria": [
     { "id": "...", "text": "...", "checks": [ { "kind": "command", "name": "...", "...": "..." } ] },
-    { "id": "...", "text": "...", "unplannable": "why this criterion cannot be planned" }
+    { "id": "...", "text": "...", "unplannable": "why this criterion cannot be planned", "unplannableClass": "release" }
   ]
 }
 ```
@@ -50,6 +50,7 @@ that can settle it or to a reason it cannot be planned.
 | `text` | criterion | required, non-empty string |
 | `checks` | planned criterion | required array, at least one check; mutually exclusive with `unplannable` |
 | `unplannable` | criterion | non-empty reason string; mutually exclusive with `checks` |
+| `unplannableClass` | unplannable criterion | optional (#546): `"ci"`, `"release"`, `"deployment"`, `"after-merge"`, `"process"` or `"gap"`; anything else is refused, and so is a class on a criterion with checks. Absent is `"gap"`. The first five are outside a pull request's reach: the criterion stays unverified, and is counted apart |
 | `kind` | check | required: `"command"`, `"flow"`, `"visual"`, `"mail"`, `"tool"` or `"a11y"` |
 | `name` | check | required, non-empty string |
 | `inferred` | check | optional boolean; `true` marks a check the model derived without the criterion naming it |

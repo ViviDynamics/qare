@@ -106,6 +106,11 @@ What ingest cannot infer, no matter how the words are arranged:
  on the source that stated it, linking this guide.
 - **It cannot judge model-only claims.** A criterion whose evidence only a
  model could produce is unplannable, because the executing job runs no model.
+- **It cannot reach past the pull request.** A criterion only real CI, a
+ release, a deployment, a later run or pull request, or the pull request's own
+ text can show is unverified on every pull request run (#546). It is counted
+ outside a pull request's reach, never proven. Keep it in the issue's
+ done-when list, outside the acceptance criteria.
 - **It cannot match reworded duplicates.** "The payouts page shows the 1099
   notice" and "a host paid past the threshold sees the 1099 notice on the
   payouts page" hash differently, so a rewrite proposes a second entry unless
