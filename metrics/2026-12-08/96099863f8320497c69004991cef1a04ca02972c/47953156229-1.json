@@ -1,0 +1,88 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-08T00:28:04.965Z",
+  "runId": "pr-552",
+  "startedAt": "2026-12-08T00:26:34.738Z",
+  "finishedAt": "2026-12-08T00:26:58.630Z",
+  "wallMs": 23892,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-8309ec29f6e1a6e2",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-e5424bb577eeca08",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-e46da73b70dd2292",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-0610d61d7353d2a9",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-c155a7ca983ae8c7",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it: No check the executing job can run shows this. The criterion is about the behaviour of two model-driven skills (draft-criteria and review-criteria), which flag wording and suggest a done-when list. No declared command, flow, http or visual check runs a skill, and the executing job runs no model, so no check can produce that flagging. The skills' files are not among the declared run inputs, so a source grep of them is not available, and a grep of the skill text would show only that the text exists, not that the skill flags the wording. The related docs (docs/writing-criteria.md, docs/SPEC.md) are declared, but they describe the rule rather than the skills' behaviour, so checking them would not show what the criterion asks."
+      },
+      {
+        "id": "c-93d357f1a86cdbf9",
+        "outcome": "proven"
+      }
+    ],
+    "counts": {
+      "proven": 5,
+      "unverified": 1
+    }
+  },
+  "qareVersion": "2026.12.44",
+  "model": {
+    "plan": {
+      "inputTokens": 386145,
+      "outputTokens": 9120
+    },
+    "judge": {
+      "inputTokens": 481102,
+      "outputTokens": 6540
+    }
+  },
+  "context": {
+    "pr": 552
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-08T00:22:40Z",
+      "completedAt": "2026-12-08T00:23:52Z",
+      "wallMs": 72000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-08T00:23:54Z",
+      "completedAt": "2026-12-08T00:24:12Z",
+      "wallMs": 18000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-08T00:24:15Z",
+      "completedAt": "2026-12-08T00:26:02Z",
+      "wallMs": 107000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-08T00:26:04Z",
+      "completedAt": "2026-12-08T00:27:09Z",
+      "wallMs": 65000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-08T00:27:11Z",
+      "completedAt": "2026-12-08T00:28:07Z",
+      "wallMs": 56000
+    }
+  ]
+}
