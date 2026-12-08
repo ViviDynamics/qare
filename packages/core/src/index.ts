@@ -668,3 +668,5 @@ export type {
   ProvisionedArtefact,
 } from './provision.js'
 export { runSeed } from './seed.js'
+export { NEVER_RANGES, boundaryPolicyOf, decideName, ipv4Number, isNeverAddress, parseBoundaryPolicy } from './vm-policy.js'
+export type { BoundaryPolicy, NameDecision, PolicyAddress, PolicyHost, PolicyUnreachable } from './vm-policy.js'
