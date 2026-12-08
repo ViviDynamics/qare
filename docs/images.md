@@ -133,11 +133,13 @@ it has no `/dev/kvm`, no module loading, no `/dev/mem`, no network
 interface and a read-only root, and the boot fails if it says otherwise.
 
 The pipeline boots it when a caller sets `execute-vm: block` (#314, phases
-2 and 3; not offered to callers yet). The execute job, before anything of the
-guest runs:
+2 to 4; off by default). The execute job, before anything of the guest runs:
 
 1. refuses the run by name, writing a refused result and provisioning
-   nothing, when the runner is not Linux on x86_64 or has no `/dev/kvm`;
+   nothing, when the runner is not Linux on x86_64 or has no `/dev/kvm`, or
+   the flavour is android, whose emulator the guest cannot run (a profile
+   that requires virtualisation or an attached device is refused the same
+   way, from its allow list);
 2. resolves `qare-vm:<version>` (the release of the flavour image) to its
    digest, reads the provenance attestation the release attached to it in
    the registry, with the registry's anonymous pull token, and verifies it
@@ -189,15 +191,28 @@ the runner instead.
 
 Inside the guest the run is told its images were handed in
 (`QARE_IMAGES_HANDED_IN=1`), so the base side reads `base.image` from the
-guest's daemon instead of asking a registry it cannot reach. The guest still
-has no network interface: a build whose `RUN` step fetches from the
-internet fails, and the run is blocked naming the build and the step. A
-later phase gives the VM a network held to an allow list, with
-`outbound.hosts` for what a build or a suite fetches. An image pinned by
-digest is handed in at that digest and runs from it as a service's
-`image:`, but a Dockerfile `FROM` pinned by digest does not build in the
-guest yet: the build asks the image's registry for it even when the image
-is there, and the listing names it in `unresolvedImages`.
+guest's daemon instead of asking a registry it cannot reach. An image pinned
+by digest is handed in at that digest and runs from it as a service's
+`image:`. A Dockerfile base pinned by digest (`FROM`, `COPY --from`, `RUN
+--mount from=`) builds too (phase 4): BuildKit asks a base's registry
+whenever it is pinned by digest, even with the image in the daemon, so
+`qare-vm-run` also lays the images pinned by digest out as an OCI layout on
+the inputs disk (`/opt/qare-vm-images`, `QARE_IMAGES_LAYOUT`), and the
+compose boot inside the guest adds a build context of `oci-layout://` for
+each such base, named as the build names it. That override is the one way a
+boot inside the VM differs from a boot on a runner; a profile says nothing
+for it, and no registry joins the allow list.
+
+The guest's network (phase 4): with the allow list `qare boundary policy`
+derived (`--policy`), `qare-vm-run` makes a tap owned by the jailer's user,
+an nftables table (`inet qare_vm`) and the resolver (`qare boundary dns`,
+from the flavour image, on the runner's network as the runner's user), and
+attaches the tap as the guest's `eth0`, which the agent configures from
+`qare.net` on the kernel command line, IPv6 off, before docker starts. After
+the VM stops it stops the resolver, which writes its record, reads the
+table's sets, takes all of it down, and hands both records to `qare
+boundary collect` (docs/pipeline.md, "The VM boundary"). Without a policy
+the guest has no network interface, as in phases 2 and 3.
 
 CI's `vm-image` job runs qare's booted examples through the pipeline's own
 execute steps on the runner and inside a guest built from the tree, and
