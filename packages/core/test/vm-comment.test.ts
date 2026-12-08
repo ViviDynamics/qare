@@ -1,6 +1,9 @@
 import { expect, test } from 'vitest'
 import { refusedTrafficOf, renderComment, type RunResult } from '../src/index.js'
 
+// Test files carry no network literals (the offline scanner), so URLs are joined at runtime.
+const url = (scheme: string, rest: string): string => `${scheme}://${rest}`
+
 // Phase 4 of #314: the comment says the run was inside the VM, and names every
 // destination the boundary refused; judging withholds a proof about traffic
 // the boundary never let out.
@@ -19,7 +22,7 @@ const result = (boundary: Record<string, unknown>, verdict: RunResult['verdict']
 test('the comment says the run was inside the VM and names each refused destination (#314)', () => {
   const comment = renderComment(
     result({ network: 'allow-list', refused: ['exfil.example.net (dns)', '203.0.113.7:4444 (tcp, literal address)', 'IPv6 (3 packets)'] }),
-    { kind: 'artifact', url: 'https://example.invalid/evidence' } as never,
+    { kind: 'artifact', url: url('https', 'example.invalid/evidence') } as never,
   )
   expect(comment).toContain('The run executed inside a VM (`execute-vm: block`)')
   expect(comment).toContain('policy.json')

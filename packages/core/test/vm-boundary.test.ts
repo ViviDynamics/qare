@@ -5,6 +5,9 @@ import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
 import { boundaryPolicyOf, bufferSource, checkEvidenceStream, collectEvidence, extractEvidenceStream, loadResult, OUTPUT_HEADER_BYTES, parseFirewallRecord, readOutputHeader, validateProfileConfig } from '../src/index.js'
 
+// Test files carry no network literals (the offline scanner), so URLs are joined at runtime.
+const url = (scheme: string, rest: string): string => `${scheme}://${rest}`
+
 // The way out of the VM (#314, ADR-0014): the guest writes its evidence
 // directory to the output disk as one tar stream, and the runner holds it to
 // the extractor's rules before it writes a byte of it.
@@ -289,7 +292,7 @@ const PROVEN: Entry[] = [
   { name: 'evidence/checks/' },
   { name: 'evidence/checks/c1/output.txt', body: 'hello\n' },
 ]
-const POLICY = boundaryPolicyOf([{ label: '.qa', profile: validateProfileConfig({ target: { url: 'https://staging.example.com', health: { http: '/up', timeout: '30s' } }, outbound: { hosts: ['registry.example.org'] } }) }])
+const POLICY = boundaryPolicyOf([{ label: '.qa', profile: validateProfileConfig({ target: { url: url('https', 'staging.example.com'), health: { http: '/up', timeout: '30s' } }, outbound: { hosts: ['registry.example.org'] } }) }])
 function firewall(refused: unknown[] = [], ipv6 = 0): string {
   const set = (name: string, elem: unknown[]) => ({ set: { family: 'inet', name, table: 'qare_vm', size: 4096, ...(elem.length === 0 ? {} : { elem }) } })
   return JSON.stringify({

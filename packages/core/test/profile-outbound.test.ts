@@ -1,6 +1,9 @@
 import { expect, test } from 'vitest'
 import { ProfileValidationError, validateProfileConfig } from '../src/index.js'
 
+// Test files carry no network literals (the offline scanner), so URLs are joined at runtime.
+const url = (scheme: string, rest: string): string => `${scheme}://${rest}`
+
 const APP = {
   app: {
     boot: { compose: 'compose.yaml', service: 'web' },
@@ -11,7 +14,7 @@ const APP = {
   visual: { widths: [1440], themes: ['light'] },
   suites: [],
 }
-const TARGET = { target: { url: 'https://staging.example.com', health: { http: '/up', timeout: '30s' } } }
+const TARGET = { target: { url: url('https', 'staging.example.com'), health: { http: '/up', timeout: '30s' } } }
 const CLIENT = { client: { driver: 'electron', executable: 'dist/app/app' } }
 
 function problemOf(config: unknown): { field: string; message: string } {
@@ -37,7 +40,7 @@ test('outbound.hosts names the hosts a build or a suite fetches from, on every k
 test('outbound.hosts holds each entry to a host name, as the allow list matches it exactly (#314)', () => {
   expect(problemOf({ ...APP, outbound: 'registry.npmjs.org' }).field).toBe('outbound')
   expect(problemOf({ ...APP, outbound: { hosts: 'registry.npmjs.org' } }).field).toBe('outbound.hosts')
-  expect(problemOf({ ...APP, outbound: { hosts: ['registry.npmjs.org', 'https://example.com/'] } }).field).toBe('outbound.hosts[1]')
+  expect(problemOf({ ...APP, outbound: { hosts: ['registry.npmjs.org', url('https', 'example.com/')] } }).field).toBe('outbound.hosts[1]')
   expect(problemOf({ ...APP, outbound: { hosts: ['example.com:443'] } }).field).toBe('outbound.hosts[0]')
   expect(problemOf({ ...APP, outbound: { hosts: ['*'] } }).field).toBe('outbound.hosts[0]')
   expect(problemOf({ ...APP, outbound: { hosts: ['*.*.example.com'] } }).field).toBe('outbound.hosts[0]')

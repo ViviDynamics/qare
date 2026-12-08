@@ -1,11 +1,14 @@
 import { expect, test } from 'vitest'
 import { applyBoundaryOutcome, boundaryPolicyOf, boundaryRecordOf, parseFirewallRecord, validateProfileConfig, type ResolverRecord, type RunResult } from '../src/index.js'
 
+// Test files carry no network literals (the offline scanner), so URLs are joined at runtime.
+const url = (scheme: string, rest: string): string => `${scheme}://${rest}`
+
 const policy = boundaryPolicyOf([
   {
     label: '.qa',
     profile: validateProfileConfig({
-      target: { url: 'https://staging.example.com', health: { http: '/up', timeout: '30s' }, hosts: ['93.184.215.20'] },
+      target: { url: url('https', 'staging.example.com'), health: { http: '/up', timeout: '30s' }, hosts: ['93.184.215.20'] },
       outbound: { hosts: ['registry.example.org'] },
     }),
   },

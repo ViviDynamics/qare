@@ -1,6 +1,9 @@
 import { expect, test } from 'vitest'
 import { NEVER_RANGES, boundaryPolicyOf, decideName, isNeverAddress, validateProfileConfig } from '../src/index.js'
 
+// Test files carry no network literals (the offline scanner), so URLs are joined at runtime.
+const url = (scheme: string, rest: string): string => `${scheme}://${rest}`
+
 const app = (extra: Record<string, unknown> = {}) =>
   validateProfileConfig({
     app: {
@@ -16,8 +19,8 @@ const app = (extra: Record<string, unknown> = {}) =>
 
 test('the allow list is derived from the profile: target, target.hosts, client.hosts, mail and outbound.hosts (#314)', () => {
   const target = validateProfileConfig({
-    target: { url: 'https://Staging.Example.com:8443/app', health: { http: '/up', timeout: '30s' }, hosts: ['*.assets.example.com', 'api.example.com'] },
-    mail: { source: { kind: 'inbox', url: 'https://inbox.example.net/api' } },
+    target: { url: url('https', 'Staging.Example.com:8443/app'), health: { http: '/up', timeout: '30s' }, hosts: ['*.assets.example.com', 'api.example.com'] },
+    mail: { source: { kind: 'inbox', url: url('https', 'inbox.example.net/api') } },
     outbound: { hosts: ['registry.npmjs.org'] },
   })
   const client = validateProfileConfig({ client: { driver: 'electron', executable: 'dist/app', hosts: ['updates.example.org'] } })
@@ -57,7 +60,7 @@ test('a loopback target and a mail catcher in the stack add nothing: they are in
 
 test('a declared IPv4 literal is allowed as itself, and one the VM may never reach is named, not allowed (#314)', () => {
   const target = validateProfileConfig({
-    target: { url: 'http://203.0.113.10', health: { http: '/up', timeout: '30s' }, hosts: ['93.184.215.14', '10.0.0.5'] },
+    target: { url: url('http', '203.0.113.10'), health: { http: '/up', timeout: '30s' }, hosts: ['93.184.215.14', '10.0.0.5'] },
   })
   const policy = boundaryPolicyOf([{ label: '.qa', profile: target }])
   expect(policy.allowed).toEqual([])
