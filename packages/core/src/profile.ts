@@ -463,6 +463,18 @@ export interface QaProfile {
   findings?: ProfileFindings
   /** What the profile requires of the host a run lands on (#76). Absent means nothing beyond what its shape implies. */
   requires?: ProfileRequires
+  /**
+   * The hosts a build's `RUN` steps or a suite fetch from (#314, ADR-0014):
+   * a package index, a font CDN. Read only by the VM boundary, whose allow
+   * list they join beside the target's and the client's hosts. Absent when
+   * the profile names none.
+   */
+  outbound?: ProfileOutbound
+}
+
+/** The profile's `outbound` section (#314): host names, or `*.` and a name for one label under it. */
+export interface ProfileOutbound {
+  hosts: string[]
 }
 
 /**
@@ -825,6 +837,7 @@ export function validateProfileConfig(config: unknown): QaProfile {
     ...(config.findings === undefined ? {} : { findings: parseFindings(config.findings) }),
     ...exploreOf(config.explore, config.flavour, 'base'),
     ...requiresOf(config.requires, undefined, commands),
+    ...outboundOf(config.outbound, stubs),
   }
 }
 
@@ -860,6 +873,7 @@ function validateTargetConfig(config: Record<string, unknown>): QaProfile {
     ...(config.findings === undefined ? {} : { findings: parseFindings(config.findings) }),
     ...explore,
     ...requiresOf(config.requires, undefined, commands),
+    ...outboundOf(config.outbound, []),
   }
 }
 
@@ -918,7 +932,35 @@ function validateClientConfig(config: Record<string, unknown>): QaProfile {
     ...(config.ux === undefined ? {} : { ux: parseUx(config.ux) }),
     ...(config.findings === undefined ? {} : { findings: parseFindings(config.findings) }),
     ...requiresOf(config.requires, client, commands),
+    ...outboundOf(config.outbound, []),
   }
+}
+
+/**
+ * The profile's `outbound` section (#314): the hosts a build or a suite
+ * fetches from, which the VM boundary's allow list holds the run to. Each
+ * entry is matched exactly as written, so it is held to being a host name,
+ * or `*.` and a name for one label under it: no scheme, port, path or bare
+ * wildcard. A stub's own host is never one: the stack answers it, and the
+ * real vendor is never reached.
+ */
+function outboundOf(value: unknown, stubs: ProfileStub[]): { outbound?: ProfileOutbound } {
+  if (value === undefined) return {}
+  if (!isRecord(value)) fail('outbound', 'outbound must be a YAML object with hosts')
+  for (const key of Object.keys(value)) if (key !== 'hosts') fail(`outbound.${key}`, `outbound takes hosts, not ${JSON.stringify(key)}`)
+  const written = value.hosts === undefined ? [] : stringArray(value.hosts, 'outbound.hosts', 'outbound hosts')
+  const stubHosts = new Set(stubs.flatMap((stub) => stub.hosts))
+  const hosts = written.map((entry, index) => {
+    const wildcard = entry.startsWith('*.')
+    const name = hostName(wildcard ? entry.slice(2) : entry)
+    if (name === undefined)
+      fail(`outbound.hosts[${index}]`, `${JSON.stringify(entry)} is not a host name: write the name alone, such as registry.npmjs.org or *.example.com`)
+    const host = wildcard ? `*.${name}` : name
+    if (stubHosts.has(host))
+      fail(`outbound.hosts[${index}]`, `${host} is a stub's host: the stack answers it, so the real vendor is never on the allow list; remove it from outbound.hosts`)
+    return host
+  })
+  return hosts.length === 0 ? {} : { outbound: { hosts: [...new Set(hosts)] } }
 }
 
 const REQUIRES_KEYS = ['os', 'virtualisation', 'devices']

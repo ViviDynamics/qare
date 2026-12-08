@@ -1,0 +1,21 @@
+app:
+  boot: { compose: examples/boundary-app/compose.yaml, service: web }
+  health: { http: "http://localhost:{{run.app_port}}/up", timeout: 120s }
+  seed: { command: "true" }
+  login: { fixture: fixtures/users.yml, role: reader }
+stubs:
+  - service: billing
+    hosts: ["api.billing-vendor.example"]
+    provided_by: { compose_service: billing-stub }
+# The one host the suite may reach beyond the stack (#314).
+outbound:
+  hosts: [example.com]
+visual:
+  widths: [1440]
+  themes: [light]
+suites:
+  # Root in the guest, through the guest's docker, tries everything the
+  # boundary must stop, and the one host it must let through.
+  - name: probe
+    command: "node examples/boundary-app/probe.mjs"
+    kind: flow

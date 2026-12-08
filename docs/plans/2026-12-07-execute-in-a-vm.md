@@ -641,10 +641,11 @@ guest unpacks the image disk as an OCI layout, and the compose boot inside
 the VM adds, for each base pinned by digest, a build context of
 `oci-layout://` at that digest through an override file, as it already
 writes overrides for the build cache. Nothing changes for a profile author,
-and no registry joins the allow list. The owner's call, since it is the one
-place the boot inside the VM would differ from the boot on a runner.
+and no registry joins the allow list. The owner chose it on 2026-12-07
+(answers 12 and 13 below), and phase 4 builds it.
 
-**Phase 4: the network boundary.**
+**Phase 4: the network boundary.** Shipped in #314's phase 4 pull request;
+see "What phase 4 changed from this plan" below.
 
 - [ ] The tap, the `nftables` table, `qare boundary dns`, `qare boundary
   policy` and `outbound.hosts`; `boundary.json` and `policy.json` in the
@@ -662,6 +663,74 @@ place the boot inside the VM would differ from the boot on a runner.
   it, naming `execute-vm: off`.
 - [ ] CONSTITUTION.md rule 7 says its exceptions apply only where the run
   has no VM boundary (the owner's decision of 2026-12-07).
+- [ ] A Dockerfile base pinned by digest builds inside the VM from the
+  handed-in images, with no registry on the allow list (the owner's
+  decision of 2026-12-07).
+
+What phase 4 changed from this plan:
+
+- **The resolver holds no firewall rights.** `qare boundary dns` runs from
+  the flavour image on the runner's network as the runner's user, with no
+  capability. It writes `allow <address>` on stdout for each address it
+  would hand out, and hands it out only once the runner's side, which adds
+  it to the `allowed` set with `sudo nft`, answers `ok` on stdin. A resolver
+  taken over through its DNS parser can ask for addresses, not change the
+  rules. It listens on port 10053, and the table redirects the guest's port
+  53 to it, so it needs no privilege to bind.
+- **The record is split by decision.** In place of one `attempts` set, the
+  table records what it let out (`passed`, new TCP connections to an allowed
+  address) and what it refused (`refused` for TCP and UDP by address, port
+  and protocol, `refused_other` for other protocols by address), each in a
+  rule of its own before the verdict, so a set that fills never skips a
+  drop, and an address refused before a lookup let it through stays named
+  as refused. `packets` counts the packets that opened or tried to open a
+  connection. A set at its bound is a record that is not whole.
+- **IPv6 is counted at the tap's ingress hook.** The kernel drops IPv6 on an
+  interface with IPv6 switched off before the prerouting hook sees it, so the
+  table counts and drops it, and any frame that is neither IPv4, IPv6 nor
+  ARP, at `ingress` on the tap. The guest switches IPv6 off on `eth0`, so
+  only root in the guest switching it back on sends any, and that is named.
+- **The runner's own address is refused at input.** The guest's packets to
+  the runner itself (the tap's address on any port but DNS, and every other
+  address of the runner) meet the input hook, not forward; they are refused
+  and recorded there.
+- **A record that is not whole lowers proven criteria to unverified.**
+  judge recomputes the verdict from the criteria for anything but a
+  refusal, so a run merely marked `blocked` would read as passed again. A
+  resolver that died, a record at its bound, or a record that cannot be
+  read turns every proven criterion unverified, naming why; a failure stays
+  failed, so nothing raises a verdict. The resolver marks its record
+  `stopped` only when it stops after the VM; one it was still writing when
+  it died says so.
+- **Declared literal addresses.** An IPv4 address a profile names as itself
+  (in `target.url` or `target.hosts`) is let through as that address alone; one
+  in a never range is named in `policy.json` as unreachable and never let
+  through.
+- **A stub's host on `outbound.hosts` is refused when the profile loads.**
+  The resolver answers a stub's host as a stub's before it reads the list in
+  any case.
+- **Android is refused by the prepare step.** The android flavour is the
+  pipeline's image flavour, not a profile value, so the prepare step refuses
+  it before it touches the registry; `qare boundary policy` refuses a profile
+  that requires virtualisation or an attached device.
+- **Only execute.** main_execute still runs on the runner: it moves into the
+  VM with the build cache, in phase 6.
+- **`nft` on the runner.** The step installs `nftables` from the runner's
+  package archive when the runner has no `nft`.
+- **The proof** is `scripts/vm-run.sh` again, in CI's `vm-image` job and the
+  release's `vm-check`. `command-app`, `compose-app`, `pinned-app`,
+  `egress-app`, and two new examples, `outbound-app` (a base pinned by
+  digest, and a build that fetches from its declared host) and `target-site`
+  (a public target, and a suite that fetches from its declared host), give
+  the same verdict, outcomes and egress record on the runner and in the VM,
+  and in the VM a whole boundary record with only allowed traffic.
+  `internet-build-app` is now refused, naming its undeclared host. A new
+  example, `boundary-app`, runs in the VM alone: its suite, root in the guest
+  through the guest's docker, reaches its declared host and tries an
+  undeclared name, a stub's host, a literal address, `169.254.169.254`,
+  `168.63.129.16`, the runner's own address, UDP and IPv6, and the run is
+  refused naming each. A resolver killed mid-run, and a firewall record held
+  to a bound of one, each leave the run blocked.
 
 **Phase 5: names, not only addresses, on ports 80 and 443.**
 
@@ -684,7 +753,8 @@ place the boot inside the VM would differ from the boot on a runner.
 
 ## The owner's answers (2026-12-07)
 
-The design's open questions were answered by the owner on #538:
+The design's open questions were answered by the owner on #538, and the
+ones phases 2 and 3 raised on #314:
 
 1. **The default.** `block` is offered from phase 4, by address, and is the
    default on GitHub-hosted runners only after phase 5.
@@ -706,3 +776,14 @@ The design's open questions were answered by the owner on #538:
     day): a runner requirement for as long as `block` checks the guest's
     attestation, accepted long term. qare builds no sigstore verifier of its
     own.
+12. **A Dockerfile base pinned by digest inside the VM** (raised by phase 3,
+    answered on 2026-12-07): BuildKit asks the registry for such a base even
+    when the image is in the daemon, so it cannot build offline as it stands.
+    Inside the VM, qare adds an override for each pinned base so the build
+    reads it from the handed-in images: a build context of `oci-layout://`
+    through compose's `additional_contexts`. Profile authors change nothing,
+    and no registry joins the allow list.
+13. **A VM boot differs from a runner boot here** (the same decision): the
+    override in 12 is written only inside the VM, so a stack booted in the VM
+    is booted from the compose files a runner boots plus that one override.
+    It is the one place the two boots differ, and the docs say so.

@@ -1,0 +1,13 @@
+# A target profile run on the runner and inside the VM boundary (#314,
+# phase 4): the target is a public site, and the one other host its suite
+# fetches from is on outbound.hosts. Inside the VM both are reached through
+# the runner's allow list, and nothing else is.
+target:
+  url: https://example.com
+  health: { http: /, timeout: 30s }
+outbound:
+  hosts: [example.org]
+suites:
+  - name: outbound
+    command: "node examples/compose-app/page-has.mjs https://example.org/ Example"
+    kind: flow

@@ -30,6 +30,12 @@
 #                        block (`QARE-VM-OUTPUT 1`, `exit <code>`, `bytes <n>`)
 #                        written last, so a header means the stream is whole
 #   qare.image=<ref>     the image to run in check mode
+#   qare.net=<address/prefix>,<gateway>
+#                        phase 4: the one network interface the runner
+#                        attached (eth0), its address, and the runner's end of
+#                        it, which is the default route and the only DNS
+#                        server. IPv6 is switched off on it: the runner drops
+#                        and counts any IPv6 the guest sends anyway
 #
 # run.env lines are `workspace=<absolute path>`, the directory whose evidence/
 # goes out, and `extra=<absolute path>`, a file copied into evidence/ after
@@ -83,6 +89,25 @@ report root "$(awk '$2 == "/" { print $4 }' /proc/mounts | cut -d, -f1)"
 hostname qare-vm
 ip link set lo up
 : > /run/resolv.conf
+
+# The network the runner attached (phase 4), before docker starts, so its
+# containers take the same resolver. Nothing here is a rule: the runner holds
+# every packet that leaves to the allow list, outside the VM.
+net="$(arg qare.net)"
+if [ -n "$net" ]; then
+  address="${net%,*}"
+  gateway="${net#*,}"
+  [ -e /sys/class/net/eth0 ] || fail "qare.net names a network, and the guest has no eth0"
+  if [ -e /proc/sys/net/ipv6/conf/eth0/disable_ipv6 ]; then
+    echo 1 > /proc/sys/net/ipv6/conf/eth0/disable_ipv6
+    echo 0 > /proc/sys/net/ipv6/conf/eth0/accept_ra
+  fi
+  ip link set eth0 up || fail "eth0 does not come up"
+  ip addr add "$address" dev eth0 || fail "eth0 does not take the address $address"
+  ip route add default via "$gateway" || fail "the default route via $gateway is not taken"
+  echo "nameserver $gateway" > /run/resolv.conf
+  report net_ready "$address via $gateway"
+fi
 
 # Run mode: the inputs go at the runner's own absolute paths before docker
 # starts, so the paths a compose file or a mount names line up as they do on
@@ -160,8 +185,8 @@ case "$mode" in
     fi
     # The guest's docker, handed to the run as the execute job hands the
     # runner's (#209): the client and its two plugins, the daemon's socket
-    # with the group that may open it, and the guest's network, which leads
-    # nowhere: the VM has no interface but loopback.
+    # with the group that may open it, and the guest's network: loopback
+    # alone, or with eth0, which reaches only what the runner allows.
     socket=/var/run/docker.sock
     set -- --network host -v /usr/local/bin/docker:/usr/bin/docker:ro
     for plugin in docker-compose docker-buildx; do

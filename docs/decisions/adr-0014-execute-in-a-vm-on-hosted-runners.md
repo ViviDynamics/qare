@@ -254,6 +254,11 @@ The owner answered the open questions of the design on #538:
    refused under `block`; `qare-vm` is pinned by digest and carries build
    provenance attestations that execute checks; CONSTITUTION.md rule 7's
    exceptions apply only where there is no VM.
+5. A Dockerfile base pinned by digest is read, inside the VM, from the
+   images the runner handed in, through a build context qare's compose boot
+   adds there (`oci-layout://`), so no registry joins the allow list and a
+   profile author changes nothing. It is the one way a boot in the VM
+   differs from a boot on a runner (answered on #314 for phase 4).
 
 ## Out of scope
 

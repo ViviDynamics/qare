@@ -1,0 +1,10 @@
+# The stack the boundary example boots: the app, and the stub that answers
+# its one vendor inside the stack.
+services:
+  web:
+    build: .
+    ports:
+      - "127.0.0.1:${QARE_APP_PORT:-3000}:3000"
+  billing-stub:
+    image: busybox:1.36
+    command: ["sh", "-c", "mkdir -p /stub && echo billing-stub > /stub/index.html && exec httpd -f -p 80 -h /stub"]

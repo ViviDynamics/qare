@@ -219,7 +219,7 @@ export { isolatedHealthUrl, isolateRun, mintIsolation } from './isolation.js'
 export type { RunIsolation } from './isolation.js'
 export { reapProjects } from './reap.js'
 export type { ReapOutcome, ReapOpts } from './reap.js'
-export { SUITE_TAIL_BYTES, installCancelCleanup, refuseWholeRun, runJob, stackImagesOf } from './run.js'
+export { SUITE_TAIL_BYTES, boundaryPolicyOfJob, installCancelCleanup, refuseWholeRun, runJob, stackImagesOf } from './run.js'
 export { composeImages, dockerfileImages, ImageCollector, imageRef } from './vm-images.js'
 export type { HandedInImage, ImageList, UnresolvedImage } from './vm-images.js'
 export { prepareBaseCheckout } from './base-checkout.js'
@@ -564,6 +564,7 @@ export type { CheckOptions, CheckOutcome } from './check.js'
 export { detectExecution, runEnvironment } from './environment.js'
 export {
   BOUNDARY_KINDS,
+  BOUNDARY_NETWORKS,
   BOUNDARY_MODES,
   DEFAULT_STREAM_BOUNDS,
   EVIDENCE_ROOT,
@@ -583,7 +584,7 @@ export { inspectRunnerSafety, RUNNER_CHECKLIST_ITEMS } from './runner-safety.js'
 export type { RunnerSafetyFinding, RunnerSafetyProbes, RunnerChecklistItem } from './runner-safety.js'
 export type { AttachedDevices, HostKind, HostProbes, Requirements, RunnerKind } from './placement.js'
 export { DEVICE_KINDS, HOST_OPERATING_SYSTEMS } from './profile.js'
-export type { DeviceKind, HostOperatingSystem, ProfileRequires } from './profile.js'
+export type { DeviceKind, HostOperatingSystem, ProfileOutbound, ProfileRequires } from './profile.js'
 export { NARE_PYTHON_MINIMUM, runDoctor } from './doctor.js'
 export type { DoctorFinding, DoctorProbes, DoctorReport } from './doctor.js'
 export {
@@ -670,3 +671,9 @@ export type {
   ProvisionedArtefact,
 } from './provision.js'
 export { runSeed } from './seed.js'
+export { NEVER_RANGES, boundaryPolicyOf, decideName, ipv4Number, isNeverAddress, parseBoundaryPolicy } from './vm-policy.js'
+export type { BoundaryPolicy, NameDecision, PolicyAddress, PolicyHost, PolicyUnreachable } from './vm-policy.js'
+export { BoundaryResolver, DEFAULT_MAX_LOOKUPS, startResolverServers } from './vm-resolver.js'
+export type { ResolverDeps, ResolverLookup, ResolverRecord, ResolverServers, UpstreamAnswer } from './vm-resolver.js'
+export { BOUNDARY_REFUSAL, applyBoundaryOutcome, boundaryRecordOf, parseFirewallRecord } from './vm-record.js'
+export type { BoundaryConnection, BoundaryNetworkRecord, FirewallEntry, FirewallRecord } from './vm-record.js'

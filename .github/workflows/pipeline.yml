@@ -232,12 +232,18 @@ on:
         description: >-
           Whether execute runs pull request code in a VM of its own, booted
           on the runner (#314, ADR-0014). 'off', the default, runs it as
-          before, on the runner. 'block' is not offered to callers yet: in
-          this release it boots a Firecracker VM with no network interface
-          at all, for a profile whose run needs nothing from the network,
-          and qare's own CI exercises it. It holds outbound traffic to an
-          allow list from a later release. Any other value stops the run by
-          name.
+          before, on the runner. 'block' runs it inside a Firecracker VM on
+          a GitHub-hosted Linux runner with KVM, and holds everything that
+          leaves the VM to an allow list derived from the profile (the
+          target and target.hosts, client.hosts, the mail source, and
+          outbound.hosts), enforced by address by a resolver and firewall
+          rules on the runner, outside the VM: an undeclared destination
+          refuses the whole run, naming it. It does not yet check the name
+          a connection asks for on ports 80 and 443, so a declared address
+          admits any name it serves. A runner without KVM, the android
+          flavour and a profile that needs an emulator or a device are
+          refused under it, naming execute-vm: off. Any other value stops
+          the run by name.
         type: string
         default: 'off'
       self-hosted:
@@ -1569,6 +1575,7 @@ jobs:
         shell: bash
         env:
           QARE_VERSION: ${{ needs.collect.outputs.qare-version }}
+          FLAVOUR: ${{ steps.flavour.outputs.flavour }}
         run: |
           set -euo pipefail
           state="$RUNNER_TEMP/qare-vm"
@@ -1595,6 +1602,9 @@ jobs:
           [ "$(uname -s)" = Linux ] || unmet "the VM boots on Linux, and this runner is $(uname -s)"
           [ "$(uname -m)" = x86_64 ] || unmet "the VM boots on x86_64, and this runner is $(uname -m)"
           [ -c /dev/kvm ] || unmet "/dev/kvm is not there on this runner"
+          # The android flavour boots an emulator, and the guest offers no
+          # virtualisation to its own processes (ADR-0014).
+          [ "${FLAVOUR:-core}" != android ] || unmet "the android flavour runs an emulator, which the VM does not offer; execute-vm: off runs it on the runner"
           repo="vividynamics/qare-vm"
           ref="ghcr.io/$repo:$QARE_VERSION"
           digest="$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}' 2> /dev/null)" \
@@ -1632,7 +1642,7 @@ jobs:
           (cd "$state/files" && jq -r '.files | to_entries[] | "\(.value)  \(.key)"' VM.json | sha256sum -c --quiet - > /dev/null 2>&1) \
             || blocked "a file in $immutable does not match the SHA-256 its VM.json names"
           printf '%s\n' "$immutable" > "$state/image"
-          echo "The run executes inside a VM with no network interface: \`$immutable\`, provenance verified against ViviDynamics/qare's release workflow." >> "$GITHUB_STEP_SUMMARY"
+          echo "The run executes inside a VM whose traffic the runner holds to the profile's allow list: \`$immutable\`, provenance verified against ViviDynamics/qare's release workflow." >> "$GITHUB_STEP_SUMMARY"
       # The builds a client profile installs (#75): a build of the head and,
       # for a comparison, a build of the base, produced by a job of the
       # calling workflow and uploaded as one artifact. They are pull request
@@ -1858,9 +1868,10 @@ jobs:
           fi
           code=0
           if [ "${QARE_EXECUTE_VM:-off}" = block ]; then
-            # The VM boundary (#314, ADR-0014, phases 2 and 3): the same run,
+            # The VM boundary (#314, ADR-0014, phases 2 to 4): the same run,
             # started with the same docker run line, against the guest's own
-            # daemon, inside a VM with no network interface. The guest knows the
+            # daemon, inside a VM whose one network interface the runner holds
+            # to the allow list derived from the profile. The guest knows the
             # flavour image by its release tag, since it loads it from a disk
             # and has no registry to name a digest from; the evidence still
             # names the digest that was pulled and verified here. The guest
@@ -1904,12 +1915,26 @@ jobs:
               else
                 echo "the images the stack needs could not be listed, so only the flavour image is handed into the VM; the run says what it could not find" >> "$GITHUB_STEP_SUMMARY"
               fi
-              vm_inputs=()
-              [ -z "${base_args[*]}" ] || vm_inputs+=(--input "$base_dir")
-              [ -z "${quarantine_args[*]}" ] || vm_inputs+=(--input "$quarantine_dir" --extra "$quarantine_dir/quarantine.json")
-              bash "$vm/files/qare-vm-run" --files "$vm/files" --vm-image "$(cat "$vm/image")" --image "$vm_image" \
-                --workspace "$PWD" "${vm_inputs[@]}" "${images_args[@]}" --out "$vm/out" \
-                -- "${vm_options[@]}" "$vm_image" "${vm_run[@]}" || code=$?
+              # The allow list (phase 4), derived from the profiles the job
+              # executes by qare's own code, with no network and no docker
+              # socket. Without it the VM is never booted with a network.
+              policy_args=()
+              if docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp "${list_mounts[@]}" -w "$PWD" \
+                  "$vm_image" qare boundary policy "${vm_run[@]:2}" > "$vm/policy.json" 2> "$vm/policy.err"; then
+                policy_args=(--policy "$vm/policy.json")
+              fi
+              if [ "${#policy_args[@]}" -eq 0 ]; then
+                reason="the VM boundary (execute-vm: block) could not start: the allow list could not be derived from the profile: $(tail -n 3 "$vm/policy.err" | tr '\n' ' ')"
+                docker run --network none "${vm_options[@]}" "$vm_image" \
+                  qare boundary refuse --verdict blocked --reason "$reason" "${vm_run[@]:2}" || code=$?
+              else
+                vm_inputs=()
+                [ -z "${base_args[*]}" ] || vm_inputs+=(--input "$base_dir")
+                [ -z "${quarantine_args[*]}" ] || vm_inputs+=(--input "$quarantine_dir" --extra "$quarantine_dir/quarantine.json")
+                bash "$vm/files/qare-vm-run" --files "$vm/files" --vm-image "$(cat "$vm/image")" --image "$vm_image" \
+                  --workspace "$PWD" "${vm_inputs[@]}" "${images_args[@]}" "${policy_args[@]}" --out "$vm/out" \
+                  -- "${vm_options[@]}" "$vm_image" "${vm_run[@]}" || code=$?
+              fi
             fi
           else
             docker run --rm \

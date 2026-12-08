@@ -81,7 +81,11 @@ token, and reaches nothing outside the declared stubs. Planning and judging run
 in separate steps.
 
 Two exceptions to "reaches nothing outside the declared stubs" are decided
-([ADR-0008](docs/decisions/adr-0008-command-checks-without-a-cell.md)):
+([ADR-0008](docs/decisions/adr-0008-command-checks-without-a-cell.md)), and
+they apply only where the run has no VM boundary: under `execute-vm: block`
+([ADR-0014](docs/decisions/adr-0014-execute-in-a-vm-on-hosted-runners.md))
+the whole run, these included, reaches only the hosts its profile declares,
+held there from outside the VM.
 
 - When a profile declares no contained command, a command check may run with
   the step's network, and the evidence records that it ran uncontained.

@@ -36,6 +36,15 @@ import {
   collectEvidence,
   refuseWholeRun,
   stackImagesOf,
+  boundaryPolicyOfJob,
+  parseBoundaryPolicy,
+  parseFirewallRecord,
+  BoundaryResolver,
+  startResolverServers,
+  type BoundaryPolicy,
+  type FirewallRecord,
+  type ResolverRecord,
+  type UpstreamAnswer,
   BUILTIN_REDACTION_RULES,
   BROWSER_FLOW_DRIVER,
   loadProfile,
@@ -566,6 +575,19 @@ async function jobSummaryCommand(argv: string[], out: Writer, err: Writer): Prom
  *   each, and what cannot be known before a build runs (`stackImagesOf`). It
  *   resolves compose files with compose's own `config`, which needs the
  *   docker client and its compose plugin but no daemon and no network.
+ * - `policy <qare run arguments>` prints the allow list (phase 4) for the
+ *   profiles the job executes, as one JSON line: policy.json. A profile that
+ *   needs an emulator names, in `refuse`, why the run cannot have the VM.
+ * - `dns --listen <address:port> --policy <file> --record <file>
+ *   [--max-lookups <n>] [--upstream <address:port>]` is the boundary's
+ *   resolver, on the runner. It writes `ready` on stdout once it listens,
+ *   then `allow <address>` for each address it would hand out, and hands it
+ *   out only once a line `ok <address>` comes back on stdin (`no <address>`
+ *   refuses it). A line `stop`, the end of stdin or SIGTERM ends it, and it
+ *   writes its record to `--record` as it goes.
+ * - `collect` takes, for a VM with the network boundary, `--policy`, `--dns`
+ *   (the resolver's record) and `--firewall` (`nft --json list table inet
+ *   qare_vm`): a record that cannot be read leaves the run blocked.
  */
 async function boundaryCommand(argv: string[], out: Writer, err: Writer, stdin: Readable): Promise<number> {
   const [kind, ...rest] = argv
@@ -588,14 +610,29 @@ async function boundaryCommand(argv: string[], out: Writer, err: Writer, stdin: 
         if (flag(rest, name) === undefined) throw new Error(`qare boundary collect requires ${name}`)
       const imagesFile = flag(rest, '--images')
       const images = imagesFile === undefined ? undefined : boundaryImagesFrom(await readFile(resolve(imagesFile), 'utf8'), imagesFile)
+      // The network boundary (phase 4): the policy must be read, and either
+      // record that cannot be read is passed on as missing, which blocks.
+      const policyFile = flag(rest, '--policy')
+      let network: { policy: BoundaryPolicy; resolver: ResolverRecord | undefined; firewall: FirewallRecord | undefined } | undefined
+      if (policyFile !== undefined) {
+        const policy = parseBoundaryPolicy(await readFile(resolve(policyFile), 'utf8'))
+        const dnsFile = flag(rest, '--dns')
+        const firewallFile = flag(rest, '--firewall')
+        network = {
+          policy,
+          resolver: dnsFile === undefined ? undefined : await readFile(resolve(dnsFile), 'utf8').then((text) => resolverRecordFrom(text), () => undefined),
+          firewall: firewallFile === undefined ? undefined : await readFile(resolve(firewallFile), 'utf8').then((text) => { try { return parseFirewallRecord(text) } catch { return undefined } }, () => undefined),
+        }
+      }
       const outcome = await collectEvidence({
         ...(images === undefined ? {} : { images }),
+        ...(network === undefined ? {} : { network }),
         output: resolve(flag(rest, '--output') as string),
         evidenceDir: resolve(flag(rest, '--evidence') as string),
         boundary: {
           mode: 'block',
           boundary: 'vm',
-          network: 'none',
+          ...(network === undefined ? { network: 'none' as const } : {}),
           monitor: { name: flag(rest, '--monitor') as string, version: flag(rest, '--monitor-version') as string },
           image: flag(rest, '--vm-image') as string,
         },
@@ -607,6 +644,12 @@ async function boundaryCommand(argv: string[], out: Writer, err: Writer, stdin: 
       )
       return 0
     }
+    if (kind === 'policy') {
+      const job = await jobFromRunArgs(rest, err, stdin)
+      out.write(`${JSON.stringify(await boundaryPolicyOfJob(job))}\n`)
+      return 0
+    }
+    if (kind === 'dns') return await boundaryDns(rest, out, err, stdin)
     if (kind === 'images') {
       const job = await jobFromRunArgs(rest, err, stdin)
       const baseRepo = flag(rest, '--base-repo')
@@ -614,11 +657,133 @@ async function boundaryCommand(argv: string[], out: Writer, err: Writer, stdin: 
       out.write(`${JSON.stringify(list)}\n`)
       return 0
     }
-    throw new Error('usage: qare boundary refuse --verdict <refused|blocked> --reason <text> <qare run arguments> | qare boundary collect --output <disk> --evidence <dir> --monitor <name> --monitor-version <version> --vm-image <ref> | qare boundary images <qare run arguments>')
+    throw new Error(
+      'usage: qare boundary refuse --verdict <refused|blocked> --reason <text> <qare run arguments> | qare boundary collect --output <disk> --evidence <dir> --monitor <name> --monitor-version <version> --vm-image <ref> [--policy <file> --dns <file> --firewall <file>] | qare boundary images <qare run arguments> | qare boundary policy <qare run arguments> | qare boundary dns --listen <address:port> --policy <file> --record <file>',
+    )
   } catch (error) {
     err.write(`${formatError(error)}\n`)
     return 4
   }
+}
+
+/** The resolver's record, or undefined when it is not one: a record that cannot be read leaves the run blocked. */
+function resolverRecordFrom(text: string): ResolverRecord | undefined {
+  try {
+    const parsed = JSON.parse(text) as Partial<ResolverRecord>
+    if (parsed.schemaVersion !== '1' || !Array.isArray(parsed.lookups) || typeof parsed.complete !== 'boolean') return undefined
+    const lookups = parsed.lookups.filter((lookup) => typeof lookup?.name === 'string' && typeof lookup.type === 'string' && typeof lookup.allowed === 'boolean' && typeof lookup.count === 'number')
+    if (lookups.length !== parsed.lookups.length) return undefined
+    return parsed as ResolverRecord
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * `qare boundary dns` (#314, phase 4): the VM's resolver, on the runner. The
+ * runner's side lets each address through its firewall when asked on
+ * stdout, and answers on stdin; the record is rewritten whenever it grows,
+ * so a resolver that is killed leaves the last whole record, and one that
+ * stops writes it with whatever it saw last.
+ */
+async function boundaryDns(argv: string[], out: Writer, err: Writer, stdin: Readable): Promise<number> {
+  const listen = flag(argv, '--listen')
+  const policyFile = flag(argv, '--policy')
+  const recordFile = flag(argv, '--record')
+  if (listen === undefined || policyFile === undefined || recordFile === undefined) throw new Error('qare boundary dns requires --listen <address:port>, --policy <file> and --record <file>')
+  const at = /^(\d+\.\d+\.\d+\.\d+):(\d{1,5})$/.exec(listen)
+  if (at === null) throw new Error(`qare boundary dns --listen takes an IPv4 address and a port, not ${JSON.stringify(listen)}`)
+  const policy = parseBoundaryPolicy(await readFile(resolve(policyFile), 'utf8'))
+  const maxRaw = flag(argv, '--max-lookups')
+  const maxLookups = maxRaw === undefined ? undefined : Number(maxRaw)
+  if (maxLookups !== undefined && (!Number.isInteger(maxLookups) || maxLookups < 1)) throw new Error('qare boundary dns --max-lookups takes a whole number, one or more')
+  const { promises: dnsPromises } = await import('node:dns')
+  const upstreamResolver = new dnsPromises.Resolver({ timeout: 2000, tries: 2 })
+  const upstreamAt = flag(argv, '--upstream')
+  if (upstreamAt !== undefined) upstreamResolver.setServers([upstreamAt])
+  const upstream = async (name: string): Promise<UpstreamAnswer> => {
+    try {
+      const records = await upstreamResolver.resolve4(name, { ttl: true })
+      return { addresses: records.map((record) => record.address), ttl: Math.min(...records.map((record) => record.ttl)) }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOTFOUND') return { rcode: 'nxdomain' }
+      if (code === 'ENODATA') return { rcode: 'nodata' }
+      return { rcode: 'servfail' }
+    }
+  }
+  // An address waits for the runner's answer; one asked again while it waits shares the wait.
+  const waiting = new Map<string, { promise: Promise<boolean>; settle: (taken: boolean) => void }>()
+  let closed = false
+  const allow = (address: string): Promise<boolean> => {
+    if (closed) return Promise.resolve(false)
+    const known = waiting.get(address)
+    if (known !== undefined) return known.promise
+    let settle: (taken: boolean) => void = () => {}
+    const promise = new Promise<boolean>((done) => (settle = done))
+    waiting.set(address, { promise, settle })
+    out.write(`allow ${address}\n`)
+    return promise
+  }
+  const resolver = new BoundaryResolver({ policy, upstream, allow, ...(maxLookups === undefined ? {} : { maxLookups }) })
+  const { rename } = await import('node:fs/promises')
+  let written = ''
+  let writing = Promise.resolve()
+  let stopped = false
+  const save = (): Promise<void> => {
+    writing = writing.then(async () => {
+      const text = `${JSON.stringify({ ...resolver.record(), stopped }, null, 2)}\n`
+      if (text === written) return
+      await writeFile(`${recordFile}.new`, text)
+      await rename(`${recordFile}.new`, recordFile)
+      written = text
+    })
+    return writing
+  }
+  const servers = await startResolverServers(resolver, { host: at[1] as string, port: Number(at[2]) }, () => void save())
+  await save()
+  out.write('ready\n')
+  return await new Promise<number>((done) => {
+    let buffered = ''
+    const onTerm = (): void => stop('SIGTERM')
+    const stop = (why: string): void => {
+      if (closed) return
+      closed = true
+      process.off('SIGTERM', onTerm)
+      for (const entry of waiting.values()) entry.settle(false)
+      void servers.close().then(() => {
+        stopped = true
+        return save()
+      }).then(() => {
+        // Nothing may keep the process up once the record is written: an
+        // open stdin would, and docker stop would wait out its grace for it.
+        stdin.removeAllListeners('data')
+        stdin.destroy()
+        err.write(`qare boundary dns stopped (${why}); its record is in ${recordFile}\n`)
+        done(0)
+      })
+    }
+    stdin.setEncoding('utf8')
+    stdin.on('data', (chunk: string) => {
+      buffered += chunk
+      let newline = buffered.indexOf('\n')
+      while (newline !== -1) {
+        const line = buffered.slice(0, newline).trim()
+        buffered = buffered.slice(newline + 1)
+        newline = buffered.indexOf('\n')
+        const answered = /^(ok|no) (\S+)$/.exec(line)
+        if (answered !== null) {
+          const entry = waiting.get(answered[2] as string)
+          if (entry !== undefined) {
+            waiting.delete(answered[2] as string)
+            entry.settle(answered[1] === 'ok')
+          }
+        } else if (line === 'stop') stop('asked to stop')
+      }
+    })
+    stdin.on('end', () => stop('its input ended'))
+    process.once('SIGTERM', onTerm)
+  })
 }
 
 /** The runner's record of the images it handed in, held to its shape: a record that cannot be read is an error, never dropped. */

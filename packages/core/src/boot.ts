@@ -32,6 +32,7 @@ import {
   type RelayPlan,
 } from './stack-egress.js'
 import { defaultRunDocker } from './base-image.js'
+import { buildReferences, type ReadText } from './vm-images.js'
 import { DEFAULT_CLIENT_HEALTH_TIMEOUT, electronHealthCheck, provisionClient, type ProvisionOpts, type ProvisionSide, type ProvisionedArtefact } from './provision.js'
 
 /**
@@ -203,6 +204,13 @@ export interface BootOpts {
    * a run's boot goes on uncontained and its evidence says so.
    */
   requireContainment?: boolean
+  /**
+   * The images the runner handed into the VM, as an OCI layout (#314, phase
+   * 4): each base a build pins by digest is read from it, through a build
+   * context, instead of from its registry, which the VM cannot reach.
+   * QARE_IMAGES_LAYOUT names it when the caller does not; absent on a runner.
+   */
+  imagesLayout?: string
   /** How long the stack's resolver has to say where it answers (#382); 30 seconds by default. */
   egressReadyTimeoutMs?: number
   /** Allocates a free host port on loopback, as the run's own is (#454): how a browser stub's relay port is chosen. The OS's by default. */
@@ -439,6 +447,56 @@ export function buildCacheOverride(services: string[], cache: BuildCache, has: (
     if (Object.keys(build).length > 0) entries[composeLiteral(service)] = { build }
   }
   return Object.keys(entries).length === 0 ? undefined : { services: entries }
+}
+
+/** Names the OCI layout of the images handed into the VM (#314, phase 4): set by the runner's side for the run inside it. */
+export const IMAGES_LAYOUT_ENV = 'QARE_IMAGES_LAYOUT'
+
+/** Where the run writes a boot's pinned base override (#314): named for the project, so no two runs share one. */
+export function pinnedBaseOverrideFile(project: string): string {
+  return join(tmpdir(), `${project}.pinned-bases.json`)
+}
+
+/**
+ * The override that reads each base a build pins by digest from the handed-in
+ * images (#314, phase 4): for every service that builds, a build context
+ * named as the build names the base, `oci-layout://<layout>@<digest>`, when
+ * the layout's index holds that digest. BuildKit asks a base's registry
+ * whenever the base is pinned by digest, even with the image in the daemon,
+ * and the VM reaches no registry; a named context it reads from the client's
+ * own files. Undefined when no build pins a base the layout holds.
+ */
+export async function pinnedBaseOverride(config: unknown, layout: string, read: ReadText): Promise<{ services: Record<string, { build: { additional_contexts: Record<string, string> } }> } | undefined> {
+  let digests: Set<string>
+  try {
+    const index = JSON.parse((await read(join(layout, 'index.json'))) ?? '') as { manifests?: Array<{ digest?: unknown }> }
+    digests = new Set((index.manifests ?? []).flatMap((entry) => (typeof entry.digest === 'string' ? [entry.digest] : [])))
+  } catch {
+    return undefined
+  }
+  const services = typeof config === 'object' && config !== null ? ((config as { services?: unknown }).services ?? {}) : {}
+  if (typeof services !== 'object' || services === null) return undefined
+  const entries: Record<string, { build: { additional_contexts: Record<string, string> } }> = {}
+  for (const [name, service] of Object.entries(services as Record<string, { build?: unknown }>)) {
+    if (typeof service !== 'object' || service === null || service.build === undefined || service.build === null) continue
+    const contexts: Record<string, string> = {}
+    for (const ref of await buildReferences(service.build, read)) {
+      const digest = ref.slice(ref.indexOf('@') + 1)
+      if (ref.includes('@sha256:') && digests.has(digest)) contexts[ref] = `oci-layout://${composeLiteral(layout)}@${digest}`
+    }
+    if (Object.keys(contexts).length > 0) entries[composeLiteral(name)] = { build: { additional_contexts: contexts } }
+  }
+  return Object.keys(entries).length === 0 ? undefined : { services: entries }
+}
+
+/** compose's own resolution of the boot's files, or undefined when it cannot say. */
+async function composeConfigOf(app: ComposeApp, runCompose: NonNullable<BootOpts['runCompose']>, isolation: RunIsolation, env: Record<string, string> | undefined): Promise<unknown> {
+  try {
+    const config = await runCompose(['-p', isolation.project, ...composeFiles(app), 'config', '--format', 'json'], 60_000, env)
+    return config.code === 0 ? (JSON.parse(config.stdout) as unknown) : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /**
@@ -1214,6 +1272,25 @@ export async function bootApp(profile: QaProfile, opts: BootOpts = {}): Promise<
     }
   }
 
+  // Inside the VM (#314, phase 4): a base a build pins by digest is read
+  // from the images the runner handed in. This is the one way a boot inside
+  // the VM differs from a boot on a runner, and it changes nothing a
+  // profile author writes.
+  const layout = opts.imagesLayout ?? process.env[IMAGES_LAYOUT_ENV]
+  if (layout !== undefined && layout !== '') {
+    const read: ReadText = (path) => readFile(path, 'utf8').catch(() => undefined)
+    const override = await pinnedBaseOverride(await composeConfigOf(app, runCompose, isolation, env), layout, read)
+    if (override !== undefined) {
+      const file = pinnedBaseOverrideFile(isolation.project)
+      try {
+        await writeFile(file, `${JSON.stringify(override, null, 2)}\n`, { mode: 0o600 })
+        app = { ...app, overrides: [...(app.overrides ?? []), file] }
+      } catch (error) {
+        console.error(`the pinned base override could not be written, so a base pinned by digest is asked of its registry: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+  }
+
   // A boot that must be contained, with no image to run the resolver from,
   // is refused before anything is built (#485).
   const refuse = (reason: string): BootOutcome => ({
@@ -1383,7 +1460,7 @@ export async function stopApp(profile: QaProfile, opts: BootOpts = {}): Promise<
     } catch (error) {
       console.error(`compose down failed: ${String(error)}`)
     }
-    for (const file of [commandBootFile(opts.isolation.project), containmentOverrideFile(opts.isolation.project), dnsOverrideFile(opts.isolation.project), relayOverrideFile(opts.isolation.project)])
+    for (const file of [commandBootFile(opts.isolation.project), pinnedBaseOverrideFile(opts.isolation.project), containmentOverrideFile(opts.isolation.project), dnsOverrideFile(opts.isolation.project), relayOverrideFile(opts.isolation.project)])
       await rm(file, { force: true }).catch(() => {})
     return
   }
@@ -1403,6 +1480,7 @@ export async function stopApp(profile: QaProfile, opts: BootOpts = {}): Promise<
     for (const file of [
       baseImageOverrideFile(opts.isolation.project),
       buildCacheOverrideFile(opts.isolation.project),
+      pinnedBaseOverrideFile(opts.isolation.project),
       containmentOverrideFile(opts.isolation.project),
       dnsOverrideFile(opts.isolation.project),
       relayOverrideFile(opts.isolation.project),

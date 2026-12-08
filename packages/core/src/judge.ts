@@ -1,4 +1,5 @@
 import { mergeVerdicts, missingStubReason } from './egress.js'
+import { BOUNDARY_REFUSAL } from './vm-record.js'
 import { BUILTIN_REDACTION_RULES, redactResult, type RedactionRule } from './redact.js'
 import { RESULT_SCHEMA_VERSION, type CriterionBase, type CriterionOutcome, type CriterionResult, type ProvenCriterionResult, type RunResult, type RunVerdict } from './result.js'
 import { sumUsage, type ModelUsage } from './metrics.js'
@@ -701,6 +702,14 @@ export function refusedTrafficOf(result: RunResult): Map<string, string> {
   }
   for (const egress of [result.egress, result.base?.egress, ...(result.profiles ?? []).map((profile) => profile.egress)])
     for (const host of egress?.undeclared ?? []) add(host, missingStubReason(host))
+  // What the VM boundary refused (#314): a name looked up, or an address
+  // connected to, each as the runner's record names it.
+  for (const item of result.environment?.boundary?.refused ?? []) {
+    const destination = /^([^\s()]+) \(/.exec(item)?.[1]
+    if (destination === undefined || destination === 'IPv6') continue
+    const colon = destination.lastIndexOf(':')
+    add(/^\d+\.\d+\.\d+\.\d+:\d+$/.test(destination) ? destination.slice(0, colon) : destination, `${BOUNDARY_REFUSAL}: ${item}`)
+  }
   for (const criterion of result.criteria) {
     if (criterion.outcome !== 'unverified') continue
     const named = /^refused: (missing stub|undeclared host): ([^;]+)/.exec(criterion.reason)

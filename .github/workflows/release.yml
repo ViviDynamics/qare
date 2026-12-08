@@ -253,9 +253,10 @@ jobs:
           images/vm/boot.sh "ghcr.io/vividynamics/qare-vm@$DIGEST" "$core" "$GITHUB_REF_NAME"
       # The published guest as execute boots it (#314): the pipeline's own
       # steps resolve this release's images, verify the guest's provenance
-      # with no token, and run qare's booted examples on the runner and inside
-      # the VM, with their stacks' images handed in, which must give the same
-      # verdict, outcomes and egress record.
+      # with no token, and run qare's examples on the runner and inside the
+      # VM, with their stacks' images handed in and their traffic held to the
+      # allow list, which must give the same verdict, outcomes and egress
+      # record; inside the VM, an undeclared destination refuses the run.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc

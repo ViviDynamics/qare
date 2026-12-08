@@ -136,7 +136,8 @@ Written beside `result.json` by the runner, outside the VM, when a run under
 `execute-vm: block` handed its evidence back (#314). The guest cannot supply
 it: a `boundary.json` or `policy.json` in the guest's stream is dropped, and
 the runner writes its own after extraction. It carries `boundary` (`"vm"`),
-`mode` (`"block"`), `network` (`"none"`: the VM had no network interface),
+`mode` (`"block"`), `network` (`"allow-list"` under the network boundary of
+phase 4; `"none"` when the VM had no network interface),
 `monitor` (`{ name, version }`), `image` (the guest image by digest),
 `guestExit` (the exit code the guest reported for its run, a number from 0
 to 255, which decides nothing: the verdict is the result's), and `complete`
@@ -146,8 +147,36 @@ when it was handed in and `reason` when it was not; `for` names what in the
 run needs it (`app.boot.image`, `base.image`, `<side> service <name>
 (image)`, or a build's `FROM`, `COPY --from`, `RUN --mount from=` or
 `syntax` directive). `unresolvedImages` lists `{ for, reason }` for what
-named an image qare could not know before the build ran. Later phases of
-#314 add the lookups and connections the VM attempted.
+named an image qare could not know before the build ran.
+
+Under the network boundary (phase 4) it also carries `allowed` (the allow
+list as the run held to it: names, `*.` entries and declared addresses);
+`lookups`, each `{ name, type, allowed, count }` with `stub: true` for a
+stub's host, `entry` (the list entry that allowed it), `addresses` (what was
+handed out) and `withheld` (what it resolved to in a never range, never
+handed out); `connections`, each `{ address, protocol, port, names, allowed,
+packets }`, where `names` are the allowed names whose answers handed the
+address out (none is a literal address), `declared: true` marks an address a
+profile names as itself, and `packets` counts the packets that opened or
+tried to open a connection; `ipv6Packets` and `otherFrames`; `refused`, each
+undeclared destination as the refusal names it; and `incomplete`, why the
+record is not whole, with `complete` then `false`. `result.json` carries
+`environment.boundary.network`, `refused` and `incomplete` too.
+
+### policy.json (schemaVersion "1")
+
+The allow list a run under `execute-vm: block` held to (#314, phase 4),
+written by `qare boundary policy` from the profiles the job executes before
+the VM boots, and beside the evidence by the runner (a guest's copy is
+dropped). `allowed` lists `{ host, from }`, where `from` names each place in
+the profiles that declared it (`target.url (<profile>)`, `target.hosts`,
+`client.hosts`, `mail.source.url`, `mail.inbox`, `outbound.hosts`);
+`addresses` lists IPv4 literals a profile declares as themselves;
+`unreachable` lists `{ entry, from, reason }` for what a profile names that
+the VM never reaches; `stubs` lists the stubs' hosts, which are never
+allowed; `never` lists the IPv4 ranges no address the VM reaches may be in;
+`unread` names a profile that could not be read; and `refuse`, when present,
+says why the run cannot have the VM at all.
 
 ## The metrics store (schemaVersion "qare.metrics.v1")
 

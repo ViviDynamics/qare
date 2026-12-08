@@ -36,6 +36,7 @@ import { mailReader, mailSourceOf, type DeclaredMailSource, type MailSource } fr
 import { assessDelivery } from './mail-auth.js'
 import { extractCode, mailEvidence, recipientsOf, runMailCheck, type MailProof, type ReadMail } from './mailbox.js'
 import { connectMcpDriver, connectMcpServer, evaluateToolAssertions, mcpDriverCapabilities, mcpDriverServer, type McpToolResult } from './mcp.js'
+import { boundaryPolicyOf, type BoundaryPolicy } from './vm-policy.js'
 import { ProfileMissingError, clientExecutableName, isCommandBoot, loadProfile, loginSecrets, pathOnTarget, validateProfileConfig, type ProfileClient, type ProfileCommand, type ProfileLogin, type ReportFormat, type ProfileMcpServer, type ProfileSuite, type ProfileTarget, type QaProfile } from './profile.js'
 import { mostlyBinary, renderPieces, splitBinary, type StreamPiece } from './binary-output.js'
 import { BUILTIN_REDACTION_RULES, REDACTED, decodeText, redactResult, redactText, mailEvidenceRules, redactValue, redactionRules, valueRules, type RedactionRule } from './redact.js'
@@ -2021,6 +2022,28 @@ async function headProfilesOf(job: Job): Promise<HeadProfile[]> {
     }
   }
   return loaded
+}
+
+/**
+ * The VM boundary's allow list for the job a run executes (#314, phase 4),
+ * read with no network: every profile of the job, each labelled as the
+ * evidence names it (its name in a plan over several, else its directory).
+ * A profile that cannot be read adds nothing and is named; the run in the VM
+ * says what is wrong with it, as it would on a runner.
+ */
+export async function boundaryPolicyOfJob(job: Job): Promise<BoundaryPolicy> {
+  const groups = 'profiles' in job ? job.profiles : [{ name: '', profile: job.profile, criteria: job.criteria }]
+  const loaded: Array<{ label: string; profile: QaProfile }> = []
+  const unread: string[] = []
+  for (const group of groups) {
+    const label = 'profiles' in job ? group.name : 'path' in group.profile ? group.profile.path : 'the inline profile'
+    try {
+      loaded.push({ label, profile: await resolveProfileRef(job.repoPath, group.profile) })
+    } catch (error) {
+      unread.push(`${label}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  return boundaryPolicyOf(loaded, unread)
 }
 
 /** Runs compose with these arguments: the seam the image listing resolves compose files through. */
