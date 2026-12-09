@@ -9,17 +9,17 @@
       "entry": "sha256:ea51b89cc1b6ecdda0281536e7229199f4909aaa64ecd1d8afa3feaaae985b9b"
     },
     "mail-missing-code-stays-unverified": {
-      "sha": "b5d1a097ab13613a51cd5e5978e61183f4cf6048",
-      "at": "2026-12-09T03:00:28Z",
-      "run": "https://github.com/ViviDynamics/qare/actions/runs/48223197731/attempts/1",
-      "recordedAt": "2026-12-09T03:46:31.182Z",
+      "sha": "2ed99f6b2ff77661f12dcfcdf8bb296d5b1dbeff",
+      "at": "2026-12-09T19:30:10Z",
+      "run": "https://github.com/ViviDynamics/qare/actions/runs/48386674424/attempts/1",
+      "recordedAt": "2026-12-09T19:33:20.758Z",
       "entry": "sha256:d2de79a4ed151ae3ea60e9c5386a44f4ffce031a4879e677e2557e0b25a3c59d"
     },
     "mail-quoted-values-preserve-whitespace": {
-      "sha": "b5d1a097ab13613a51cd5e5978e61183f4cf6048",
-      "at": "2026-12-09T03:00:28Z",
-      "run": "https://github.com/ViviDynamics/qare/actions/runs/48223197731/attempts/1",
-      "recordedAt": "2026-12-09T03:46:31.182Z",
+      "sha": "2ed99f6b2ff77661f12dcfcdf8bb296d5b1dbeff",
+      "at": "2026-12-09T19:30:10Z",
+      "run": "https://github.com/ViviDynamics/qare/actions/runs/48386674424/attempts/1",
+      "recordedAt": "2026-12-09T19:33:20.758Z",
       "entry": "sha256:f69bd521dbf0bc8dd555419d885abff154ff2995ec02c0ac975bca4ccf1440c6"
     }
   }
