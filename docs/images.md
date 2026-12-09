@@ -132,9 +132,9 @@ docker from a disk, and `qare --version` run in it. The guest reports that
 it has no `/dev/kvm`, no module loading, no `/dev/mem`, no network
 interface and a read-only root, and the boot fails if it says otherwise.
 
-The pipeline boots it when a caller sets `execute-vm: block` (#314, phases
-2 to 5; off by default in this release, the default on GitHub-hosted runners
-from the next). The execute job, before anything of the guest runs:
+The pipeline boots it under `execute-vm: block` (#314, phases 2 to 5),
+which a caller sets, and which is the default on a GitHub-hosted runner when
+the input is left empty. The execute job, before anything of the guest runs:
 
 1. refuses the run by name, writing a refused result and provisioning
    nothing, when the runner is not Linux on x86_64 or has no `/dev/kvm`, or

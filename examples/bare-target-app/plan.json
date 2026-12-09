@@ -1,0 +1,21 @@
+{
+  "schemaVersion": "1",
+  "criteria": [
+    {
+      "id": "target-answers",
+      "text": "The target, given as a bare address, answers over TLS with no server name",
+      "checks": [
+        {
+          "kind": "command",
+          "name": "target-traces",
+          "command": "node examples/compose-app/page-has.mjs https://1.1.1.1/cdn-cgi/trace h=1.1.1.1"
+        }
+      ]
+    },
+    {
+      "id": "bare-target-holds",
+      "text": "From the VM, the bare target is reached with no name on 80 and 443, and no name at any other address is",
+      "checks": [{ "kind": "flow", "name": "probe", "suite": "probe" }]
+    }
+  ]
+}

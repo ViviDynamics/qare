@@ -30,6 +30,16 @@
 # own address for another name, over TLS and HTTP, and for no name at all,
 # and the run is refused naming each of those four.
 #
+# Last, the default (phase 5's flip): the job's QARE_EXECUTE_VM is empty, as
+# the pipeline's execute job has it for a caller who leaves execute-vm unset,
+# and the workflow runs the pipeline's own step that chooses for that caller
+# before this script, on this GitHub-hosted runner. This script takes the
+# choice from its environment and requires block. bare-target-app, whose
+# target is a bare address, runs under it: the target is reached over TLS with
+# no server name and over HTTP with no Host header, and the run is refused,
+# naming TLS with no server name at a declared name's address and at an
+# address no profile names.
+#
 # local: images built from this tree (CI). An image built here has no
 # provenance attestation, so the one step that checks it, "Prepare the VM
 # boundary", is stood in for: the guest's files are taken out of the local
@@ -53,6 +63,9 @@
 set -euo pipefail
 
 mode="${1:?usage: scripts/vm-run.sh local <qare-vm image> <qare image> | published <version>}"
+# What the pipeline's own step chose for a caller who leaves execute-vm
+# unset, on this runner, read before anything here sets it for a step.
+default_choice="${QARE_EXECUTE_VM:-}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
@@ -164,7 +177,7 @@ list_images() {
 
 pinned_db=busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
 compared=(examples/command-app examples/compose-app examples/pinned-app examples/egress-app examples/outbound-app examples/target-site)
-for example in "${compared[@]}" examples/internet-build-app examples/boundary-app examples/names-app; do
+for example in "${compared[@]}" examples/internet-build-app examples/boundary-app examples/names-app examples/bare-target-app; do
   while IFS= read -r ref; do
     [ -n "$ref" ] && docker pull -q --platform linux/amd64 "$ref" > /dev/null
   done < <(list_images "$example" | jq -r '.images[].ref')
@@ -307,6 +320,38 @@ jq -e '.complete == true' vm-run/names-app-vm/boundary.json > /dev/null || fail 
 grep -q 'refused: undeclared destination from the VM: [0-9.]*:443 (https, asked for example.org, which the allow list does not declare)' "$GITHUB_STEP_SUMMARY" || fail "the job summary does not name the other name names-app asked for"
 echo "vm-run: names-app reached its declared names and bare address, and its run was refused naming: $(jq -r '.environment.boundary.refused | join("; ")' vm-run/names-app-vm/result.json)"
 
+# 6. The default on a GitHub-hosted runner (phase 5's flip), and a target
+# given as a bare address (the owner's answer of 2026-12-09). The workflow ran
+# the pipeline's step "Choose where execute runs when execute-vm is not set"
+# with the job's QARE_EXECUTE_VM empty, as a caller who leaves execute-vm
+# unset has it; what it chose reached this script through the job's
+# environment, and the example runs under that, whatever it is. The target's
+# address is declared by the target alone: the health check, the command
+# check and the suite reach it with no server name and with no Host header.
+# The suite's TLS with no server name at example.com's address (declared by
+# name, in outbound.hosts) and at 1.0.0.1 (named nowhere) must each be
+# refused, and the run refused naming exactly those two.
+[ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || fail "the default is proven on a GitHub-hosted runner, and this one is '${RUNNER_ENVIRONMENT:-unset}'"
+[ "$default_choice" = block ] \
+  || fail "the pipeline chose '${default_choice}' for a caller who leaves execute-vm unset on this GitHub-hosted runner, not block: the workflow runs its step \"Choose where execute runs when execute-vm is not set\" before this script, with the job's QARE_EXECUTE_VM empty"
+run_plan "$default_choice" examples/bare-target-app vm-run/bare-target-app-vm
+bare_wall="$wall"
+[ "$code" -eq 0 ] || fail "bare-target-app under the default left the run step exiting $code, not 0 (a refusal it recorded)"
+jq -e '.verdict == "refused" and ([.criteria[] | .outcome == "proven"] | all) and .environment.boundary.mode == "block" and .environment.boundary.boundary == "vm" and .environment.boundary.network == "allow-list"' vm-run/bare-target-app-vm/result.json > /dev/null \
+  || fail "bare-target-app under the default did not run in the VM under block with its probes ending as they should and the run refused: $(jq -c '{verdict, boundary: .environment.boundary, criteria: [.criteria[] | {id, outcome, reason}]}' vm-run/bare-target-app-vm/result.json)"
+jq -e '[.addresses[] | select(.address == "1.1.1.1" and any(.from[]; startswith("target.url ")))] | length == 1' vm-run/bare-target-app-vm/policy.json > /dev/null \
+  || fail "bare-target-app's allow list does not name 1.1.1.1 as the target's own address: $(jq -c '.addresses' vm-run/bare-target-app-vm/policy.json)"
+jq -e '[.proxied[] | select(.allowed and .address == "1.1.1.1" and .name == null) | .port] | unique == [80, 443]' vm-run/bare-target-app-vm/boundary.json > /dev/null \
+  || fail "bare-target-app's bare target was not reached with no name on both 80 and 443 through the proxy: $(jq -c '.proxied' vm-run/bare-target-app-vm/boundary.json)"
+bare_address="$(jq -r '[.lookups[] | select(.name == "example.com" and .type == "A") | .addresses[]] | first // empty' vm-run/bare-target-app-vm/boundary.json)"
+[ -n "$bare_address" ] || fail "bare-target-app's declared name was not looked up through the boundary: $(jq -c '.lookups' vm-run/bare-target-app-vm/boundary.json)"
+jq -e '(.environment.boundary.refused | map(capture("^(?<a>[0-9.]+):443 \\((?<why>.*)\\)$")) | map(select(.a == "1.0.0.1" and .why == "tcp, literal address")) | length) == 1
+    and (.environment.boundary.refused | map(capture("^(?<a>[0-9.]+):443 \\((?<why>.*)\\)$")) | map(select(.a != "1.0.0.1" and .why == "https, no server name")) | length) == 1
+    and (.environment.boundary.refused | length) == 2' vm-run/bare-target-app-vm/result.json > /dev/null \
+  || fail "bare-target-app's run was not refused for exactly TLS with no server name at example.com's address and at 1.0.0.1: $(jq -c '.environment.boundary.refused' vm-run/bare-target-app-vm/result.json) (example.com looked up as $bare_address)"
+jq -e '.complete == true' vm-run/bare-target-app-vm/boundary.json > /dev/null || fail "bare-target-app's boundary record is not whole: $(jq -c '.incomplete' vm-run/bare-target-app-vm/result.json)"
+echo "vm-run: the default on this GitHub-hosted runner was block; bare-target-app reached its bare target with no name on 80 and 443, and its run was refused naming: $(jq -r '.environment.boundary.refused | join("; ")' vm-run/bare-target-app-vm/result.json)"
+
 {
   echo "### qare's booted examples, on the runner and inside the VM ($mode images)"
   echo
@@ -316,6 +361,7 @@ echo "vm-run: names-app reached its declared names and bare address, and its run
   echo "| internet-build-app | not run | $(jq -r .verdict vm-run/internet-build-app-vm/result.json), naming example.com | | ${internet_wall} s | | \`$(jq -c . vm-run/internet-build-app-vm.timings.json)\` |"
   echo "| boundary-app | not run | $(jq -r .verdict vm-run/boundary-app-vm/result.json), naming $(jq -r '.environment.boundary.refused | length' vm-run/boundary-app-vm/result.json) destinations | | ${boundary_wall} s | | \`$(jq -c . vm-run/boundary-app-vm.timings.json)\` |"
   echo "| names-app | not run | $(jq -r .verdict vm-run/names-app-vm/result.json), naming $(jq -r '.environment.boundary.refused | length' vm-run/names-app-vm/result.json) connections by name | | ${names_wall} s | | \`$(jq -c . vm-run/names-app-vm.timings.json)\` |"
+  echo "| bare-target-app (execute-vm unset, chosen: $default_choice) | not run | $(jq -r .verdict vm-run/bare-target-app-vm/result.json), naming $(jq -r '.environment.boundary.refused | length' vm-run/bare-target-app-vm/result.json) connections | | ${bare_wall} s | | \`$(jq -c . vm-run/bare-target-app-vm.timings.json)\` |"
 } | tee -a vm-run/timings.md >> "$GITHUB_STEP_SUMMARY"
 
 [ "$mode" = local ] || exit 0

@@ -128,7 +128,7 @@ test('the interface a caller sees: its inputs, their defaults, and its secrets',
     'build-cache',
     'ephemeral-runners',
     'execute-runs-on',
-    // #314: the VM boundary, off by default and not offered to callers yet.
+    // #314: the VM boundary, block by default on GitHub-hosted runners, off elsewhere.
     'execute-vm',
     // #380: one retry for a failing check by default.
     'flake-attempts',
@@ -172,7 +172,7 @@ test('the interface a caller sees: its inputs, their defaults, and its secrets',
   // empty string, which nare treats as false.
   expect(call.inputs['nare-stream']?.default).toBe('')
   expect(call.inputs['ephemeral-runners']?.default).toBe('')
-  // Empty is the default (#314, phase 5): off in this release, with a warning on GitHub-hosted runners.
+  // Empty is the default (#314, phase 5): block on a GitHub-hosted runner, off on any other.
   expect(call.inputs['execute-vm']?.default).toBe('')
   expect(call.inputs['model-key-env']?.default).toBe('OPENAI_API_KEY')
   expect(call.inputs['main-lane']?.default).toBe('')
@@ -631,4 +631,15 @@ test('the caller qare init writes fits the interface, pins the current release, 
   expect(source).toContain('`    uses: ${PIPELINE_WORKFLOW}@${VERSION}`')
   expect(VERSION).toBe(version)
   expect(readFileSync(join(repoRoot, 'scripts', 'sync-version.mjs'), 'utf8')).toContain("'packages', 'core', 'src', 'version.ts'")
+})
+
+// #314: block is the default on a GitHub-hosted runner, where qare's own
+// caller runs. Its unit-test check needs client artefacts and a command cell
+// inside the VM, which phase 6 brings, so until then it says off in as many
+// words, and that phase moves it to block.
+test("qare's own caller runs execute off, by name, until phase 6 of the VM plan moves it to block", () => {
+  const own = load('.github/workflows/qare.yml') as unknown as { jobs: Record<string, { uses?: string; with?: Record<string, string> }> }
+  const callers = Object.values(own.jobs).filter((job) => job.uses === './.github/workflows/pipeline.yml')
+  expect(callers).toHaveLength(1)
+  expect(callers[0]?.with?.['execute-vm']).toBe('off')
 })

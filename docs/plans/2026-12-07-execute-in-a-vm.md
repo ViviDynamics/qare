@@ -481,7 +481,7 @@ other refused or blocked run.
 
 | Input | Default | What it is |
 | --- | --- | --- |
-| `execute-vm` | Empty, which is `off`, through phase 5's release, which warns on GitHub-hosted runners; then `block` on GitHub-hosted runners (decided 2026-12-07, with the warning release decided 2026-12-08); `off` elsewhere | `block` runs execute and main_execute in a VM on the runner and holds what leaves it to the allow list derived from the profile. `off` runs them as ADR-0005 describes, and the evidence says the run had no VM boundary. Any other value stops the run by name. |
+| `execute-vm` | Empty, which is `block` on GitHub-hosted runners and `off` elsewhere, since the release after phase 5's warning releases (decided 2026-12-07, with the warning release decided 2026-12-08 and the flip's timing on 2026-12-09) | `block` runs execute and main_execute in a VM on the runner and holds what leaves it to the allow list derived from the profile. `off` runs them as ADR-0005 describes, and the evidence says the run had no VM boundary. Any other value stops the run by name. |
 
 A value that only records was asked for in #314's original criteria. There
 is none, by the owner's decisions of 2026-10-10 and 2026-12-07: `block` is
@@ -763,11 +763,16 @@ blocked naming both
   and the address it resolved to, and records the name.
 - [x] CI shows a connection to an allowed address that asks for another
   name refused and named, and a connection that names no host refused.
-- [ ] `execute-vm` defaults to `block` on GitHub-hosted runners (the owner's
+- [x] `execute-vm` defaults to `block` on GitHub-hosted runners (the owner's
   decision of 2026-12-07), and stays `off` elsewhere. Not in phase 5's
   release, by the owner's answer of 2026-12-08: that release keeps `off`
   the default and warns on GitHub-hosted runners, and the default flips in
-  the release after it, which ticks this box.
+  the release after it. Flipped in the next merge after 2026.12.49, with
+  nothing merged before it (the owner's answer of 2026-12-09); see "What the
+  flip changed" below. Proven on `ubuntu-latest` by CI's `vm-image` job and
+  the release's `vm-check`, which leave `QARE_EXECUTE_VM` empty, as execute
+  has it for a caller who leaves the input unset, run the pipeline's own
+  step that chooses, and require `block` and a run inside the VM.
 
 What phase 5 changed from this plan:
 
@@ -822,6 +827,44 @@ What phase 5 changed from this plan:
   which the same provider serves there, over TLS and HTTP, and for no name
   at all. Without the boundary those reach the provider; inside it the run
   is refused for exactly those four, by name.
+
+What the flip changed (the release after 2026.12.49):
+
+- **Where the choice is made.** A step of execute, "Choose where execute
+  runs when execute-vm is not set", runs only when the input is empty. On a
+  runner whose `RUNNER_ENVIRONMENT` is `github-hosted` it writes `block` to
+  the job's environment, and `off` on any other, so every step after it,
+  the prepare step's condition, the run and the teardown, reads the value
+  the run has, as for an explicit one. An explicit `off` or `block` never
+  reaches it. main_execute still runs on the runner (phase 6).
+- **A notice, not a warning.** The warning is gone. A run left on the
+  default on a GitHub-hosted runner says in its step summary that it runs
+  in the VM under `block` by default, how to declare hosts in
+  `outbound.hosts` (every package index and registry a build or a test
+  installs from included), and how to opt out with `execute-vm: off`. As
+  before, it names no host the run used. The evidence says which boundary
+  the run had, as for an explicit value.
+- **A hosted runner that cannot boot the VM** (arm64, macOS, Windows) is
+  refused by name under the default, naming `execute-vm: off`, as under an
+  explicit `block`.
+- **A target given as a bare address** (`target.url` or `target.hosts`) is a
+  declared address, by the owner's answer of 2026-12-09: a TLS connection
+  to it with no server name, or an HTTP request with no `Host` header, goes
+  on, as one to an address `outbound.hosts` declares does. An address only
+  `client.hosts` or the mail source names is not a target's, and still
+  needs a name on 80 and 443.
+- **qare's own caller says `off`** in as many words: its unit-test check
+  runs the build it hands over in a command cell, and both reach the guest
+  in phase 6, which moves that caller to `block`.
+- **The proof** is `scripts/vm-run.sh` again, in CI's `vm-image` job and the
+  release's `vm-check`. Each job leaves `QARE_EXECUTE_VM` empty and runs the
+  pipeline's own choosing step on `ubuntu-latest` under the condition the
+  pipeline gives it; vm-run.sh takes what it chose, requires `block`, and
+  runs a new example, `bare-target-app`, under it. Its target is `1.1.1.1`:
+  the health check, a command check and its suite reach it with no server
+  name and with no `Host` header, and its suite's TLS with no server name at
+  the address its declared `example.com` resolved to and at `1.0.0.1` is
+  refused, and the run with it, naming exactly those two.
 
 **Phase 6: the rest of execute.**
 

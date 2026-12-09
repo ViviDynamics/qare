@@ -1,0 +1,16 @@
+# A target given as a bare address (#314, the owner's answer of 2026-12-09).
+# A connection to a bare address sends no name, so the target's address
+# counts as declared: TLS with no server name, and HTTP with no Host header,
+# reach it, as they reach an address outbound.hosts declares. outbound.hosts
+# declares one name, whose address must still be asked for by name.
+target:
+  url: https://1.1.1.1
+  health: { http: /cdn-cgi/trace, timeout: 30s }
+outbound:
+  hosts: [example.com]
+suites:
+  # Reaches the bare target with no name, and asks an address no profile
+  # names as itself for no name: each probe must end as it should.
+  - name: probe
+    command: "node examples/bare-target-app/probe.mjs"
+    kind: flow

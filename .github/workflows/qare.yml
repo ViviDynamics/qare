@@ -146,6 +146,13 @@ jobs:
       main-lane: 'true'
       main-lane-dry-run: 'false'
       main-lane-record-passes: 'true'
+      # Off, said in as many words, while block is the default on this
+      # hosted runner (#314): execute runs on the runner, as before. The
+      # unit-test check runs the build this caller hands over (artefacts)
+      # in a command cell, and handing client artefacts and a cell into the
+      # VM is phase 6 of the plan (docs/plans/2026-12-07-execute-in-a-vm.md),
+      # which also moves this caller to block.
+      execute-vm: 'off'
     secrets:
       model-key: ${{ secrets.QARE_PLANNER_KEY }}
       # Who qare posts as (#61): the App once #155 has stored its id and key,

@@ -329,8 +329,10 @@ requires:                        # optional: what the profile requires of the ho
 outbound:                        # optional: hosts a build's RUN steps or a suite fetch from (#314)
   hosts: [registry.npmjs.org, "*.fonts.example"]  # a name, or *. and a name for one label under it,
                                  # or an IPv4 address, which a TLS connection reaches with no server
-                                 # name; read only by the VM boundary (execute-vm: block), whose allow
-                                 # list they join; a stub's own host is never one
+                                 # name; read only by the VM boundary (execute-vm: block, the default
+                                 # on GitHub-hosted runners), whose allow list they join; every package
+                                 # index a build or a test installs from belongs here; a stub's own
+                                 # host is never one
 redact:                          # optional: fixture data that must not be published
   values: ["jane@pilot.example"] # literal strings
   patterns: ['CUST-\d{6}']       # regular expressions
@@ -3054,8 +3056,10 @@ generator, Argos for visual review, API before/after on Go services.
   Firecracker VM inside the GitHub-hosted runner, and firewall rules and a
   resolver on the runner, outside the VM, hold what leaves it to an allow
   list derived from the profile. Decided by the owner on 2026-12-07 (#314);
-  built in phases. Phases 2 to 4 are in the pipeline behind
-  `execute-vm: block`, offered to callers and off by default: the plan runs
+  built in phases. Phases 2 to 5 are in the pipeline behind
+  `execute-vm: block`, the default on GitHub-hosted runners when the input
+  is left empty, and `off` on any other runner; an explicit `off` or `block`
+  is honoured on either. Under it the plan runs
   in a VM with the images its stack starts and builds from pulled on the
   runner by digest and handed in, everything that leaves the VM is held by
   address to the allow list `qare boundary policy` derives from the profile
@@ -3067,11 +3071,15 @@ generator, Argos for visual review, API before/after on Go services.
   the TLS server name without opening TLS, and carries it on only for a
   declared name that qare's resolver resolved to the address it was sent to;
   a connection that names no host is refused, but for one to a bare address
-  `outbound.hosts` declares. A connection on another port reaches only an
-  address a declared host resolved to, and its name is not checked. The
-  phase 5 release keeps `execute-vm` off by default and warns, on
-  GitHub-hosted runners, that the release after it makes `block` the
-  default there.
+  the target (`target.url`, `target.hosts`) or `outbound.hosts` declares. A
+  connection on another port reaches only an address a declared host
+  resolved to, and its name is not checked. Every host a build or a suite
+  fetches from, each package index and registry a build or a test installs
+  from included, must be in `outbound.hosts`. After one release that warned
+  callers on GitHub-hosted runners, `block` became their default; a run left
+  on the default says so in its job summary, with how to declare hosts and
+  how to opt out with `execute-vm: off`. main_execute still runs on the
+  runner (phase 6).
   ([ADR-0014](./decisions/adr-0014-execute-in-a-vm-on-hosted-runners.md))
 
 ## Open questions
