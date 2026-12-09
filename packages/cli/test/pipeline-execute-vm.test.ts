@@ -7,8 +7,8 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, expect, test } from 'vitest'
 import { parse } from 'yaml'
 
-// The pipeline input execute-vm (#314, ADR-0014, phase 2): off by default,
-// and under block the execute job verifies the guest's provenance with no
+// The pipeline input execute-vm (#314, ADR-0014): block by default on a
+// GitHub-hosted runner and off elsewhere (phase 5), and under block the execute job verifies the guest's provenance with no
 // token, runs the plan inside the VM, and never runs it on the runner when
 // the VM cannot be had. The boot itself is proven on a hosted runner by CI's
 // vm-image job and the release's vm-check (scripts/vm-run.sh).
@@ -47,7 +47,7 @@ function runStep(source: string, dir: string, env: Record<string, string>): { st
   return { status: result.status, stdout: result.stdout, stderr: result.stderr, summary }
 }
 
-test('execute-vm defaults to empty, which is off, and offers block, enforcing by address and on 80 and 443 by name (#314, phase 5)', () => {
+test('execute-vm defaults to empty, which is block on a GitHub-hosted runner and off elsewhere, enforcing by address and on 80 and 443 by name (#314, phase 5)', () => {
   const input = workflow.on.workflow_call.inputs['execute-vm']
   expect(input?.default).toBe('')
   expect(input?.description).not.toContain('not offered to callers')
@@ -58,35 +58,58 @@ test('execute-vm defaults to empty, which is off, and offers block, enforcing by
   expect(input?.description).toContain('an undeclared destination refuses the whole run')
   expect(input?.description).not.toContain('does not yet check the name')
   expect(input?.description).toContain('naming execute-vm: off')
-  expect(input?.description).toContain('Left empty, the default, it is off in this release')
+  expect(input?.description).toContain('Left empty, the default, it is block on a GitHub-hosted runner')
+  expect(input?.description).toContain('and off on any other; an explicit off or block is honoured on either')
+  expect(input?.description).toContain('each package index included, must be in the profile\'s outbound.hosts')
+  expect(input?.description).not.toContain('it is off in this release')
   expect(input?.description).toContain('Any other value stops the run by name')
   expect(execute.env?.QARE_EXECUTE_VM).toBe('${{ inputs.execute-vm }}')
+  // The warning release is over: nothing warns any more.
+  expect(execute.steps.map((step) => step.name)).not.toContain('Warn that execute-vm becomes block on GitHub-hosted runners')
+  expect(text).not.toContain('::warning title=execute-vm becomes block')
 })
 
-test('on a GitHub-hosted runner with execute-vm left empty, execute warns that the next release makes block the default, naming no host (#314, phase 5)', () => {
-  const step = stepOf('Warn that execute-vm becomes block on GitHub-hosted runners')
+/** The env file a step wrote, as the variables it sets. */
+function written(dir: string): Record<string, string> {
+  const file = join(dir, 'github-env')
+  if (!existsSync(file)) return {}
+  return Object.fromEntries(readFileSync(file, 'utf8').split('\n').filter((line) => line !== '').map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]))
+}
+
+test('with execute-vm left empty, a GitHub-hosted runner runs execute under block and says so in the step summary, and any other runner stays off (#314, phase 5)', () => {
+  const name = 'Choose where execute runs when execute-vm is not set'
+  const step = stepOf(name)
+  // An explicit off or block never reaches it.
   expect(step.if).toBe("env.QARE_EXECUTE_VM == ''")
   const names = execute.steps.map((candidate) => candidate.name)
-  expect(names.indexOf('Warn that execute-vm becomes block on GitHub-hosted runners')).toBeLessThan(names.indexOf('Run the plan'))
+  // It decides before anything reads the choice: the prepare step's condition, the run and the teardown.
+  expect(names.indexOf(name)).toBeLessThan(names.indexOf('Prepare the VM boundary'))
+  expect(names.indexOf(name)).toBeLessThan(names.indexOf('Run the plan'))
+  const before = execute.steps.slice(0, names.indexOf(name))
+  expect(JSON.stringify(before)).not.toContain('QARE_EXECUTE_VM')
   expect(Object.keys(step.env ?? {})).toEqual(['QARE_VERSION'])
   const dir = scratch()
-  const hosted = runStep(step.run ?? '', dir, { RUNNER_ENVIRONMENT: 'github-hosted', QARE_VERSION: '2026.12.48' })
+  const hosted = runStep(step.run ?? '', dir, { RUNNER_ENVIRONMENT: 'github-hosted', QARE_VERSION: '2026.12.50', GITHUB_ENV: join(dir, 'github-env') })
   expect(hosted.status).toBe(0)
-  const warning = hosted.stdout.trim()
-  expect(warning).toMatch(/^::warning title=execute-vm becomes block::/)
-  expect(warning.split('\n')).toHaveLength(1)
-  expect(warning).toContain('The next qare release after 2026.12.48 makes execute-vm: block the default on GitHub-hosted runners')
-  expect(warning).toContain('under outbound.hosts in the profile (.qa/config.yml)')
-  expect(warning).toContain('or set execute-vm: off to keep running on the runner')
+  expect(written(dir)).toEqual({ QARE_EXECUTE_VM: 'block' })
+  // A notice in the step summary, not a warning annotation.
+  expect(hosted.stdout).toBe('')
+  expect(hosted.summary).toContain('### execute runs in a VM by default on GitHub-hosted runners')
+  expect(hosted.summary).toContain('execute-vm is not set, so this run executes inside a VM under execute-vm: block, which qare 2026.12.50 makes the default on GitHub-hosted runners.')
+  expect(hosted.summary).toContain('an undeclared destination refuses the run, naming it')
+  expect(hosted.summary).toContain('under outbound.hosts in the profile (.qa/config.yml), every package index and registry a build or a test installs from included')
+  expect(hosted.summary).toContain('or set execute-vm: off to run execute on the runner, with no VM boundary')
   // No dash as punctuation in a sentence the caller reads.
-  expect(warning).not.toMatch(/[\u2013\u2014]/)
-  expect(hosted.summary).toContain('### execute-vm becomes block in the next release')
-  expect(hosted.summary).toContain('The next qare release after 2026.12.48')
-  // A self-hosted runner keeps off after the flip too, so it is not warned.
-  const selfHosted = runStep(step.run ?? '', scratch(), { RUNNER_ENVIRONMENT: 'self-hosted', QARE_VERSION: '2026.12.48' })
-  expect(selfHosted.status).toBe(0)
-  expect(selfHosted.stdout).toBe('')
-  expect(selfHosted.summary).toBe('')
+  expect(hosted.summary).not.toMatch(/[\u2013\u2014]/)
+  // A self-hosted runner, or one that does not say, stays off, and nothing is said.
+  for (const environment of ['self-hosted', '']) {
+    const other = scratch()
+    const result = runStep(step.run ?? '', other, { RUNNER_ENVIRONMENT: environment, QARE_VERSION: '2026.12.50', GITHUB_ENV: join(other, 'github-env') })
+    expect(result.status).toBe(0)
+    expect(written(other)).toEqual({ QARE_EXECUTE_VM: 'off' })
+    expect(result.stdout).toBe('')
+    expect(result.summary).toBe('')
+  }
 })
 
 test('the prepare step runs only when the VM is asked for, after the flavour image is pulled, and holds no token (rule 7)', () => {

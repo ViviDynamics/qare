@@ -243,9 +243,12 @@ on:
           address a declared host resolved to, and its name is not checked.
           A runner without KVM, the android flavour and a profile that needs
           an emulator or a device are refused under it, naming execute-vm:
-          off. Left empty, the default, it is off in this release, and a run
-          on a GitHub-hosted runner warns that the next release makes block
-          the default there. Any other value stops the run by name.
+          off. Left empty, the default, it is block on a GitHub-hosted runner,
+          which the step summary says, and off on any other; an explicit off
+          or block is honoured on either. Under block, every host a build or
+          a suite fetches from, each package index included, must be in the
+          profile's outbound.hosts. main_execute runs on the runner whatever
+          this says. Any other value stops the run by name.
         type: string
         default: ''
       self-hosted:
@@ -1383,8 +1386,10 @@ jobs:
     # container, and the evidence names the kind of host that produced it.
     #
     # Whether the run executes in a VM of its own (#314, ADR-0014) is the
-    # caller's input, read by the steps from here so a step run outside a
-    # workflow (scripts/compose-boot.sh) sees it unset, which is off.
+    # caller's input, read by the steps from here. Left empty, a step of the
+    # job sets it for the steps after it: block on a GitHub-hosted runner,
+    # off elsewhere. A step run outside a workflow (scripts/compose-boot.sh)
+    # sees it unset, which is off.
     env:
       QARE_REPOSITORY_VISIBILITY: ${{ github.event.repository.visibility }}
       QARE_SELF_HOSTED: ${{ inputs.self-hosted }}
@@ -1562,23 +1567,30 @@ jobs:
           fi
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
           echo "digest=$immutable" >> "$GITHUB_OUTPUT"
-      # The one warning release before execute-vm defaults to block on
-      # GitHub-hosted runners (#314, phase 5; the owner's answer of
-      # 2026-12-08). A caller who leaves the input empty runs off here, and
-      # is told which release changes that and how to declare the hosts its
-      # builds and suites reach. It names no host the run used: there is no
-      # mode that only records, so nothing here knows them.
-      - name: Warn that execute-vm becomes block on GitHub-hosted runners
+      # execute-vm left empty (#314, phase 5; the owner's answers of
+      # 2026-12-07 and 2026-12-08): block on a GitHub-hosted runner, off on any
+      # other. The choice is written to the job's environment, so every step
+      # after this one reads the value the run has, as if the caller had set
+      # it, and an explicit off or block never reaches here. A caller left on
+      # the default is told so in the step summary, with how to declare the
+      # hosts its builds and suites reach and how to opt out. It names no host
+      # the run used: there is no mode that only records, so nothing here
+      # knows them. The evidence says which boundary the run had, as for an
+      # explicit value.
+      - name: Choose where execute runs when execute-vm is not set
         if: env.QARE_EXECUTE_VM == ''
         shell: bash
         env:
           QARE_VERSION: ${{ needs.collect.outputs.qare-version }}
         run: |
           set -euo pipefail
-          [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || exit 0
-          message="execute-vm is not set, so this run executed on the runner (off), as qare ${QARE_VERSION:-this release} does by default. The next qare release after ${QARE_VERSION:-this one} makes execute-vm: block the default on GitHub-hosted runners: execute will run inside a VM that reaches only the hosts the profile declares (the target and target.hosts, client.hosts, the mail source, and outbound.hosts), and an undeclared destination will refuse the run. List every other host a build or a suite fetches from under outbound.hosts in the profile (.qa/config.yml), or set execute-vm: off to keep running on the runner."
-          echo "::warning title=execute-vm becomes block::$message"
-          { echo "### execute-vm becomes block in the next release"; echo; echo "$message"; } >> "$GITHUB_STEP_SUMMARY"
+          if [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then
+            echo "QARE_EXECUTE_VM=off" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          echo "QARE_EXECUTE_VM=block" >> "$GITHUB_ENV"
+          message="execute-vm is not set, so this run executes inside a VM under execute-vm: block, which qare ${QARE_VERSION:-this release} makes the default on GitHub-hosted runners. The VM reaches only the hosts the profile declares (the target and target.hosts, client.hosts, the mail source, and outbound.hosts), and an undeclared destination refuses the run, naming it. List every other host a build or a suite fetches from under outbound.hosts in the profile (.qa/config.yml), every package index and registry a build or a test installs from included, or set execute-vm: off to run execute on the runner, with no VM boundary."
+          { echo "### execute runs in a VM by default on GitHub-hosted runners"; echo; echo "$message"; } >> "$GITHUB_STEP_SUMMARY"
       # The VM boundary (#314, ADR-0014), when the caller asks for it: the
       # guest the run boots, from the same release as the flavour image, held
       # to its build provenance before anything of it runs. The release

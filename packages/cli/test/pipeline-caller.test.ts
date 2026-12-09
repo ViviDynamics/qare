@@ -128,7 +128,7 @@ test('the interface a caller sees: its inputs, their defaults, and its secrets',
     'build-cache',
     'ephemeral-runners',
     'execute-runs-on',
-    // #314: the VM boundary, off by default and not offered to callers yet.
+    // #314: the VM boundary, block by default on GitHub-hosted runners, off elsewhere.
     'execute-vm',
     // #380: one retry for a failing check by default.
     'flake-attempts',
@@ -172,7 +172,7 @@ test('the interface a caller sees: its inputs, their defaults, and its secrets',
   // empty string, which nare treats as false.
   expect(call.inputs['nare-stream']?.default).toBe('')
   expect(call.inputs['ephemeral-runners']?.default).toBe('')
-  // Empty is the default (#314, phase 5): off in this release, with a warning on GitHub-hosted runners.
+  // Empty is the default (#314, phase 5): block on a GitHub-hosted runner, off on any other.
   expect(call.inputs['execute-vm']?.default).toBe('')
   expect(call.inputs['model-key-env']?.default).toBe('OPENAI_API_KEY')
   expect(call.inputs['main-lane']?.default).toBe('')
