@@ -18,6 +18,8 @@
 #             paths, with .qare-vm/run.env and .qare-vm/run.args beside them
 #   /dev/vde  run mode: the output disk, raw, which the runner reads after the
 #             VM has stopped
+#   /dev/vdf  run mode, optional: the build cache's own output disk, raw, for
+#             a run that writes a build cache (main_execute, #314 phase 6)
 #
 # Kernel command line keys:
 #   qare.mode=check      phase 1: report the guest's facts, start docker,
@@ -38,8 +40,13 @@
 #                        and counts any IPv6 the guest sends anyway
 #
 # run.env lines are `workspace=<absolute path>`, the directory whose evidence/
-# goes out, and `extra=<absolute path>`, a file copied into evidence/ after
-# the run when it exists. run.args holds one argument a line.
+# goes out, `extra=<absolute path>`, a file copied into evidence/ after the
+# run when it exists, and `cache=<absolute path>`, the directory the run writes
+# a build cache to: it is bound over a directory of the scratch disk, which
+# has the room the inputs disk does not, and written to /dev/vdf after the run
+# as a tar stream of `cache/`, with the same header as the evidence. A cache
+# that cannot be written is reported and left out; it never changes how the
+# run ends. run.args holds one argument a line.
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 up() { cut -d' ' -f1 /proc/uptime; }
@@ -115,6 +122,7 @@ fi
 # guest's empty directory of the same name; only these may be.
 workspace=""
 extras=""
+cache=""
 if [ "$mode" = run ]; then
   [ -b /dev/vdd ] || fail "the inputs disk (/dev/vdd) is not attached"
   [ -b /dev/vde ] || fail "the output disk (/dev/vde) is not attached"
@@ -125,6 +133,7 @@ if [ "$mode" = run ]; then
     case "$line" in
       workspace=*) workspace="${line#workspace=}" ;;
       extra=*) extras="$extras ${line#extra=}" ;;
+      cache=*) cache="${line#cache=}" ;;
     esac
   done < "$spec/run.env"
   [ -n "$workspace" ] || fail "run.env names no workspace"
@@ -143,6 +152,15 @@ fi
 
 mount /dev/vdb /mnt/scratch || fail "the scratch disk (/dev/vdb) does not mount"
 mkdir -p /mnt/scratch/docker /mnt/scratch/containerd
+# The build cache the run writes (phase 6), on the scratch disk, at the path
+# the run names, owned as the inputs disk has that path.
+if [ -n "$cache" ]; then
+  [ -d "$cache" ] || fail "the build cache directory $cache is not on the inputs disk"
+  [ -b /dev/vdf ] || fail "run.env names a build cache, and its disk (/dev/vdf) is not attached"
+  mkdir -p /mnt/scratch/qare-cache/cache
+  chown "$(stat -c %u:%g "$cache")" /mnt/scratch/qare-cache/cache
+  mount --bind /mnt/scratch/qare-cache/cache "$cache" || fail "the build cache directory $cache does not bind"
+fi
 mount --bind /mnt/scratch/docker /var/lib/docker
 mount --bind /mnt/scratch/containerd /var/lib/containerd
 
@@ -223,6 +241,24 @@ case "$mode" in
       report written_s "$(up)"
     else
       report evidence_bytes none
+    fi
+    # The build cache, after the evidence and on a disk of its own: one that
+    # does not fit, or cannot be written, is named and left out.
+    if [ -n "$cache" ]; then
+      if tar --format=pax --no-xattrs --numeric-owner -C /mnt/scratch/qare-cache -cf /mnt/scratch/cache.tar cache 2> /var/log/cache-tar.log; then
+        cache_bytes="$(stat -c %s /mnt/scratch/cache.tar)"
+        if dd if=/mnt/scratch/cache.tar of=/dev/vdf bs=4096 seek=1 conv=fsync 2> /var/log/cache-dd.log &&
+          printf 'QARE-VM-OUTPUT 1\nexit %s\nbytes %s\n' "$code" "$cache_bytes" | dd of=/dev/vdf bs=4096 count=1 iflag=fullblock conv=sync,fsync 2> /dev/null; then
+          report cache_bytes "$cache_bytes"
+        else
+          report cache_bytes none
+          report cache_error "the build cache stream ($cache_bytes bytes) does not fit its disk"
+        fi
+        rm -f /mnt/scratch/cache.tar
+      else
+        report cache_bytes none
+        report cache_error "the build cache could not be written as a tar stream: $(tail -n 3 /var/log/cache-tar.log | tr '\n' ' ')"
+      fi
     fi
     finish 0
     ;;

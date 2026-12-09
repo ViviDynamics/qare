@@ -3056,7 +3056,7 @@ generator, Argos for visual review, API before/after on Go services.
   Firecracker VM inside the GitHub-hosted runner, and firewall rules and a
   resolver on the runner, outside the VM, hold what leaves it to an allow
   list derived from the profile. Decided by the owner on 2026-12-07 (#314);
-  built in phases. Phases 2 to 5 are in the pipeline behind
+  built in phases. Phases 2 to 6 are in the pipeline behind
   `execute-vm: block`, the default on GitHub-hosted runners when the input
   is left empty, and `off` on any other runner; an explicit `off` or `block`
   is honoured on either. Under it the plan runs
@@ -3078,8 +3078,11 @@ generator, Argos for visual review, API before/after on Go services.
   from included, must be in `outbound.hosts`. After one release that warned
   callers on GitHub-hosted runners, `block` became their default; a run left
   on the default says so in its job summary, with how to declare hosts and
-  how to opt out with `execute-vm: off`. main_execute still runs on the
-  runner (phase 6).
+  how to opt out with `execute-vm: off`. From phase 6 main_execute, the
+  main lane's run, is chosen and run the same way: the build cache goes into
+  the VM on a disk, and the next one comes back on a disk of its own, read
+  by qare's extractor on the runner. A client build's artefacts reach the
+  guest in the workspace, and its cell runs there.
   ([ADR-0014](./decisions/adr-0014-execute-in-a-vm-on-hosted-runners.md))
 
 ## Open questions

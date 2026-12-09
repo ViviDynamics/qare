@@ -162,7 +162,7 @@ outcome counts, and the verdict line with where to find each criterion.
 | `runs-on` | `"ubuntu-latest"` | Where every job runs, as JSON: one label, or a list of labels for your own runners. |
 | `execute-runs-on` | empty | Where execute and main_execute run, in the same JSON form. Self-hosted execution requires a pool different from `runs-on`, unless `ephemeral-runners` is `true`. Empty still means `runs-on` on GitHub-hosted runners. See "Your own runners". |
 | `ephemeral-runners` | empty | `true` declares that each job gets a fresh machine destroyed afterwards, with no docker daemon, volume or cache shared between jobs. This caller declaration is recorded in `result.json` and posted evidence; qare cannot verify the lifecycle. See "Your own runners". |
-| `execute-vm` | empty | Empty, the default, is `block` on a GitHub-hosted runner and `off` on any other (#314). A run left on the default on a GitHub-hosted runner says so in its job summary, with how to declare hosts under `outbound.hosts` and how to opt out. An explicit `off` or `block` is honoured on any runner. `off` runs execute as described here, on the runner, and the evidence says the run had no VM boundary. `block` (#314, ADR-0014) runs the plan inside a Firecracker VM of its own on a GitHub-hosted Linux runner, built and attested by qare's release, and holds everything that leaves the VM to an allow list derived from the profile: the target and `target.hosts`, `client.hosts`, the mail source execute reads, and `outbound.hosts` for hosts a build or a suite fetches from. **Every package index and registry a build or a test installs from must be in `outbound.hosts`** (for example `registry.npmjs.org` for npm, or `pypi.org` and `files.pythonhosted.org` for pip), or the install's lookup is refused and the run with it. A stub's hosts, GitHub and registries are never on it: the images the run's stack starts and builds from are pulled on the runner and handed in, and a base a Dockerfile pins by digest is read from them. The runner enforces the list outside the VM: DNS reaches only qare's resolver, which answers the names the list declares and nothing else, and a TCP connection only an address it handed out. On ports 80 and 443 the connection also goes to qare's name proxy on the runner, which carries it on only for a declared name the resolver resolved to that address (see "The network boundary"). A connection on another port reaches only an address a declared host resolved to, and its name is not checked. Any other name, another name at a declared address, a connection on 80 or 443 that names no host (but one to a bare address the target or `outbound.hosts` declares), a literal address, the runner itself, metadata and private addresses, IPv6 and UDP are dropped, recorded in `boundary.json` (the list is `policy.json`), and refuse the whole run, each named in the comment and the job summary. It never sees what travels to a declared host. The android flavour and a profile that needs an emulator or an attached device are refused under it, naming `execute-vm: off`, and so is any runner that cannot boot the VM, an arm64 runner among them. main_execute, the main lane's run, still runs on the runner whatever this says. Any other value stops the run by name. See "The guest image, `qare-vm`" in docs/images.md. |
+| `execute-vm` | empty | Empty, the default, is `block` on a GitHub-hosted runner and `off` on any other (#314). A run left on the default on a GitHub-hosted runner says so in its job summary, with how to declare hosts under `outbound.hosts` and how to opt out. An explicit `off` or `block` is honoured on any runner. `off` runs execute as described here, on the runner, and the evidence says the run had no VM boundary. `block` (#314, ADR-0014) runs the plan inside a Firecracker VM of its own on a GitHub-hosted Linux runner, built and attested by qare's release, and holds everything that leaves the VM to an allow list derived from the profile: the target and `target.hosts`, `client.hosts`, the mail source execute reads, and `outbound.hosts` for hosts a build or a suite fetches from. **Every package index and registry a build or a test installs from must be in `outbound.hosts`** (for example `registry.npmjs.org` for npm, or `pypi.org` and `files.pythonhosted.org` for pip), or the install's lookup is refused and the run with it. A stub's hosts, GitHub and registries are never on it: the images the run's stack starts and builds from are pulled on the runner and handed in, and a base a Dockerfile pins by digest is read from them. The runner enforces the list outside the VM: DNS reaches only qare's resolver, which answers the names the list declares and nothing else, and a TCP connection only an address it handed out. On ports 80 and 443 the connection also goes to qare's name proxy on the runner, which carries it on only for a declared name the resolver resolved to that address (see "The network boundary"). A connection on another port reaches only an address a declared host resolved to, and its name is not checked. Any other name, another name at a declared address, a connection on 80 or 443 that names no host (but one to a bare address the target or `outbound.hosts` declares), a literal address, the runner itself, metadata and private addresses, IPv6 and UDP are dropped, recorded in `boundary.json` (the list is `policy.json`), and refuse the whole run, each named in the comment and the job summary. It never sees what travels to a declared host. The android flavour and a profile that needs an emulator or an attached device are refused under it, naming `execute-vm: off`, and so is any runner that cannot boot the VM, an arm64 runner among them. main_execute, the main lane's run, reads the input and chooses the same way, and runs inside a VM of its own under `block` (phase 6), with the build cache going in and coming out by disk (see "The build cache"). Any other value stops the run by name. See "The guest image, `qare-vm`" in docs/images.md. |
 | `self-hosted` | empty | `allow` lets a public repository's pipeline run on self-hosted runners. Empty, collect, plan and execute stop there by name, before any checkout. It changes nothing for a private repository or on hosted runners. See "Your own runners". |
 | `planner-diff-exclude` | empty | Space-separated git pathspecs left out of the planner's copy of the diff, for a diff too large to plan from whole within the model's context window (`nare-context-window`). execute and judge still read the full diff. |
 | `planner-diff-default-exclude` | `true` | Whether the planner's copy of the diff also leaves out lockfiles and common generated paths, on top of `planner-diff-exclude`. `false` keeps them in. The evidence comment lists every path left out. See "Defaults for real repositories". |
@@ -530,7 +530,8 @@ top of a copy of the checkout, so it needs buildx too. The runner's user must be
 has. A runner with no compose plugin says so in the job summary.
 
 `execute-vm: block` (#314), which is the default on a GitHub-hosted runner
-when `execute-vm` is left empty, needs more of the runner execute lands on: Linux
+when `execute-vm` is left empty, needs more of the runner execute and
+main_execute land on: Linux
 on x86_64 with `/dev/kvm`, passwordless `sudo` (Firecracker's jailer starts
 as root and drops to a user of its own, and the network boundary makes a tap,
 an nftables table and two accepts in docker's forward chain), `perl`,
@@ -1004,7 +1005,10 @@ the run cannot read keeps a run from passing: it is `blocked`.
 What this does not record: a connection to a literal address looks up no
 name, so the internal network refuses it and the record cannot list it.
 Under `execute-vm: block` (#314) the runner's own record lists it, with
-everything else that leaves the VM: see "The VM boundary" below.
+everything else that leaves the VM: see "The VM boundary" below. Inside the
+VM, in execute and in main_execute alike (phase 6), the stack is contained
+exactly as here, against the guest's daemon: the VM's allow list is a second
+record, outside the first, and replaces nothing of it.
 
 A stack is booted uncontained, and the comment says so with the reason,
 when the run cannot hold it to this: no image is named to run the resolver
@@ -1271,13 +1275,27 @@ a buildx layer cache (#381), kept with `actions/cache`:
 
 How it runs. execute and main_execute restore the newest cache under the key
 `qare-build-cache-<runner os>-`, make a `docker-container` buildx builder of
-their own (the default `docker` driver cannot use a local cache), and hand it
-to the run. The run asks compose which services build and writes an override
+their own on the runner (the runner's default `docker` driver cannot use a
+local cache), and hand it to the run. The run asks compose which services build and writes an override
 that reads each one's layers from the restored cache. main_execute also
 exports the layers of its build, and saves them under a new key once the run
 ends. A builder that will not start, or a compose that cannot list its
 services, leaves the images to build with no cache: the cache saves time and
 never gates a run.
+
+Inside the VM (`execute-vm: block`, #314 phase 6) no builder is made on the
+runner. The guest's own daemon builds, and its image store (containerd's,
+Docker's default) reads and writes a local cache with the default driver.
+The restored cache goes into the VM on the inputs disk, at its own path, and
+the run reads it there. main_execute's guest writes the next one over a
+directory of its scratch disk and, after the evidence, to a disk of its own.
+Once the VM has stopped, `qare boundary cache` reads that disk on the runner
+with no network, by the evidence's rules (regular files and directories
+only, nothing outside `cache/`, no path twice, at most 8 GiB and 200,000
+entries), into the directory the save step saves. A cache that is not
+written, does not fit, or breaks a rule is named in the step summary and
+nothing is saved; the run is unaffected. A pull request's run writes none
+inside the VM either: it is handed no directory to write to.
 
 Why the scope is safe. A cache a pull request could write would be read by
 main or by another pull request, and execute runs the pull request's code.
@@ -1300,10 +1318,12 @@ So:
   holds is image layers built from a checkout.
 - No job that holds a secret or a token restores it (#305).
 
-On compose that builds through bake, exporting a cache to a directory
-outside the build context needs a file system entitlement, so the main lane's
-build is run with `BUILDX_BAKE_ENTITLEMENTS_FS=0`. A pull request's build
-only reads and is not given it. Off by default: a cache costs storage (10 GB
+On compose that builds through bake, reading or exporting a cache in a
+directory outside the build context needs a file system entitlement, so a
+build handed a cache is run with `BUILDX_BAKE_ENTITLEMENTS_FS=0`, a pull
+request's that only reads it as much as the main lane's. Releases before
+#314's phase 6 did not give it to a pull request's build, so once main had
+saved a cache bake refused to read it and the run was blocked. Off by default: a cache costs storage (10 GB
 a repository on GitHub-hosted runners, the oldest entries evicted first) and
 pays only for images that take long to build.
 
@@ -1607,8 +1627,17 @@ unpacked in the checkout and is launched in place, one side only.
 [`examples/electron-app`](../examples/electron-app) carries a profile of this
 shape (`profiles/desktop-provisioned`). qare's CI packages a base and a head
 build of it and runs the pipeline's own execute step against them on every
-change (`scripts/client-provision.sh`). The `artefacts` input itself is a
-plain artifact download and is not exercised there.
+change (`scripts/client-provision.sh`), on the runner and, in the `vm-image`
+job and each release's `vm-check`, inside the VM under `execute-vm: block`.
+The `artefacts` input itself is a plain artifact download and is not
+exercised there.
+
+Under `execute-vm: block` (#314, phase 6) nothing here changes for the
+profile. `qare-artefacts/` is in the checkout, so it reaches the guest on the
+inputs disk with the rest of the workspace; each side is installed, launched
+and driven in a cell the guest's own daemon makes, and `client.hosts` joins
+the VM's allow list, so what the cell's gate lets the build reach can also
+leave the VM.
 
 The download is not only for a client build: whatever lands in
 `qare-artefacts/` is part of the checkout the run's checks read. qare's own

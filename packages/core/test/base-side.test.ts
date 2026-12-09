@@ -480,21 +480,31 @@ test('by default a criterion decided against the base still runs there: a visual
 
 test('the base side reads the build cache and never writes it: the head\'s build is the one exported (#381)', async () => {
   const trees = await twoTrees({ base: ['old.txt'], head: ['old.txt'] })
-  const builds: Array<{ project?: string; env?: Record<string, string> }> = []
+  const builds: Array<{ project?: string; env?: Record<string, string>; override?: string }> = []
   const boot: BootOpts = {
     runCompose: async (args, _timeoutMs, env) => {
       if (args.includes('config')) return { code: 0, stdout: JSON.stringify({ services: { admin: { build: { context: '.' } } } }), stderr: '' }
-      if (args.includes('build')) builds.push({ ...(args[1] === undefined ? {} : { project: args[1] }), ...(env === undefined ? {} : { env }) })
+      const file = args.find((arg) => arg.endsWith('.build-cache.json'))
+      if (args.includes('build')) builds.push({ ...(args[1] === undefined ? {} : { project: args[1] }), ...(env === undefined ? {} : { env }), ...(file === undefined ? {} : { override: await readFile(file, 'utf8') }) })
       return { code: 0, stdout: '', stderr: '' }
     },
     probe: async () => ({ ok: true }),
     pollIntervalMs: 1,
   }
   const to = await mkdtemp(join(tmpdir(), 'qare-cache-to-'))
+  await mkdir(join(to, 'admin'), { recursive: true })
+  await writeFile(join(to, 'admin', 'index.json'), '{}')
   await runJob(jobFor(trees.head, [fileCheck('kept', 'old.txt')]), { ...boot, buildCache: { from: to, to }, base: { repoPath: trees.base } })
   expect(builds).toHaveLength(2)
-  expect(builds[0]?.env).not.toHaveProperty('BUILDX_BAKE_ENTITLEMENTS_FS')
-  expect(builds[1]?.env).toMatchObject({ BUILDX_BAKE_ENTITLEMENTS_FS: '0' })
+  // The base side's override reads the cache and names nowhere to write it;
+  // the head's reads it and exports to it.
+  expect(builds[0]?.override).toContain('cache_from')
+  expect(builds[0]?.override).not.toContain('cache_to')
+  expect(builds[1]?.override).toContain('cache_from')
+  expect(builds[1]?.override).toContain('cache_to')
+  // Both are told they may reach the cache outside their build context:
+  // bake asks it to read one as much as to write one.
+  for (const build of builds) expect(build.env).toMatchObject({ BUILDX_BAKE_ENTITLEMENTS_FS: '0' })
 })
 
 test('a base whose service exits during the boot keeps its services and its logs under base/ (#407)', async () => {

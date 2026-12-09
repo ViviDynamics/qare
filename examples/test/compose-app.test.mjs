@@ -92,7 +92,7 @@ test('every CI fixture invocation supplies the execute step environment', async 
       invocations++
       // Execute the caller's actual assignments; the stand-in step validates
       // the real workflow interface without starting Docker or the app.
-      const script = `image=qare:test; profile=.qa; example=examples/compose-app\nstep() { '${process.execPath}' -e 'const missing=JSON.parse(process.env.REQUIRED).filter(n=>process.env[n]===undefined); if(missing.length){console.error(missing.join(", "));process.exit(1)}'; }\n${match[0]}`
+      const script = `image=qare:test; image_tag=qare:test; image_digest=qare:test@local; profile=.qa; example=examples/compose-app\nstep() { '${process.execPath}' -e 'const missing=JSON.parse(process.env.REQUIRED).filter(n=>process.env[n]===undefined); if(missing.length){console.error(missing.join(", "));process.exit(1)}'; }\n${match[0]}`
       const run = spawnSync('bash', ['--noprofile', '--norc', '-eu', '-c', script], { cwd: root, encoding: 'utf8', env: { PATH: process.env.PATH, REQUIRED: JSON.stringify(required) } })
       assert.equal(run.status, 0, `${file}: ${run.stderr}`)
     }

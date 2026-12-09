@@ -83,6 +83,19 @@ export const DEFAULT_STREAM_BOUNDS: StreamBounds = { maxBytes: 2 * 1024 * 1024 *
 export const EVIDENCE_ROOT = 'evidence'
 
 /**
+ * The build cache's own name on its disk (#314, phase 6): main_execute's run
+ * in the guest exports its image layers, and the guest writes them as one
+ * stream under this root, held to the evidence stream's rules.
+ */
+export const CACHE_ROOT = 'cache'
+
+/**
+ * A build cache is image layers, so it is bounded more loosely than evidence:
+ * below the 10 GB a repository's Actions caches may hold in all.
+ */
+export const CACHE_STREAM_BOUNDS: StreamBounds = { maxBytes: 8 * 1024 * 1024 * 1024, maxEntries: 200_000 }
+
+/**
  * Files the runner writes beside the guest's evidence and the guest may never
  * supply: a stream carrying one has it dropped, and the runner writes its own.
  */
@@ -117,7 +130,7 @@ const PAX_KEYS = new Set(['path', 'size', 'mtime', 'atime', 'ctime', 'uid', 'gid
  * twice, and the bounds on bytes and entries. The first rule broken is named,
  * and the stream is refused whole.
  */
-export function checkEvidenceStream(source: ByteSource, start: number, length: number, bounds: StreamBounds = DEFAULT_STREAM_BOUNDS): StreamCheck {
+export function checkEvidenceStream(source: ByteSource, start: number, length: number, bounds: StreamBounds = DEFAULT_STREAM_BOUNDS, root: string = EVIDENCE_ROOT): StreamCheck {
   const end = start + length
   if (length % 512 !== 0) return { ok: false, rule: 'the stream is not a whole number of 512-byte blocks' }
   if (end > source.length) return { ok: false, rule: 'the stream is longer than the output disk' }
@@ -168,7 +181,7 @@ export function checkEvidenceStream(source: ByteSource, start: number, length: n
     pendingSize = undefined
     if (type !== '0' && type !== '\0' && type !== '5') return { ok: false, rule: `${JSON.stringify(named)} is ${entryKind(type)}, and the stream may carry only regular files and directories` }
     const path = named.replace(/\/+$/, '')
-    const problem = pathProblem(path)
+    const problem = pathProblem(path, root)
     if (problem !== undefined) return { ok: false, rule: `${JSON.stringify(named)} ${problem}` }
     if (seen.has(path)) return { ok: false, rule: `${JSON.stringify(path)} appears twice` }
     seen.add(path)
@@ -182,7 +195,7 @@ export function checkEvidenceStream(source: ByteSource, start: number, length: n
   }
   if (pendingPath !== undefined || pendingSize !== undefined) return { ok: false, rule: 'an extended header names no entry after it' }
   if (!ended) return { ok: false, rule: 'the stream has no end-of-archive block' }
-  if (!seen.has(EVIDENCE_ROOT)) return { ok: false, rule: 'the stream carries no evidence directory' }
+  if (!seen.has(root)) return { ok: false, rule: `the stream carries no ${root} directory` }
   // A file under a path the stream names as a file would need that file to be a directory.
   const files = new Set(entries.filter((entry) => entry.type === 'file').map((entry) => entry.path))
   for (const entry of entries) {
@@ -195,14 +208,14 @@ export function checkEvidenceStream(source: ByteSource, start: number, length: n
   return { ok: true, entries, bytes }
 }
 
-function pathProblem(path: string): string | undefined {
+function pathProblem(path: string, root: string): string | undefined {
   if (path === '') return 'has no name'
   if (path.includes('\0')) return 'carries a NUL byte'
   if (path.startsWith('/')) return 'is an absolute path'
   const parts = path.split('/')
   if (parts.some((part) => part === '..')) return 'climbs out with ..'
   if (parts.some((part) => part === '.' || part === '')) return 'has an empty or . component'
-  if (parts[0] !== EVIDENCE_ROOT) return `is outside ${EVIDENCE_ROOT}/`
+  if (parts[0] !== root) return `is outside ${root}/`
   return undefined
 }
 
@@ -290,18 +303,19 @@ function parsePax(body: Buffer): Array<[string, string]> | string {
  * already on the runner (a link the checkout carried, say) is followed. Files
  * the runner owns are left out. Modes are the runner's, never the stream's.
  */
-export function extractEvidenceStream(source: ByteSource, entries: StreamEntry[], evidenceDir: string): { written: number; dropped: string[] } {
+export function extractEvidenceStream(source: ByteSource, entries: StreamEntry[], evidenceDir: string, root: string = EVIDENCE_ROOT): { written: number; dropped: string[] } {
   mkdirSync(evidenceDir, { mode: 0o755 })
   const dropped: string[] = []
   let written = 0
+  const owned = root === EVIDENCE_ROOT ? RUNNER_OWNED : new Set<string>()
   const ordered = [...entries].sort((a, b) => a.path.split('/').length - b.path.split('/').length)
   for (const entry of ordered) {
-    if (entry.path === EVIDENCE_ROOT) continue
-    if (RUNNER_OWNED.has(entry.path)) {
+    if (entry.path === root) continue
+    if (owned.has(entry.path)) {
       dropped.push(entry.path)
       continue
     }
-    const target = join(evidenceDir, entry.path.slice(EVIDENCE_ROOT.length + 1))
+    const target = join(evidenceDir, entry.path.slice(root.length + 1))
     const parts = entry.path.split('/')
     // Parents a stream did not list are made too, each under one this call made.
     for (let depth = 2; depth < parts.length; depth++) mkdirSync(join(evidenceDir, ...parts.slice(1, depth)), { recursive: true, mode: 0o755 })
@@ -457,6 +471,32 @@ export async function collectEvidence(opts: CollectOpts): Promise<CollectOutcome
     if (record.environment !== undefined) record.environment.boundary = boundary
     await writeFile(resultPath, `${JSON.stringify(record, null, 2)}\n`)
     return { ok: true, verdict: record.verdict, guestExit: header.exit, written, dropped }
+  } finally {
+    source.close()
+  }
+}
+
+export type CacheCollectOutcome = { ok: true; written: number; bytes: number } | { ok: false; reason: string }
+
+/**
+ * Collect the build cache main_execute's run wrote inside the VM (#314, phase
+ * 6): read the header the guest wrote last on its cache disk, hold the stream
+ * under `cache/` to the evidence stream's rules, and extract it into `into`,
+ * which must not be there yet. Nothing in it touches a verdict: a stream that
+ * breaks a rule, or none at all, saves no cache, named.
+ */
+export async function collectCacheStream(opts: { output: string; into: string; bounds?: StreamBounds }): Promise<CacheCollectOutcome> {
+  if (await lstat(opts.into).then(() => true, () => false))
+    return { ok: false, reason: `the build cache directory ${opts.into} is already there, so the guest's cache was not laid over it` }
+  const source = fileSource(opts.output)
+  try {
+    const header = readOutputHeader(source.read(0, OUTPUT_HEADER_BYTES))
+    if (header === undefined) return { ok: false, reason: 'the guest wrote no build cache stream to its cache disk' }
+    if ('problem' in header) return { ok: false, reason: header.problem.replace('output disk', 'cache disk') }
+    const check = checkEvidenceStream(source, OUTPUT_HEADER_BYTES, header.bytes, opts.bounds ?? CACHE_STREAM_BOUNDS, CACHE_ROOT)
+    if (!check.ok) return { ok: false, reason: `the guest's build cache stream was refused whole: ${check.rule}` }
+    const { written } = extractEvidenceStream(source, check.entries, opts.into, CACHE_ROOT)
+    return { ok: true, written, bytes: check.bytes }
   } finally {
     source.close()
   }

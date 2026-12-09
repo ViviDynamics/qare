@@ -1255,8 +1255,9 @@ export async function bootApp(profile: QaProfile, opts: BootOpts = {}): Promise<
 
   // The opt-in build cache (#381): each service that builds reads its
   // layers from the cache it is handed, and exports them when it is handed
-  // somewhere to write. Bake asks for a write entitlement outside the build
-  // context; the directory is the run's own, so the build is told it may.
+  // somewhere to write. Bake asks for a file system entitlement for a cache
+  // directory outside the build context, to read one as much as to write
+  // one; the directory is the run's own, so the build is told it may.
   let buildEnv = env
   if (opts.buildCache !== undefined) {
     const override = buildCacheOverride(await servicesThatBuild(app, runCompose, isolation, env), opts.buildCache)
@@ -1265,7 +1266,7 @@ export async function bootApp(profile: QaProfile, opts: BootOpts = {}): Promise<
       try {
         await writeFile(file, `${JSON.stringify(override, null, 2)}\n`, { mode: 0o600 })
         app = { ...app, overrides: [...(app.overrides ?? []), file] }
-        if (opts.buildCache.to !== undefined) buildEnv = { ...(env ?? {}), BUILDX_BAKE_ENTITLEMENTS_FS: '0' }
+        buildEnv = { ...(env ?? {}), BUILDX_BAKE_ENTITLEMENTS_FS: '0' }
       } catch (error) {
         console.error(`the build cache override could not be written, so the images build with no cache: ${error instanceof Error ? error.message : String(error)}`)
       }

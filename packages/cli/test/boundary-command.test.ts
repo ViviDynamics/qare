@@ -120,6 +120,42 @@ test('qare boundary collect takes the runner\'s image record, and refuses one it
   expect(JSON.parse(out.lines.join(''))).toEqual({ ok: false, reason: 'the guest wrote no evidence stream to its output disk' })
 })
 
+test('qare boundary cache extracts the build cache the guest wrote to its own disk, and names why when it saves none, exiting 0 either way (#314, phase 6)', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'qare-boundary-cache-'))
+  await writeFile(join(dir, 'cache.img'), Buffer.alloc(16384))
+  const out = capture()
+  expect(await main(['boundary', 'cache', '--output', join(dir, 'cache.img'), '--into', join(dir, 'cache-new')], out.writer, capture().writer)).toBe(0)
+  expect(JSON.parse(out.lines.join(''))).toEqual({ ok: false, reason: 'the guest wrote no build cache stream to its cache disk' })
+  expect(existsSync(join(dir, 'cache-new'))).toBe(false)
+  // A stream under cache/, as the guest agent writes it: the header last, in the first block.
+  const entry = (name: string, type: string, body = ''): Buffer => {
+    const block = Buffer.alloc(512)
+    block.write(name, 0, 100, 'utf8')
+    block.write('0000644\0', 100, 'latin1')
+    block.write(`${Buffer.byteLength(body).toString(8).padStart(11, '0')}\0`, 124, 'latin1')
+    block.write('00000000000\0', 136, 'latin1')
+    block.write(type, 156, 'latin1')
+    block.write('ustar\0', 257, 'latin1')
+    block.write('00', 263, 'latin1')
+    block.write('        ', 148, 'latin1')
+    let sum = 0
+    for (const byte of block) sum += byte
+    block.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 'latin1')
+    const content = Buffer.from(body)
+    return Buffer.concat([block, content, Buffer.alloc((512 - (content.length % 512)) % 512)])
+  }
+  const stream = Buffer.concat([entry('cache/', '5'), entry('cache/web/', '5'), entry('cache/web/index.json', '0', '{}'), Buffer.alloc(1024)])
+  const head = Buffer.alloc(4096)
+  head.write(`QARE-VM-OUTPUT 1\nexit 0\nbytes ${stream.length}\n`, 0, 'latin1')
+  await writeFile(join(dir, 'cache.img'), Buffer.concat([head, stream, Buffer.alloc(4096)]))
+  const saved = capture()
+  expect(await main(['boundary', 'cache', '--output', join(dir, 'cache.img'), '--into', join(dir, 'cache-new')], saved.writer, capture().writer)).toBe(0)
+  expect(JSON.parse(saved.lines.join(''))).toEqual({ ok: true, written: 1, bytes: 2 })
+  expect(await readFile(join(dir, 'cache-new/web/index.json'), 'utf8')).toBe('{}')
+  // Without both flags it is an invocation error.
+  expect(await main(['boundary', 'cache', '--output', join(dir, 'cache.img')], capture().writer, capture().writer)).toBe(4)
+})
+
 // Phase 4: the allow list, and the resolver that holds the VM's lookups to it.
 const OUTBOUND = `${COMMAND_BOOT}outbound:\n  hosts: [registry.example.org]\n`
 

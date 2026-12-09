@@ -390,3 +390,130 @@ test('under block, the teardown step leaves the runner\'s daemon alone: the stac
   expect(result.stdout).toContain('what it booted ended with the VM')
   expect(existsSync(join(dir, 'calls'))).toBe(false)
 })
+
+// Phase 6 (#314): main_execute runs in the VM as execute does, and the build
+// cache goes in on the inputs disk and, from main_execute, comes back out on a
+// disk of its own.
+const mainExecute = workflow.jobs.main_execute!
+const mainStepOf = (name: string): Step => {
+  const step = mainExecute.steps.find((candidate) => candidate.name === name)
+  expect(step, name).toBeDefined()
+  return step!
+}
+
+test('main_execute reads execute-vm as execute does, and chooses and prepares the VM with execute\'s own steps, word for word (#314, phase 6)', () => {
+  expect(mainExecute.env?.QARE_EXECUTE_VM).toBe('${{ inputs.execute-vm }}')
+  const names = mainExecute.steps.map((step) => step.name)
+  for (const name of ['Choose where execute runs when execute-vm is not set', 'Prepare the VM boundary']) {
+    const own = mainStepOf(name)
+    const executes = stepOf(name)
+    expect(own.run, name).toBe(executes.run)
+    expect(own.if, name).toBe(executes.if)
+    expect(Object.keys(own.env ?? {}), name).toEqual(Object.keys(executes.env ?? {}))
+    expect(own.env?.QARE_VERSION, name).toBe('${{ needs.main_collect.outputs.qare-version }}')
+    expect(names.indexOf(name)).toBeGreaterThan(names.indexOf('Pull the flavour image'))
+    expect(names.indexOf(name)).toBeLessThan(names.indexOf('Run the plan on main'))
+  }
+  expect(names.indexOf('Choose where execute runs when execute-vm is not set')).toBeLessThan(names.indexOf('Prepare the VM boundary'))
+  // Nothing before the choice reads it, and nothing in main_execute names a secret or a token.
+  expect(JSON.stringify(mainExecute.steps.slice(0, names.indexOf('Choose where execute runs when execute-vm is not set')))).not.toContain('QARE_EXECUTE_VM')
+  const job = JSON.stringify(mainExecute)
+  expect(job).not.toContain('secrets.')
+  expect(job).not.toContain('github.token')
+})
+
+/** The main lane's run step's environment. */
+function mainEnv(dir: string): Record<string, string> {
+  const env = runEnv(dir)
+  delete env.BASE_SHA
+  delete env.PR_NUMBER
+  return { ...env, HEAD_SHA: 'head', RUN_ID: '9', RUN_ATTEMPT: '1' }
+}
+
+function vmFakes(dir: string): void {
+  runFakes(dir)
+  writeFileSync(join(dir, 'temp/qare-vm/image'), `ghcr.io/vividynamics/qare-vm@${DIGEST}\n`)
+  writeFileSync(join(dir, 'temp/qare-vm/files/qare-vm-run'), 'printf "%s\\n" "$@" > "$FAKE_DIR/vm-args"; mkdir -p evidence; echo "{\\"verdict\\":\\"passed\\",\\"criteria\\":[]}" > evidence/result.json; exit 0\n')
+}
+
+const vmArgs = (dir: string): { args: string[]; at: (name: string) => string | undefined; all: (name: string) => string[]; line: string[] } => {
+  const args = readFileSync(join(dir, 'vm-args'), 'utf8').trim().split('\n')
+  const line = args.slice(args.indexOf('--') + 1)
+  return { args, line, at: (name) => args[args.indexOf(name) + 1], all: (name) => args.filter((_, index) => args[index - 1] === name && index < args.indexOf('--')) }
+}
+
+test('under block, main_execute\'s run goes to qare-vm-run with one side, the quarantine store and the build cache in and out by disk, and never runs on the runner (#314, phase 6)', () => {
+  const dir = scratch()
+  vmFakes(dir)
+  const result = runStep(mainStepOf('Run the plan on main').run!, dir, { ...mainEnv(dir), BUILD_CACHE: 'true' })
+  expect(result.status, result.stderr).toBe(0)
+  const { at, all, line } = vmArgs(dir)
+  const cache = join(dir, 'temp/qare-build-cache')
+  const written = join(dir, 'temp/qare-build-cache-new')
+  expect(at('--workspace')).toBe(dir)
+  // No base side: the base and the head are one commit.
+  expect(all('--input')).toEqual([join(dir, 'temp/qare-quarantine'), cache])
+  expect(at('--extra')).toBe(join(dir, 'temp/qare-quarantine/quarantine.json'))
+  expect(at('--cache-out')).toBe(written)
+  expect(at('--policy')).toBe(join(dir, 'temp/qare-vm/policy.json'))
+  expect(at('--images')).toBe(join(dir, 'temp/qare-vm/images.json'))
+  // The run line: the same run, the cache read and written at its own paths, the evidence last.
+  const image = line.indexOf('ghcr.io/vividynamics/qare-core:2026.12.40')
+  expect(line.slice(image + 1, image + 3)).toEqual(['qare', 'run'])
+  expect(line[line.indexOf('--id') + 1]).toBe('main-9-1')
+  expect(line[line.indexOf('--base') + 1]).toBe('head')
+  expect(line).not.toContain('--base-repo')
+  expect(line[line.indexOf('--build-cache-from') + 1]).toBe(cache)
+  expect(line[line.indexOf('--build-cache-to') + 1]).toBe(written)
+  expect(line).toContain(`${cache}:${cache}`)
+  expect(line).toContain(`${written}:${written}`)
+  expect(line.slice(-2)).toEqual(['--evidence', 'evidence'])
+  expect(line.join(' ')).not.toContain('docker.sock')
+  expect(line.join(' ')).not.toContain('BUILDX_')
+  // The plan ran nowhere else, and the listing and the allow list ran with no network.
+  const calls = readFileSync(join(dir, 'docker-calls'), 'utf8')
+  expect(calls).not.toContain(' qare run ')
+  for (const kind of ['images', 'policy']) {
+    const call = calls.split('\n').find((entry) => entry.includes(`qare boundary ${kind}`)) ?? ''
+    expect(call, kind).toMatch(/^run --rm --network none -u \S+ -e HOME=\/tmp /)
+    expect(call, kind).toContain(`qare boundary ${kind} --plan plan.json --id main-9-1`)
+    expect(call, kind).not.toContain('build-cache')
+  }
+  // With the cache off, nothing of it goes in or comes out.
+  const off = scratch()
+  vmFakes(off)
+  expect(runStep(mainStepOf('Run the plan on main').run!, off, { ...mainEnv(off), BUILD_CACHE: '' }).status).toBe(0)
+  expect(vmArgs(off).args.join(' ')).not.toContain('build-cache')
+  expect(vmArgs(off).args).not.toContain('--cache-out')
+})
+
+test('under block, main_execute writes the boundary the prepare step could not have as its result, and runs nothing on the runner (#314, phase 6)', () => {
+  const dir = scratch()
+  runFakes(dir)
+  writeFileSync(join(dir, 'temp/qare-vm/verdict'), 'blocked\n')
+  writeFileSync(join(dir, 'temp/qare-vm/reason'), 'the VM boundary (execute-vm: block) could not start: the guest image ghcr.io/vividynamics/qare-vm:2026.12.40 could not be resolved to its registry digest\n')
+  const result = runStep(mainStepOf('Run the plan on main').run!, dir, mainEnv(dir))
+  expect(result.status, result.stderr).toBe(0)
+  const calls = readFileSync(join(dir, 'docker-calls'), 'utf8').trim().split('\n').filter((call) => call.startsWith('run '))
+  expect(calls).toHaveLength(1)
+  expect(calls[0]).toMatch(/^run --network none --rm -u \S+ -e HOME=\/tmp /)
+  expect(calls[0]).toContain('qare boundary refuse --verdict blocked --reason the VM boundary (execute-vm: block) could not start: the guest image')
+  expect(calls[0]).toContain('--id main-9-1')
+  expect(calls[0]).not.toContain('docker.sock')
+})
+
+test('under block, a pull request\'s run hands the restored build cache in and writes none (#314, phase 6)', () => {
+  const dir = scratch()
+  vmFakes(dir)
+  const result = runStep(stepOf('Run the plan').run!, dir, { ...runEnv(dir), BUILD_CACHE: 'true' })
+  expect(result.status, result.stderr).toBe(0)
+  const { args, all, line } = vmArgs(dir)
+  const cache = join(dir, 'temp/qare-build-cache')
+  expect(all('--input')).toEqual([join(dir, 'temp/qare-base'), join(dir, 'temp/qare-quarantine'), cache])
+  expect(args).not.toContain('--cache-out')
+  expect(line[line.indexOf('--build-cache-from') + 1]).toBe(cache)
+  expect(line).not.toContain('--build-cache-to')
+  expect(line).toContain(`${cache}:${cache}`)
+  expect(line.join(' ')).not.toContain('qare-build-cache-new')
+  expect(line.slice(-2)).toEqual(['--evidence', 'evidence'])
+})
