@@ -231,21 +231,23 @@ on:
       execute-vm:
         description: >-
           Whether execute runs pull request code in a VM of its own, booted
-          on the runner (#314, ADR-0014). 'off', the default, runs it as
-          before, on the runner. 'block' runs it inside a Firecracker VM on
-          a GitHub-hosted Linux runner with KVM, and holds everything that
-          leaves the VM to an allow list derived from the profile (the
-          target and target.hosts, client.hosts, the mail source, and
-          outbound.hosts), enforced by address by a resolver and firewall
-          rules on the runner, outside the VM: an undeclared destination
-          refuses the whole run, naming it. It does not yet check the name
-          a connection asks for on ports 80 and 443, so a declared address
-          admits any name it serves. A runner without KVM, the android
-          flavour and a profile that needs an emulator or a device are
-          refused under it, naming execute-vm: off. Any other value stops
-          the run by name.
+          on the runner (#314, ADR-0014). 'off' runs it as before, on the
+          runner. 'block' runs it inside a Firecracker VM on a GitHub-hosted
+          Linux runner with KVM, and holds everything that leaves the VM to
+          an allow list derived from the profile (the target and
+          target.hosts, client.hosts, the mail source, and outbound.hosts),
+          enforced by a resolver and firewall rules on the runner, outside
+          the VM, by address, and on ports 80 and 443 by the name each
+          connection asks for: an undeclared destination refuses the whole
+          run, naming it. A connection on another port reaches only an
+          address a declared host resolved to, and its name is not checked.
+          A runner without KVM, the android flavour and a profile that needs
+          an emulator or a device are refused under it, naming execute-vm:
+          off. Left empty, the default, it is off in this release, and a run
+          on a GitHub-hosted runner warns that the next release makes block
+          the default there. Any other value stops the run by name.
         type: string
-        default: 'off'
+        default: ''
       self-hosted:
         description: >-
           A public repository keeps its runs on GitHub-hosted runners: on a
@@ -1560,6 +1562,23 @@ jobs:
           fi
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
           echo "digest=$immutable" >> "$GITHUB_OUTPUT"
+      # The one warning release before execute-vm defaults to block on
+      # GitHub-hosted runners (#314, phase 5; the owner's answer of
+      # 2026-12-08). A caller who leaves the input empty runs off here, and
+      # is told which release changes that and how to declare the hosts its
+      # builds and suites reach. It names no host the run used: there is no
+      # mode that only records, so nothing here knows them.
+      - name: Warn that execute-vm becomes block on GitHub-hosted runners
+        if: env.QARE_EXECUTE_VM == ''
+        shell: bash
+        env:
+          QARE_VERSION: ${{ needs.collect.outputs.qare-version }}
+        run: |
+          set -euo pipefail
+          [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || exit 0
+          message="execute-vm is not set, so this run executed on the runner (off), as qare ${QARE_VERSION:-this release} does by default. The next qare release after ${QARE_VERSION:-this one} makes execute-vm: block the default on GitHub-hosted runners: execute will run inside a VM that reaches only the hosts the profile declares (the target and target.hosts, client.hosts, the mail source, and outbound.hosts), and an undeclared destination will refuse the run. List every other host a build or a suite fetches from under outbound.hosts in the profile (.qa/config.yml), or set execute-vm: off to keep running on the runner."
+          echo "::warning title=execute-vm becomes block::$message"
+          { echo "### execute-vm becomes block in the next release"; echo; echo "$message"; } >> "$GITHUB_STEP_SUMMARY"
       # The VM boundary (#314, ADR-0014), when the caller asks for it: the
       # guest the run boots, from the same release as the flavour image, held
       # to its build provenance before anything of it runs. The release
