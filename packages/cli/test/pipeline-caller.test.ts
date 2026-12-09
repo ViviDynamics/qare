@@ -634,12 +634,14 @@ test('the caller qare init writes fits the interface, pins the current release, 
 })
 
 // #314: block is the default on a GitHub-hosted runner, where qare's own
-// caller runs. Its unit-test check needs client artefacts and a command cell
-// inside the VM, which phase 6 brings, so until then it says off in as many
-// words, and that phase moves it to block.
-test("qare's own caller runs execute off, by name, until phase 6 of the VM plan moves it to block", () => {
+// caller runs. Phase 6 of the VM plan moved it there by leaving the input
+// unset, so qare's own pull requests run through the step that chooses for a
+// caller who sets nothing, on the hosted runner the caller never overrides.
+test("qare's own caller leaves execute-vm to the pipeline's default, which is block on its hosted runner (#314, phase 6)", () => {
   const own = load('.github/workflows/qare.yml') as unknown as { jobs: Record<string, { uses?: string; with?: Record<string, string> }> }
   const callers = Object.values(own.jobs).filter((job) => job.uses === './.github/workflows/pipeline.yml')
   expect(callers).toHaveLength(1)
-  expect(callers[0]?.with?.['execute-vm']).toBe('off')
+  expect(callers[0]?.with).not.toHaveProperty('execute-vm')
+  expect(callers[0]?.with).not.toHaveProperty('runs-on')
+  expect(callers[0]?.with).not.toHaveProperty('execute-runs-on')
 })
