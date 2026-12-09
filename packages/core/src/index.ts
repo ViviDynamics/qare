@@ -675,5 +675,7 @@ export { NEVER_RANGES, boundaryPolicyOf, decideName, ipv4Number, isNeverAddress,
 export type { BoundaryPolicy, NameDecision, PolicyAddress, PolicyHost, PolicyUnreachable } from './vm-policy.js'
 export { BoundaryResolver, DEFAULT_MAX_LOOKUPS, startResolverServers } from './vm-resolver.js'
 export type { ResolverDeps, ResolverLookup, ResolverRecord, ResolverServers, UpstreamAnswer } from './vm-resolver.js'
+export { DEFAULT_PROXY_ENTRIES, NameProxy, PROXIED_PORTS, decideConnection, proxiedRefusal } from './vm-names.js'
+export type { ConnectionDecision, NameProxyOptions, ProxiedConnection, ProxiedProtocol, ProxyRecord } from './vm-names.js'
 export { BOUNDARY_REFUSAL, applyBoundaryOutcome, boundaryRecordOf, parseFirewallRecord } from './vm-record.js'
 export type { BoundaryConnection, BoundaryNetworkRecord, FirewallEntry, FirewallRecord } from './vm-record.js'

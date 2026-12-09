@@ -34,3 +34,27 @@ export function askTcp(port: number, message: Buffer): Promise<Buffer> {
     socket.write(Buffer.concat([Buffer.from([message.length >> 8, message.length & 0xff]), message]))
   })
 }
+
+/**
+ * Open a connection to a loopback port, send `bytes` and read until the other
+ * end closes it. An empty buffer closes at once having sent nothing; no
+ * bytes at all holds the connection open, silent, for up to `holdMs`.
+ */
+export function sendAndRead(port: number, bytes: Buffer | undefined, holdMs = 5000): Promise<Buffer> {
+  return new Promise((done) => {
+    const socket = connect(port, '127.0.0.1')
+    const got: Buffer[] = []
+    const timer = setTimeout(() => socket.destroy(), holdMs)
+    socket.on('data', (chunk: Buffer) => got.push(chunk))
+    socket.on('error', () => {})
+    socket.on('close', () => {
+      clearTimeout(timer)
+      done(Buffer.concat(got))
+    })
+    socket.on('connect', () => {
+      if (bytes === undefined) return
+      if (bytes.length === 0) socket.end()
+      else socket.write(bytes)
+    })
+  })
+}
