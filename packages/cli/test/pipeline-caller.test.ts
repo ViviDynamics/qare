@@ -632,3 +632,14 @@ test('the caller qare init writes fits the interface, pins the current release, 
   expect(VERSION).toBe(version)
   expect(readFileSync(join(repoRoot, 'scripts', 'sync-version.mjs'), 'utf8')).toContain("'packages', 'core', 'src', 'version.ts'")
 })
+
+// #314: block is the default on a GitHub-hosted runner, where qare's own
+// caller runs. Its unit-test check needs client artefacts and a command cell
+// inside the VM, which phase 6 brings, so until then it says off in as many
+// words, and that phase moves it to block.
+test("qare's own caller runs execute off, by name, until phase 6 of the VM plan moves it to block", () => {
+  const own = load('.github/workflows/qare.yml') as unknown as { jobs: Record<string, { uses?: string; with?: Record<string, string> }> }
+  const callers = Object.values(own.jobs).filter((job) => job.uses === './.github/workflows/pipeline.yml')
+  expect(callers).toHaveLength(1)
+  expect(callers[0]?.with?.['execute-vm']).toBe('off')
+})
