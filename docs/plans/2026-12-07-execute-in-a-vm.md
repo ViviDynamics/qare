@@ -867,7 +867,7 @@ What the flip changed (the release after 2026.12.49):
   refused, and the run with it, naming exactly those two.
 
 **Phase 6: the rest of execute.** Done in #558, released in 2026.12.51,
-and in the pull request that moved qare's own caller (QARE_CALLER_PR); see
+and in the pull request that moved qare's own caller (#559); see
 "What phase 6 changed from this plan" below. In the release's
 [`vm-check`](https://github.com/ViviDynamics/qare/actions/runs/48364211832/job/148538387484)
 (the published, attested guest and the published core and web images,
@@ -924,16 +924,25 @@ What phase 6 changed from this plan:
   VM the read went through either way.
 - **qare's own caller leaves `execute-vm` unset** rather than saying
   `block`, so qare's own pull requests run through the step that chooses
-  for a caller who sets nothing, as most will. Its profile needed no
+  for a caller who sets nothing, as most will. Its profile declares no
   `outbound.hosts`: its target's hosts are declared, and its command cells
-  reach no network.
+  and suites reach no network.
 - **The proof** is `scripts/vm-run.sh` again, in CI's `vm-image` job (which
   now also builds the web flavour) and the release's `vm-check`: it runs
   `scripts/build-cache-boot.sh` and `scripts/client-provision.sh` with
   `QARE_EXECUTE_VM=block`, from the guest it prepared, and each fails unless
   its runs say they ran in the VM with a whole boundary. The build output
   does not reach the evidence, so a cache hit as such is not shown. qare's
-  own caller is proven by its pull request's QARE run: QARE_CALLER_RUN.
+  own caller is proven by its pull request's QARE run: in
+  [execute](https://github.com/ViviDynamics/qare/actions/runs/48375186836/job/148561763665),
+  with `execute-vm` unset, the pipeline's own step chose `block`, the
+  attested guest of 2026.12.51 booted with the web image handed in, and the
+  run reached `en.wikipedia.org` through the name proxy by name, with a whole
+  boundary record and nothing refused. #314's criteria were all unplannable
+  for a pull request run, so no check ran in that VM. Its build reaches the
+  guest as files in the workspace on the inputs disk, the route the
+  release's `client-provision.sh` run proves for a client's artefacts and
+  its cell.
 
 ## The owner's answers (2026-12-07)
 
