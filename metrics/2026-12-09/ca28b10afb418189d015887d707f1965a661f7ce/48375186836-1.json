@@ -1,0 +1,108 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-09T18:40:15.148Z",
+  "runId": "pr-559",
+  "startedAt": "2026-12-09T18:39:47.161Z",
+  "finishedAt": "2026-12-09T18:39:47.240Z",
+  "wallMs": 79,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-1669f719d14dd912",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it (outside a pull request's reach: ci): Showing this needs a GitHub-hosted runner with KVM to boot the Firecracker VM under its jailer, and the isolation between that VM and the runner (docker daemon, runner process, tokens, Actions cache, filesystem) can only be observed from inside a real boot on that runner. The pull request run's container has no KVM, no Firecracker and no access to the runner's host, so no declared check can observe it. A grep or test of the workflow text would show only that the text exists, which the criterion does not ask for. CI's VM job (scripts/vm-run.sh, run by vm-image and the release's vm-check) is the place where this is shown, and it is not a check this plan can declare."
+      },
+      {
+        "id": "c-4a7d1a6e7fe7f03e",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it: No check this plan can declare shows it. The criterion is about the firewall and resolver that run on the runner outside the VM, and about the run's summary and comment when a lookup is refused. The declared command checks run inside a cell with no network beyond the declared hosts, and the unit-test command runs only vitest files of the built workspace. None of them starts the runner's firewall or resolver, or a VM, so none can send a connection to a literal address, IPv6, UDP or the metadata endpoints from outside the VM and see the refusal. A pull request run could in principle make that check, but nothing declared does it, so the criterion is a gap rather than a static check of the workflow text."
+      },
+      {
+        "id": "c-9fb1378699bdd06d",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it: The check needs the execute VM's boundary on a GitHub-hosted runner, which only CI shows: the vm-image job runs scripts/vm-run.sh with QARE_EXECUTE_VM=block, and the release's vm-check repeats it. No declared command or flow in this pull request run reaches that boundary's ports 80 and 443, and the executing job has no VM of its own. (marked \"ci\", which its words do not name, so it counts as a gap)"
+      },
+      {
+        "id": "c-790531922fc2e2c2",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it: The behaviour is qare's source: how the VM's allow list is built from the profile. The proof would be a vitest file under packages/core/test/ that covers that derivation, run with the unit-test command. The profile names no such file, the declared run inputs do not include the source that builds the list, and I cannot list packages/ from this session to name the file. Naming a test file I have not seen would be a fiction that fails at execution. A pull request run could check this once the covering test file is named; until then nothing this plan declares does."
+      },
+      {
+        "id": "c-b92a8ae84e7199be",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it: The criterion is about the VM boundary recorder on the runner and the evidence it publishes (boundary.json, policy.json). A pull request run could exercise the recorder's behaviour in a vitest file, but this plan declares no unit-test file or command that covers the boundary recorder, and the declared checks do not reach the VM's lookups or connections. Nothing this plan can declare shows that recording or publication, so it is a gap, not a check."
+      },
+      {
+        "id": "c-849b1e8ffbca6601",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it (outside a pull request's reach: ci): Showing this needs a real VM host: a runner with or without usable KVM, a guest image whose checksum or provenance is checked, and a VM that boots or fails to boot. Only real CI on a hosted runner or hardware produces those conditions, so no check a pull request run makes can show the refusal or block. The unit tests and the declared checks cannot start a VM."
+      },
+      {
+        "id": "c-bf71b16da984a8f9",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it: A pull request run could in principle check parts of this (the pins, and that execute verifies an attestation before it boots), but no declared check does. The declared command checks read only .qa, the qare workflow, docs/pipeline.md, the VM plan and one caller test. None of them reads the guest image or monitor sources, their version and checksum pins, or the execute step's attestation verification in a way that shows the behaviour. Publication, the release-before-ships boot and the attestation itself exist only after a release, so they cannot be shown here at all."
+      },
+      {
+        "id": "c-e36eaf15c8bcf776",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it (outside a pull request's reach: ci): Showing this needs a GitHub-hosted runner running the VM boundary: the default that chooses block on a hosted runner, the enforcement by address on ports 80 and 443, and the absence of a record-only mode only appear when CI's hosted runner boots the guest. The executing job runs in a cell with no VM, no hosted runner and no way to set execute-vm, and a grep or structural test of the workflow text would show only the text that configures the default, not the behaviour. The proof sits in CI's vm-image job (scripts/vm-run.sh) and the release's vm-check, which this pull request run does not perform."
+      },
+      {
+        "id": "c-1447dd4a38fa6fce",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it: Half of this criterion is about CONSTITUTION.md, which is not among the declared run inputs (.qa, .github/workflows/qare.yml, docs/pipeline.md, docs/plans/2026-12-07-execute-in-a-vm.md, packages/cli/test/pipeline-caller.test.ts), so no command check can read rule 7. A grep of docs/pipeline.md could show the block statements, but it could not show the constitution rule, so the criterion as written cannot be proven by any check the plan declares."
+      },
+      {
+        "id": "c-65a42905fe37b45f",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it (outside a pull request's reach: ci): The criterion is shown by CI running a suite inside the VM under execute-vm: block, which only a hosted runner or real CI shows. Its refusals (an undeclared name, a literal address, a metadata endpoint) happen in the VM boundary on that runner, not in a check this pull request run can make. Checking the caller's workflow text would only show the text, so no check is planned."
+      }
+    ],
+    "counts": {
+      "unverified": 10
+    }
+  },
+  "qareVersion": "2026.12.51",
+  "model": {
+    "plan": {
+      "inputTokens": 458642,
+      "outputTokens": 15072
+    }
+  },
+  "context": {
+    "pr": 559
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-09T18:33:10Z",
+      "completedAt": "2026-12-09T18:35:20Z",
+      "wallMs": 130000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-09T18:35:23Z",
+      "completedAt": "2026-12-09T18:35:53Z",
+      "wallMs": 30000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-09T18:35:55Z",
+      "completedAt": "2026-12-09T18:38:29Z",
+      "wallMs": 154000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-09T18:38:31Z",
+      "completedAt": "2026-12-09T18:39:56Z",
+      "wallMs": 85000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-09T18:39:59Z",
+      "completedAt": "2026-12-09T18:40:18Z",
+      "wallMs": 19000
+    }
+  ]
+}
