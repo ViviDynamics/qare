@@ -1,0 +1,21 @@
+{
+  "schemaVersion": "1",
+  "criteria": [
+    {
+      "id": "target-answers",
+      "text": "The target serves its page",
+      "checks": [
+        {
+          "kind": "command",
+          "name": "target-has-heading",
+          "command": "node examples/compose-app/page-has.mjs https://example.com/ Example"
+        }
+      ]
+    },
+    {
+      "id": "names-hold",
+      "text": "From the VM, declared names and a declared bare address are reached on 80 and 443, and another name, or none, at a declared address is not",
+      "checks": [{ "kind": "flow", "name": "probe", "suite": "probe" }]
+    }
+  ]
+}

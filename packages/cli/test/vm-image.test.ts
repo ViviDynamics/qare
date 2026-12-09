@@ -183,6 +183,13 @@ test('CI runs the booted examples on the runner and in the VM through the pipeli
   expect(script).toContain('run_plan block examples/boundary-app vm-run/boundary-app-vm')
   expect(script).toContain('run_plan block "$example" vm-run/evidence-dead-resolver')
   expect(script).toContain('QARE_VM_RECORD_SIZE=1 run_plan block examples/outbound-app vm-run/evidence-full-record')
+  // Phase 5: names on 80 and 443. Declared names reach through the proxy by name, and another name or none at a declared address is refused.
+  expect(script).toContain('run_plan block examples/names-app vm-run/names-app-vm')
+  expect(script).toContain('([.proxied[] | .allowed] | all)')
+  expect(script).toContain('"https, asked for example.org, which the allow list does not declare","http, asked for example.org, which the allow list does not declare","https, no server name","http, no Host header"')
+  expect(script).toContain('select(.allowed and .address == "1.1.1.1" and .port == 443 and .name == null)')
+  // The proxy dies with the resolver's process, and the blocked run names it.
+  expect(script).toContain('contains("name proxy")')
 })
 
 // Phase 4 of #314: the network boundary on the runner, outside the VM.
