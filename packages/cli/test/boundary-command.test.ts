@@ -6,7 +6,7 @@ import { PassThrough } from 'node:stream'
 import { expect, test } from 'vitest'
 import { main } from '../src/index.js'
 import type { Writer } from '../src/index.js'
-import { ask, fakeUpstream, freePort } from './boundary-sockets.js'
+import { ask, fakeUpstream, freePort, sendAndRead } from './boundary-sockets.js'
 
 // The runner's side of the VM boundary (#314, ADR-0014): what the execute job
 // runs outside the VM, in the flavour image, with no network.
@@ -138,8 +138,8 @@ test('qare boundary policy prints the allow list of the profiles the job execute
   expect(JSON.parse(refused.lines.join('')).refuse).toContain('execute-vm: off')
 })
 
-test('qare boundary dns answers from the allow list, lets each address through before it hands it out, and writes its record when it stops (#314)', async () => {
-  const { dir, runArgs } = await repo(OUTBOUND)
+test('qare boundary dns answers from the allow list, lets each address through with its proxy ports before it hands it out, and writes its record when it stops (#314)', async () => {
+  const { dir, runArgs } = await repo(`${COMMAND_BOOT}outbound:\n  hosts: [registry.example.org, 93.184.216.1]\n`)
   const policyOut = capture()
   await main(['boundary', 'policy', ...runArgs], policyOut.writer, capture().writer)
   await writeFile(join(dir, 'policy.json'), policyOut.lines.join(''))
@@ -147,27 +147,42 @@ test('qare boundary dns answers from the allow list, lets each address through b
   const port = await freePort()
   const stdin = new PassThrough()
   const said: string[] = []
+  const proxyPorts = new Map<string, { http: number; https: number }>()
   let ready: () => void = () => {}
   const listening = new Promise<void>((done) => (ready = done))
   const out: Writer = {
     write: (chunk) => {
       for (const line of chunk.split('\n').filter((entry) => entry !== '')) {
-        said.push(line)
+        said.push(line.replace(/^(allow \S+) \d+ \d+$/, '$1 <ports>'))
         if (line === 'ready') ready()
-        // The runner's side: the address is let through, and only then answered.
-        if (line.startsWith('allow ')) stdin.write(`ok ${line.slice(6)}\n`)
+        // The runner's side: the address is let through, its ports 80 and 443 sent to the proxy's, and only then answered.
+        const allow = /^allow (\S+) (\d+) (\d+)$/.exec(line)
+        if (allow !== null) {
+          proxyPorts.set(allow[1] as string, { http: Number(allow[2]), https: Number(allow[3]) })
+          stdin.write(`ok ${allow[1]}\n`)
+        }
       }
       return true
     },
   }
   const record = join(dir, 'dns.json')
-  const running = main(['boundary', 'dns', '--listen', `127.0.0.1:${port}`, '--policy', join(dir, 'policy.json'), '--record', record, '--upstream', `127.0.0.1:${upstream.port}`], out, capture().writer, {}, stdin)
+  const running = main(
+    ['boundary', 'dns', '--listen', `127.0.0.1:${port}`, '--policy', join(dir, 'policy.json'), '--record', record, '--upstream', `127.0.0.1:${upstream.port}`, '--proxy-ports', '0-0'],
+    out,
+    capture().writer,
+    {},
+    stdin,
+  )
   try {
     await listening
     expect(await ask(port, 'registry.example.org')).toEqual({ rcode: 0, addresses: ['93.184.215.14'] })
     expect(await ask(port, 'exfil.example.net')).toEqual({ rcode: 3, addresses: [] })
-    expect(said).toEqual(['ready', 'allow 93.184.215.14'])
+    // The declared address is let through before the resolver answers anything.
+    expect(said).toEqual(['allow 93.184.216.1 <ports>', 'ready', 'allow 93.184.215.14 <ports>'])
     expect(upstream.asked).toEqual(['registry.example.org'])
+    // A connection on 80 to the allowed address that asks for another name is refused by the proxy, and recorded.
+    const refused = await sendAndRead(proxyPorts.get('93.184.215.14')!.http, Buffer.from('GET / HTTP/1.1\r\nHost: other.example.net\r\n\r\n'))
+    expect(refused.length).toBe(0)
     // While it runs, its record says it has not stopped.
     expect(JSON.parse(await readFile(record, 'utf8')).stopped).toBe(false)
   } finally {
@@ -184,6 +199,38 @@ test('qare boundary dns answers from the allow list, lets each address through b
     { name: 'registry.example.org', type: 'A', allowed: true, entry: 'registry.example.org', addresses: ['93.184.215.14'], withheld: ['169.254.169.254'], count: 1 },
     { name: 'exfil.example.net', type: 'A', allowed: false, count: 1 },
   ])
+  expect(written.proxy).toEqual({
+    connections: [{ address: '93.184.215.14', port: 80, protocol: 'http', name: 'other.example.net', allowed: false, reason: 'asked for other.example.net, which the allow list does not declare', count: 1 }],
+    silent: 0,
+    capped: false,
+  })
+})
+
+test('qare boundary dns stops before it answers anything when a declared address cannot be let through (#314, phase 5)', async () => {
+  const { dir, runArgs } = await repo(`${COMMAND_BOOT}outbound:\n  hosts: [93.184.216.1]\n`)
+  const policyOut = capture()
+  await main(['boundary', 'policy', ...runArgs], policyOut.writer, capture().writer)
+  await writeFile(join(dir, 'policy.json'), policyOut.lines.join(''))
+  const stdin = new PassThrough()
+  const said: string[] = []
+  const out: Writer = {
+    write: (chunk) => {
+      for (const line of chunk.split('\n').filter((entry) => entry !== '')) {
+        said.push(line)
+        if (line.startsWith('allow ')) stdin.write(`no ${line.split(' ')[1]}\n`)
+      }
+      return true
+    },
+  }
+  const err = capture()
+  const code = await main(['boundary', 'dns', '--listen', `127.0.0.1:${await freePort()}`, '--policy', join(dir, 'policy.json'), '--record', join(dir, 'dns.json'), '--proxy-ports', '0-0'], out, err.writer, {}, stdin)
+  expect(code).toBe(4)
+  expect(said.includes('ready')).toBe(false)
+  expect(err.lines.join('')).toContain('could not let the declared address 93.184.216.1 through: the runner did not let it through')
+  // A range that is not one is an invocation error.
+  const bad = capture()
+  expect(await main(['boundary', 'dns', '--listen', '127.0.0.1:1', '--policy', join(dir, 'policy.json'), '--record', join(dir, 'x.json'), '--proxy-ports', '9-3'], capture().writer, bad.writer)).toBe(4)
+  expect(bad.lines.join('')).toContain('--proxy-ports takes a range of ports')
 })
 
 test('qare boundary collect with a policy blocks when the resolver left no record (#314)', async () => {
