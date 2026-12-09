@@ -424,8 +424,10 @@ test('main_execute reads execute-vm as execute does, and chooses and prepares th
 
 /** The main lane's run step's environment. */
 function mainEnv(dir: string): Record<string, string> {
-  const { BASE_SHA: _base, PR_NUMBER: _pr, ...rest } = runEnv(dir)
-  return { ...rest, HEAD_SHA: 'head', RUN_ID: '9', RUN_ATTEMPT: '1' }
+  const env = runEnv(dir)
+  delete env.BASE_SHA
+  delete env.PR_NUMBER
+  return { ...env, HEAD_SHA: 'head', RUN_ID: '9', RUN_ATTEMPT: '1' }
 }
 
 function vmFakes(dir: string): void {
