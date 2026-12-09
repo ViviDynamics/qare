@@ -58,12 +58,11 @@ through [nare](https://github.com/ViviDynamics/nare). Chat Completions services
 use `nare-base-url`, and Anthropic's API uses `nare-provider: anthropic` and
 `model-key-env: ANTHROPIC_API_KEY`. See [Inputs](pipeline.md#inputs).
 
-On a GitHub-hosted runner the pull request's code runs in a VM that reaches
-only the hosts the profile declares (`execute-vm: block`). List every other
-host your build or tests fetch from, every package index included, under
-`outbound.hosts` in `.qa/config.yml`; an undeclared one refuses the run,
-naming it. `execute-vm: 'off'` in the workflow runs it on the runner
-instead ([The VM boundary](pipeline.md#the-vm-boundary)).
+On a GitHub-hosted runner the code runs in a VM that reaches only declared
+hosts (`execute-vm: block`): list every other host your build or tests fetch
+from, every package index included, under `outbound.hosts` in
+`.qa/config.yml`, or an undeclared one refuses the run, naming it. Set
+`execute-vm: 'off'` to run on the runner ([details](pipeline.md#the-vm-boundary)).
 
 ## 3. Open a pull request against an issue with criteria
 
