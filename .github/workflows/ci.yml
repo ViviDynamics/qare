@@ -340,7 +340,11 @@ jobs:
   # addresses, the runner's own address, UDP and IPv6; on ports 80 and 443
   # declared names and a declared bare address must reach through the name
   # proxy, and another name, or none, at a declared address must be refused
-  # by name (names-app); a runner with /dev/kvm withheld must be refused by
+  # by name (names-app); under the default a caller who leaves execute-vm
+  # unset gets on this hosted runner, chosen by the pipeline's own step, a
+  # target given as a bare address must be reached with no name and no name
+  # at any other address refused (bare-target-app); a runner with /dev/kvm
+  # withheld must be refused by
   # name, a guest that never reports ready blocked with its console, and a
   # resolver that dies (and its name proxy with it) or a record at its bound
   # must leave the run blocked. The core image is built beside the
