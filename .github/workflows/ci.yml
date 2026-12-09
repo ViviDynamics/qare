@@ -337,10 +337,13 @@ jobs:
   # profile does not declare must be refused, naming it; root in the guest
   # must reach its declared host and be refused, by name, for an undeclared
   # name, a stub's host, a literal address, the metadata and platform
-  # addresses, the runner's own address, UDP and IPv6; a runner with
-  # /dev/kvm withheld must be refused by name, a guest that never reports
-  # ready blocked with its console, and a resolver that dies or a record at
-  # its bound must leave the run blocked. The core image is built beside the
+  # addresses, the runner's own address, UDP and IPv6; on ports 80 and 443
+  # declared names and a declared bare address must reach through the name
+  # proxy, and another name, or none, at a declared address must be refused
+  # by name (names-app); a runner with /dev/kvm withheld must be refused by
+  # name, a guest that never reports ready blocked with its console, and a
+  # resolver that dies (and its name proxy with it) or a record at its bound
+  # must leave the run blocked. The core image is built beside the
   # guest, so the job waits on the slower of the two. The checkout is two
   # commits deep, like execute's, for the base side.
   vm-image:

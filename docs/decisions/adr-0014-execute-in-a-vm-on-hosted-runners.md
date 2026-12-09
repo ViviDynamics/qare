@@ -171,8 +171,10 @@ What the VM does not change:
   the evidence, its redaction and the artifacts judge reads are no longer on
   a machine the pull request controlled.
 - **What travels to a declared host.** The firewall decides by address, and
-  with name checking (phase 5 of the design) by the name a connection asks
-  for. The bytes are the guest's own, TLS included.
+  on ports 80 and 443 the name proxy (phase 5 of the design) by the name a
+  connection's first request or client hello asks for; other ports stay by
+  address alone. The bytes are the guest's own, TLS included, and are never
+  opened.
 - **Covert channels and denial of service.** Timing, resource exhaustion
   inside the VM, and a guest that keeps the job busy until its timeout are
   out of scope. The VM's size and the job's timeout bound them.
@@ -202,8 +204,10 @@ The VM technology, all open source and pinned by version and digest:
 - **A new pipeline input, `execute-vm`,** with two values. `block` runs
   execute in the VM and enforces the allow list; `off` keeps ADR-0005 as
   written, and the evidence says the run had no VM boundary. `block` is
-  offered from phase 4, enforcing by address; it becomes the default on
-  GitHub-hosted runners only once phase 5 checks names on ports 80 and 443.
+  offered from phase 4, enforcing by address; phase 5 checks names on ports
+  80 and 443, and its release keeps `off` the default and warns on
+  GitHub-hosted runners; the release after it makes `block` the default
+  there (decided 2026-12-08).
   There is no record-only value: the boundary records what it refuses, as
   evidence, under `block`.
 - **A new published image, `qare-vm`,** holding the guest kernel, the guest
@@ -260,6 +264,23 @@ The owner answered the open questions of the design on #538:
    profile author changes nothing. It is the one way a boot in the VM
    differs from a boot on a runner (answered on #314 for phase 4).
 
+## Owner decisions (2026-12-08)
+
+Answered on #314 for phase 5:
+
+1. Ports other than 80 and 443 stay checked by address alone, and the docs
+   say so: a connection on another port reaches only an address a declared
+   host resolved to, and its name is not checked.
+2. A TLS connection on 443 that sends no server name is refused and named,
+   except one to an IP address the repository declares in `outbound.hosts`,
+   since a connection to a bare address never sends a name. A plain HTTP
+   request on 80 with no `Host` header is refused the same way.
+3. One warning release first: the phase 5 release keeps `execute-vm` off by
+   default and, on a GitHub-hosted runner left at the default, warns which
+   release makes `block` the default and how to declare hosts in
+   `outbound.hosts`, without listing the hosts the repository used. The
+   release after it makes `block` the default on hosted runners.
+
 ## Out of scope
 
 - Self-hosted runners. A self-hosted runner with KVM may run `block` the same
@@ -278,7 +299,7 @@ The owner answered the open questions of the design on #538:
 ## References
 
 - Issue #314, its feasibility comment (2026-10-09), PR #538, and the owner decisions of
-  2026-10-10 and 2026-12-07.
+  2026-10-10, 2026-12-07 and 2026-12-08.
 - [ADR-0005](./adr-0005-execute-docker-access.md), [ADR-0006](./adr-0006-client-egress-cell.md),
   [ADR-0008](./adr-0008-command-checks-without-a-cell.md).
 - [docs/pipeline.md](../pipeline.md), "The stack's egress is contained".

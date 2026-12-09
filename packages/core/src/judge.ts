@@ -709,6 +709,9 @@ export function refusedTrafficOf(result: RunResult): Map<string, string> {
     if (destination === undefined || destination === 'IPv6') continue
     const colon = destination.lastIndexOf(':')
     add(/^\d+\.\d+\.\d+\.\d+:\d+$/.test(destination) ? destination.slice(0, colon) : destination, `${BOUNDARY_REFUSAL}: ${item}`)
+    // A connection the name proxy refused (phase 5) names the host it asked for, too.
+    const asked = /^\S+ \(https?, asked for ([^\s,]+),/.exec(item)?.[1]
+    if (asked !== undefined) add(asked, `${BOUNDARY_REFUSAL}: ${item}`)
   }
   for (const criterion of result.criteria) {
     if (criterion.outcome !== 'unverified') continue

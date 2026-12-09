@@ -325,6 +325,8 @@ test('collect writes the policy and the network record beside the evidence, and 
     allowed: ['staging.example.com', 'registry.example.org'],
     lookups: LOOKUPS,
     connections: [{ address: '93.184.215.14', protocol: 'tcp', port: 443, names: ['registry.example.org'], allowed: true, packets: 2 }],
+    proxied: [],
+    silent: 0,
     ipv6Packets: 0,
     complete: true,
   })

@@ -44,3 +44,13 @@ test("judging reads the boundary's refused names and addresses as refused traffi
   expect([...refused.keys()]).toEqual(['exfil.example.net', 'api.billing.example', '203.0.113.7'])
   expect(refused.get('exfil.example.net')).toBe('refused: undeclared destination from the VM: Exfil.Example.net (dns)')
 })
+
+test('the comment says names were checked on ports 80 and 443, and judging reads a name the proxy refused as refused traffic (#314, phase 5)', () => {
+  const item = '104.20.23.154:443 (https, asked for example.org, which the allow list does not declare)'
+  const comment = renderComment(result({ network: 'allow-list', refused: [item, '104.20.23.154:80 (http, no Host header)'] }))
+  expect(comment).toContain('by address, and on ports 80 and 443 by the name each connection asked for')
+  expect(comment).toContain(`- \`refused: undeclared destination from the VM: ${item}\``)
+  const refused = refusedTrafficOf(result({ network: 'allow-list', refused: [item, '104.20.23.154:80 (http, no Host header)'] }))
+  expect([...refused.keys()]).toEqual(['104.20.23.154', 'example.org'])
+  expect(refused.get('example.org')).toBe(`refused: undeclared destination from the VM: ${item}`)
+})

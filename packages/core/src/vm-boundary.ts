@@ -24,7 +24,8 @@ export interface RunBoundary {
   /**
    * What the VM could reach: `none`, no network interface at all (phases 2
    * and 3), or `allow-list`, the hosts policy.json names, held by the
-   * runner's resolver and firewall by address (phase 4).
+   * runner's resolver and firewall by address (phase 4), and by the name a
+   * connection asks for on ports 80 and 443 (phase 5).
    */
   network?: 'none' | 'allow-list'
   /** Each destination the VM tried that the allow list does not name, as the refusal names it (phase 4). */
@@ -421,7 +422,15 @@ export async function collectEvidence(opts: CollectOpts): Promise<CollectOutcome
           ...images,
           ...(network === undefined
             ? {}
-            : { allowed: network.allowed, lookups: network.lookups, connections: network.connections, ipv6Packets: network.ipv6Packets, otherFrames: network.otherFrames }),
+            : {
+                allowed: network.allowed,
+                lookups: network.lookups,
+                connections: network.connections,
+                proxied: network.proxied,
+                silent: network.silent,
+                ipv6Packets: network.ipv6Packets,
+                otherFrames: network.otherFrames,
+              }),
           guestExit: header.exit,
           complete: network === undefined || network.incomplete.length === 0,
         },

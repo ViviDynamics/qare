@@ -1,6 +1,7 @@
 import { mergeVerdicts } from './egress.js'
 import type { CriterionResult, RunResult, RunVerdict } from './result.js'
 import { ipv4Number, type BoundaryPolicy } from './vm-policy.js'
+import { proxiedRefusal, type ProxiedConnection } from './vm-names.js'
 import type { ResolverLookup, ResolverRecord } from './vm-resolver.js'
 
 /**
@@ -94,6 +95,14 @@ export interface BoundaryNetworkRecord {
   allowed: string[]
   lookups: ResolverLookup[]
   connections: BoundaryConnection[]
+  /**
+   * Connections on ports 80 and 443 as the name proxy read them (phase 5):
+   * the firewall sends every one to an allowed address there, and only those
+   * the proxy carried on left the VM.
+   */
+  proxied: ProxiedConnection[]
+  /** Connections on ports 80 and 443 that ended having sent nothing: nothing was carried. */
+  silent: number
   ipv6Packets: number
   otherFrames: number
   /** Each undeclared destination, as the refusal names it. */
@@ -135,6 +144,8 @@ export function boundaryRecordOf(opts: { policy: BoundaryPolicy; resolver: Resol
     const how = entry.names.length > 0 ? entry.names.join(' ') : entry.declared === true ? 'a declared address' : 'literal address'
     refused.push(`${where} (${entry.protocol}, ${how})`)
   }
+  const proxied = resolver?.proxy?.connections ?? []
+  for (const entry of proxied) if (!entry.allowed) refused.push(proxiedRefusal(entry))
   if ((firewall?.ipv6Packets ?? 0) > 0) refused.push(`IPv6 (${firewall?.ipv6Packets} packets)`)
   if ((firewall?.otherFrames ?? 0) > 0) refused.push(`link-layer frames that are not IP (${firewall?.otherFrames})`)
   const incomplete: string[] = []
@@ -142,8 +153,10 @@ export function boundaryRecordOf(opts: { policy: BoundaryPolicy; resolver: Resol
   else {
     if (resolver.capped === true) incomplete.push("the resolver's record reached its bound")
     incomplete.push(...(resolver.problems ?? []))
-    if (!resolver.complete && resolver.capped !== true && (resolver.problems ?? []).length === 0) incomplete.push("the resolver's record says it is not whole")
-    if (resolver.stopped === false) incomplete.push('the resolver died before the VM stopped: its record ends where it died')
+    if (resolver.proxy?.capped === true) incomplete.push("the name proxy's record reached its bound")
+    if (!resolver.complete && resolver.capped !== true && resolver.proxy?.capped !== true && (resolver.problems ?? []).length === 0) incomplete.push("the resolver's record says it is not whole")
+    if (resolver.stopped === false)
+      incomplete.push('the resolver, and the name proxy in its process, died before the VM stopped: its record ends where it died, and connections on ports 80 and 443 had nothing to reach')
   }
   if (firewall === undefined) incomplete.push("the firewall's record could not be read")
   else for (const full of firewall.full) incomplete.push(`the firewall's record of ${full.set} reached its bound of ${full.size}`)
@@ -151,6 +164,8 @@ export function boundaryRecordOf(opts: { policy: BoundaryPolicy; resolver: Resol
     allowed: [...policy.allowed.map((entry) => entry.host), ...policy.addresses.map((entry) => entry.address)],
     lookups,
     connections,
+    proxied,
+    silent: resolver?.proxy?.silent ?? 0,
     ipv6Packets: firewall?.ipv6Packets ?? 0,
     otherFrames: firewall?.otherFrames ?? 0,
     refused,

@@ -472,7 +472,11 @@ export interface QaProfile {
   outbound?: ProfileOutbound
 }
 
-/** The profile's `outbound` section (#314): host names, or `*.` and a name for one label under it. */
+/**
+ * The profile's `outbound` section (#314): host names, `*.` and a name for
+ * one label under it, or IPv4 addresses, which a TLS connection reaches with
+ * no server name (phase 5).
+ */
 export interface ProfileOutbound {
   hosts: string[]
 }
@@ -940,9 +944,9 @@ function validateClientConfig(config: Record<string, unknown>): QaProfile {
  * The profile's `outbound` section (#314): the hosts a build or a suite
  * fetches from, which the VM boundary's allow list holds the run to. Each
  * entry is matched exactly as written, so it is held to being a host name,
- * or `*.` and a name for one label under it: no scheme, port, path or bare
- * wildcard. A stub's own host is never one: the stack answers it, and the
- * real vendor is never reached.
+ * `*.` and a name for one label under it, or an IPv4 address: no scheme,
+ * port, path or bare wildcard. A stub's own host is never one: the stack
+ * answers it, and the real vendor is never reached.
  */
 function outboundOf(value: unknown, stubs: ProfileStub[]): { outbound?: ProfileOutbound } {
   if (value === undefined) return {}

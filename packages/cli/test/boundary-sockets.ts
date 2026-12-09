@@ -1,5 +1,5 @@
 import { createSocket } from 'node:dgram'
-import { createServer, type AddressInfo } from 'node:net'
+import { connect, createServer, type AddressInfo } from 'node:net'
 
 // Real sockets for the boundary resolver's command test (#314), on the
 // machine's own loopback only. Kept out of the test file, as the core
@@ -65,4 +65,20 @@ export async function fakeUpstream(answers: Record<string, string[]>): Promise<{
   })
   await new Promise<void>((done) => socket.bind(0, '127.0.0.1', () => done()))
   return { port: socket.address().port, asked, close: () => new Promise((done) => socket.close(() => done())) }
+}
+
+/** Open a connection to a loopback port, send `bytes`, and read until the other end closes it. */
+export function sendAndRead(port: number, bytes: Buffer): Promise<Buffer> {
+  return new Promise((done) => {
+    const socket = connect(port, '127.0.0.1')
+    const got: Buffer[] = []
+    const timer = setTimeout(() => socket.destroy(), 5000)
+    socket.on('data', (chunk: Buffer) => got.push(chunk))
+    socket.on('error', () => {})
+    socket.on('close', () => {
+      clearTimeout(timer)
+      done(Buffer.concat(got))
+    })
+    socket.on('connect', () => socket.write(bytes))
+  })
 }

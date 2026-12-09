@@ -162,7 +162,7 @@ outcome counts, and the verdict line with where to find each criterion.
 | `runs-on` | `"ubuntu-latest"` | Where every job runs, as JSON: one label, or a list of labels for your own runners. |
 | `execute-runs-on` | empty | Where execute and main_execute run, in the same JSON form. Self-hosted execution requires a pool different from `runs-on`, unless `ephemeral-runners` is `true`. Empty still means `runs-on` on GitHub-hosted runners. See "Your own runners". |
 | `ephemeral-runners` | empty | `true` declares that each job gets a fresh machine destroyed afterwards, with no docker daemon, volume or cache shared between jobs. This caller declaration is recorded in `result.json` and posted evidence; qare cannot verify the lifecycle. See "Your own runners". |
-| `execute-vm` | `off` | `off` runs execute as described here. `block` (#314, ADR-0014) runs the plan inside a Firecracker VM of its own on a GitHub-hosted Linux runner, built and attested by qare's release, and holds everything that leaves the VM to an allow list derived from the profile: the target and `target.hosts`, `client.hosts`, the mail source execute reads, and `outbound.hosts` for hosts a build or a suite fetches from. A stub's hosts, GitHub and registries are never on it: the images the run's stack starts and builds from are pulled on the runner and handed in, and a base a Dockerfile pins by digest is read from them. The runner enforces the list outside the VM, by address: DNS reaches only qare's resolver, which answers the names the list declares and nothing else, and a TCP connection only an address it handed out. Any other name, a literal address, the runner itself, metadata and private addresses, IPv6 and UDP are dropped, recorded in `boundary.json` (the list is `policy.json`), and refuse the whole run, each named in the comment and the job summary. It does not yet check the name a connection asks for on ports 80 and 443 (phase 5), so an allowed address admits any name it serves, and it never sees what travels to a declared host. The android flavour and a profile that needs an emulator or an attached device are refused under it, naming `execute-vm: off`. Any other value stops the run by name. See "The guest image, `qare-vm`" in docs/images.md. |
+| `execute-vm` | empty | Empty, the default, is `off` in this release, and a run on a GitHub-hosted runner warns, in the job summary and as an Actions warning, that the next release makes `block` the default there and how to declare hosts under `outbound.hosts`. `off` runs execute as described here, with no warning. `block` (#314, ADR-0014) runs the plan inside a Firecracker VM of its own on a GitHub-hosted Linux runner, built and attested by qare's release, and holds everything that leaves the VM to an allow list derived from the profile: the target and `target.hosts`, `client.hosts`, the mail source execute reads, and `outbound.hosts` for hosts a build or a suite fetches from. A stub's hosts, GitHub and registries are never on it: the images the run's stack starts and builds from are pulled on the runner and handed in, and a base a Dockerfile pins by digest is read from them. The runner enforces the list outside the VM: DNS reaches only qare's resolver, which answers the names the list declares and nothing else, and a TCP connection only an address it handed out. On ports 80 and 443 the connection also goes to qare's name proxy on the runner, which carries it on only for a declared name the resolver resolved to that address (see "The network boundary"). A connection on another port reaches only an address a declared host resolved to, and its name is not checked. Any other name, another name at a declared address, a connection on 80 or 443 that names no host, a literal address, the runner itself, metadata and private addresses, IPv6 and UDP are dropped, recorded in `boundary.json` (the list is `policy.json`), and refuse the whole run, each named in the comment and the job summary. It never sees what travels to a declared host. The android flavour and a profile that needs an emulator or an attached device are refused under it, naming `execute-vm: off`. Any other value stops the run by name. See "The guest image, `qare-vm`" in docs/images.md. |
 | `self-hosted` | empty | `allow` lets a public repository's pipeline run on self-hosted runners. Empty, collect, plan and execute stop there by name, before any checkout. It changes nothing for a private repository or on hosted runners. See "Your own runners". |
 | `planner-diff-exclude` | empty | Space-separated git pathspecs left out of the planner's copy of the diff, for a diff too large to plan from whole within the model's context window (`nare-context-window`). execute and judge still read the full diff. |
 | `planner-diff-default-exclude` | `true` | Whether the planner's copy of the diff also leaves out lockfiles and common generated paths, on top of `planner-diff-exclude`. `false` keeps them in. The evidence comment lists every path left out. See "Defaults for real repositories". |
@@ -1027,22 +1027,42 @@ derives from the profile before the VM boots. It is in the evidence as
   profile declares as itself, and nothing else. UDP other than DNS, IPv6,
   the runner's own addresses and services, and a literal address no allowed
   name resolved to are dropped.
+- On ports 80 and 443 the name is checked too (phase 5). An address is not
+  a name: one CDN address serves many hosts, so by address alone a declared
+  host's address would carry any name it serves. Every TCP connection on
+  those two ports goes to a name proxy on the runner, in the resolver's
+  process, which reads the `Host` header of a plain request or the server
+  name of a TLS client hello, without opening TLS, and carries the bytes on
+  only when the name is declared and the resolver handed out the address the
+  connection was sent to for that name. Another name at a declared address
+  is refused, and so is a connection that names no host (a TLS client hello
+  with no server name, a request with no `Host` header), except one to an
+  IPv4 address `outbound.hosts` declares, since a connection to a bare
+  address sends no name. A connection that ends having sent nothing is
+  counted (`silent`) and carries nothing.
+- A connection on any other port reaches only an address a declared host
+  resolved to, and its name is not checked.
 - Every lookup and every connection attempted, allowed or not, is recorded
   by the resolver and the firewall's own sets, on the runner, where the VM
   cannot write. After the VM stops, `qare boundary collect` writes the record
   as `boundary.json`, naming each connection with the names that led to its
-  address, or as a literal address.
+  address, or as a literal address, and each connection on 80 and 443 with
+  the name it asked for (`proxied`).
 
 What the record does to the verdict follows the stack's own: each
 undeclared destination refuses the whole run (`refused: undeclared
 destination from the VM: exfil.example.net (dns)`, `203.0.113.7:4444 (tcp,
-literal address)`, `IPv6 (3 packets)`), the checks keep their outcomes, and
+literal address)`, `104.20.23.154:443 (https, asked for example.org, which
+the allow list does not declare)`, `104.20.23.154:80 (http, no Host
+header)`, `IPv6 (3 packets)`), the checks keep their outcomes, and
 the comment and the job summary list each one. A stub's host looked up
 outside the stack is named as such, and the stub issue step does not file
 it: the stub exists, and something outside the stack asked for the real
-vendor. A record that is not whole (a resolver that died, a record at its
-bound) turns every proven criterion unverified, so the run does not pass;
-a failure stays a failure.
+vendor. A record that is not whole (a resolver that died, and the name
+proxy in its process with it, or a record at its bound) turns every proven
+criterion unverified, so the run does not pass; a failure stays a failure.
+A proxy that is not there carries nothing: a connection on 80 or 443 then
+reaches nothing at all.
 
 A build inside the VM never asks a registry: the images the stack names are
 pulled on the runner and handed in, and a base a Dockerfile pins by digest
@@ -1050,10 +1070,13 @@ is read from them through a build context (`oci-layout://`) the compose boot
 adds inside the VM. That is the one way a boot inside the VM differs from a
 boot on the runner, and it changes nothing a profile says.
 
-What it does not do: it decides by address, so until names are checked on
-ports 80 and 443 (phase 5) an allowed address admits any name it serves; it
-never sees what travels to a declared host; and anything inside the VM, the
-guest's own evidence included, is pull request code's to change.
+What it does not do: on ports other than 80 and 443 it decides by address,
+so a declared host's address admits any name it serves there; on 80 and 443
+it reads the name of a connection's first request or client hello, and what
+follows on that connection (a later request, or anything inside the TLS it
+carries) goes on unread; it never sees what travels to a declared host; and
+anything inside the VM, the guest's own evidence included, is pull request
+code's to change.
 
 [`examples/boundary-app`](../examples/boundary-app) has a suite that, as root
 in the guest, reaches its declared host and tries an undeclared name, a
@@ -1063,7 +1086,14 @@ the run to a refusal that names each.
 [`examples/outbound-app`](../examples/outbound-app) builds on a base pinned by
 digest and fetches from the host its `outbound.hosts` declares, and
 [`examples/target-site`](../examples/target-site) checks a public site: each
-must give the same verdict on the runner and inside the VM.
+must give the same verdict on the runner and inside the VM, reaching its
+declared hosts through the name proxy by name.
+[`examples/names-app`](../examples/names-app) has a suite that reaches its
+declared target by name over TLS and HTTP and a declared bare address over
+TLS with no server name, and asks the target's own address for another name
+the same provider serves there, over TLS and HTTP, and for no name at all.
+Without the boundary those reach the provider; inside it qare's CI holds the
+run to a refusal that names exactly those four.
 
 [`examples/egress-app`](../examples/egress-app) is a stack whose app reaches
 its stub by the vendor's host name, tries a vendor no stub declares and a

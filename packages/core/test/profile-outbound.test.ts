@@ -57,3 +57,7 @@ test('a stub host on outbound.hosts is refused: a stub is answered inside the st
   expect(problem.field).toBe('outbound.hosts[0]')
   expect(problem.message).toContain('stub')
 })
+
+test('outbound.hosts takes an IPv4 address, which the VM boundary lets a connection with no server name reach (#314, phase 5)', () => {
+  expect(validateProfileConfig({ ...TARGET, outbound: { hosts: ['1.1.1.1', 'registry.example.org'] } }).outbound).toEqual({ hosts: ['1.1.1.1', 'registry.example.org'] })
+})

@@ -172,7 +172,8 @@ test('the interface a caller sees: its inputs, their defaults, and its secrets',
   // empty string, which nare treats as false.
   expect(call.inputs['nare-stream']?.default).toBe('')
   expect(call.inputs['ephemeral-runners']?.default).toBe('')
-  expect(call.inputs['execute-vm']?.default).toBe('off')
+  // Empty is the default (#314, phase 5): off in this release, with a warning on GitHub-hosted runners.
+  expect(call.inputs['execute-vm']?.default).toBe('')
   expect(call.inputs['model-key-env']?.default).toBe('OPENAI_API_KEY')
   expect(call.inputs['main-lane']?.default).toBe('')
   expect(call.inputs['build-cache']?.default).toBe('')

@@ -40,6 +40,7 @@ import {
   parseBoundaryPolicy,
   parseFirewallRecord,
   BoundaryResolver,
+  NameProxy,
   startResolverServers,
   type BoundaryPolicy,
   type FirewallRecord,
@@ -579,12 +580,15 @@ async function jobSummaryCommand(argv: string[], out: Writer, err: Writer): Prom
  *   profiles the job executes, as one JSON line: policy.json. A profile that
  *   needs an emulator names, in `refuse`, why the run cannot have the VM.
  * - `dns --listen <address:port> --policy <file> --record <file>
- *   [--max-lookups <n>] [--upstream <address:port>]` is the boundary's
- *   resolver, on the runner. It writes `ready` on stdout once it listens,
- *   then `allow <address>` for each address it would hand out, and hands it
- *   out only once a line `ok <address>` comes back on stdin (`no <address>`
- *   refuses it). A line `stop`, the end of stdin or SIGTERM ends it, and it
- *   writes its record to `--record` as it goes.
+ *   [--max-lookups <n>] [--upstream <address:port>] [--proxy-ports
+ *   <first>-<last>]` is the boundary's resolver, and its name proxy for
+ *   ports 80 and 443 (phase 5), on the runner. It writes `allow <address>
+ *   <http port> <https port>` on stdout for each address a profile declares
+ *   as itself, then `ready` once it listens, then the same line for each
+ *   address it would hand out, and hands it out only once a line `ok
+ *   <address>` comes back on stdin (`no <address>` refuses it). A line
+ *   `stop`, the end of stdin or SIGTERM ends it, and it writes its record to
+ *   `--record` as it goes.
  * - `collect` takes, for a VM with the network boundary, `--policy`, `--dns`
  *   (the resolver's record) and `--firewall` (`nft --json list table inet
  *   qare_vm`): a record that cannot be read leaves the run blocked.
@@ -658,7 +662,7 @@ async function boundaryCommand(argv: string[], out: Writer, err: Writer, stdin: 
       return 0
     }
     throw new Error(
-      'usage: qare boundary refuse --verdict <refused|blocked> --reason <text> <qare run arguments> | qare boundary collect --output <disk> --evidence <dir> --monitor <name> --monitor-version <version> --vm-image <ref> [--policy <file> --dns <file> --firewall <file>] | qare boundary images <qare run arguments> | qare boundary policy <qare run arguments> | qare boundary dns --listen <address:port> --policy <file> --record <file>',
+      'usage: qare boundary refuse --verdict <refused|blocked> --reason <text> <qare run arguments> | qare boundary collect --output <disk> --evidence <dir> --monitor <name> --monitor-version <version> --vm-image <ref> [--policy <file> --dns <file> --firewall <file>] | qare boundary images <qare run arguments> | qare boundary policy <qare run arguments> | qare boundary dns --listen <address:port> --policy <file> --record <file> [--proxy-ports <first>-<last>]',
     )
   } catch (error) {
     err.write(`${formatError(error)}\n`)
@@ -673,6 +677,19 @@ function resolverRecordFrom(text: string): ResolverRecord | undefined {
     if (parsed.schemaVersion !== '1' || !Array.isArray(parsed.lookups) || typeof parsed.complete !== 'boolean') return undefined
     const lookups = parsed.lookups.filter((lookup) => typeof lookup?.name === 'string' && typeof lookup.type === 'string' && typeof lookup.allowed === 'boolean' && typeof lookup.count === 'number')
     if (lookups.length !== parsed.lookups.length) return undefined
+    // The name proxy's part (phase 5), when the record carries one, is held to its shape the same way.
+    if (parsed.proxy !== undefined) {
+      const proxy = parsed.proxy as { connections?: unknown; silent?: unknown; capped?: unknown }
+      if (!Array.isArray(proxy.connections) || typeof proxy.silent !== 'number' || typeof proxy.capped !== 'boolean') return undefined
+      const read = (entry: unknown): boolean => {
+        const value = entry as Record<string, unknown> | null
+        return (
+          typeof value === 'object' && value !== null && typeof value.address === 'string' && typeof value.port === 'number' && (value.protocol === 'http' || value.protocol === 'https') &&
+          typeof value.allowed === 'boolean' && typeof value.count === 'number' && (value.name === undefined || typeof value.name === 'string') && (value.reason === undefined || typeof value.reason === 'string')
+        )
+      }
+      if (!proxy.connections.every(read)) return undefined
+    }
     return parsed as ResolverRecord
   } catch {
     return undefined
@@ -680,11 +697,16 @@ function resolverRecordFrom(text: string): ResolverRecord | undefined {
 }
 
 /**
- * `qare boundary dns` (#314, phase 4): the VM's resolver, on the runner. The
- * runner's side lets each address through its firewall when asked on
- * stdout, and answers on stdin; the record is rewritten whenever it grows,
- * so a resolver that is killed leaves the last whole record, and one that
- * stops writes it with whatever it saw last.
+ * `qare boundary dns` (#314, phases 4 and 5): the VM's resolver, on the
+ * runner, and the name proxy in the same process. For each address it would
+ * hand out, and each address a profile declares as itself, the proxy first
+ * listens on two ports of its own, standing for that address's port 80 and
+ * 443; the runner's side is asked on stdout (`allow <address> <http port>
+ * <https port>`) to let the address through its firewall and to send the
+ * VM's connections to it on 80 and 443 to those ports, and answers on stdin.
+ * The record, the resolver's and the proxy's, is rewritten whenever it
+ * grows, so a process that is killed leaves the last whole record, and one
+ * that stops writes it with whatever it saw last.
  */
 async function boundaryDns(argv: string[], out: Writer, err: Writer, stdin: Readable): Promise<number> {
   const listen = flag(argv, '--listen')
@@ -697,6 +719,11 @@ async function boundaryDns(argv: string[], out: Writer, err: Writer, stdin: Read
   const maxRaw = flag(argv, '--max-lookups')
   const maxLookups = maxRaw === undefined ? undefined : Number(maxRaw)
   if (maxLookups !== undefined && (!Number.isInteger(maxLookups) || maxLookups < 1)) throw new Error('qare boundary dns --max-lookups takes a whole number, one or more')
+  const portsRaw = flag(argv, '--proxy-ports') ?? '16000-32767'
+  const range = /^(\d{1,5})-(\d{1,5})$/.exec(portsRaw)
+  const ports = range === null ? undefined : { first: Number(range[1]), last: Number(range[2]) }
+  if (ports === undefined || ports.first > ports.last || ports.last > 65_535 || (ports.first === 0) !== (ports.last === 0))
+    throw new Error(`qare boundary dns --proxy-ports takes a range of ports, <first>-<last>, or 0-0 for any free port, not ${JSON.stringify(portsRaw)}`)
   const { promises: dnsPromises } = await import('node:dns')
   const upstreamResolver = new dnsPromises.Resolver({ timeout: 2000, tries: 2 })
   const upstreamAt = flag(argv, '--upstream')
@@ -712,27 +739,15 @@ async function boundaryDns(argv: string[], out: Writer, err: Writer, stdin: Read
       return { rcode: 'servfail' }
     }
   }
-  // An address waits for the runner's answer; one asked again while it waits shares the wait.
-  const waiting = new Map<string, { promise: Promise<boolean>; settle: (taken: boolean) => void }>()
-  let closed = false
-  const allow = (address: string): Promise<boolean> => {
-    if (closed) return Promise.resolve(false)
-    const known = waiting.get(address)
-    if (known !== undefined) return known.promise
-    let settle: (taken: boolean) => void = () => {}
-    const promise = new Promise<boolean>((done) => (settle = done))
-    waiting.set(address, { promise, settle })
-    out.write(`allow ${address}\n`)
-    return promise
-  }
-  const resolver = new BoundaryResolver({ policy, upstream, allow, ...(maxLookups === undefined ? {} : { maxLookups }) })
   const { rename } = await import('node:fs/promises')
   let written = ''
   let writing = Promise.resolve()
   let stopped = false
   const save = (): Promise<void> => {
     writing = writing.then(async () => {
-      const text = `${JSON.stringify({ ...resolver.record(), stopped }, null, 2)}\n`
+      const record = resolver.record()
+      const proxied = proxy.record()
+      const text = `${JSON.stringify({ ...record, proxy: proxied, complete: record.complete && !proxied.capped, stopped }, null, 2)}\n`
       if (text === written) return
       await writeFile(`${recordFile}.new`, text)
       await rename(`${recordFile}.new`, recordFile)
@@ -740,50 +755,96 @@ async function boundaryDns(argv: string[], out: Writer, err: Writer, stdin: Read
     })
     return writing
   }
-  const servers = await startResolverServers(resolver, { host: at[1] as string, port: Number(at[2]) }, () => void save())
+  const proxy = new NameProxy({ policy, handedOut: (name) => resolver.handedOut(name), host: at[1] as string, ports, onRecord: () => void save() })
+  // An address waits for the runner's answer; one asked again while it waits shares the wait.
+  const waiting = new Map<string, { promise: Promise<boolean>; settle: (taken: boolean) => void }>()
+  let closed = false
+  const allow = async (address: string): Promise<boolean> => {
+    if (closed) return false
+    const known = waiting.get(address)
+    if (known !== undefined) return known.promise
+    // The proxy listens before the runner is asked, so the first connection finds it.
+    const opened = await proxy.open(address)
+    if (closed) return false
+    const again = waiting.get(address)
+    if (again !== undefined) return again.promise
+    let settle: (taken: boolean) => void = () => {}
+    const promise = new Promise<boolean>((done) => (settle = done))
+    waiting.set(address, { promise, settle })
+    out.write(`allow ${address} ${opened.http} ${opened.https}\n`)
+    return promise
+  }
+  // The resolver and the proxy are made together: each asks the other, and neither before both exist.
+  const resolver = new BoundaryResolver({ policy, upstream, allow, ...(maxLookups === undefined ? {} : { maxLookups }) })
+  const serving: { servers?: Awaited<ReturnType<typeof startResolverServers>> } = {}
+  let finish: (code: number) => void = () => {}
+  const finished = new Promise<number>((done) => (finish = done))
+  const onTerm = (): void => stop('SIGTERM')
+  const release = (): void => {
+    process.off('SIGTERM', onTerm)
+    for (const entry of waiting.values()) entry.settle(false)
+    // Nothing may keep the process up once the record is written: an open
+    // stdin would, and docker stop would wait out its grace for it.
+    stdin.removeAllListeners('data')
+    stdin.destroy()
+  }
+  const stop = (why: string): void => {
+    if (closed) return
+    closed = true
+    for (const entry of waiting.values()) entry.settle(false)
+    void (async () => {
+      await serving.servers?.close()
+      await proxy.close()
+      stopped = true
+      await save()
+      release()
+      err.write(`qare boundary dns stopped (${why}); its record is in ${recordFile}\n`)
+      finish(0)
+    })()
+  }
+  let buffered = ''
+  stdin.setEncoding('utf8')
+  stdin.on('data', (chunk: string) => {
+    buffered += chunk
+    let newline = buffered.indexOf('\n')
+    while (newline !== -1) {
+      const line = buffered.slice(0, newline).trim()
+      buffered = buffered.slice(newline + 1)
+      newline = buffered.indexOf('\n')
+      const answered = /^(ok|no) (\S+)$/.exec(line)
+      if (answered !== null) {
+        const entry = waiting.get(answered[2] as string)
+        if (entry !== undefined) {
+          waiting.delete(answered[2] as string)
+          entry.settle(answered[1] === 'ok')
+        }
+      } else if (line === 'stop') stop('asked to stop')
+    }
+  })
+  stdin.on('end', () => stop('its input ended'))
+  process.once('SIGTERM', onTerm)
+  // An address a profile declares as itself is let through, with its proxy
+  // ports, before the resolver answers anything: one that cannot be is a
+  // boundary that cannot start.
+  for (const { address } of policy.addresses) {
+    let taken = false
+    let why = 'the runner did not let it through'
+    try {
+      taken = await allow(address)
+    } catch (error) {
+      why = error instanceof Error ? error.message : String(error)
+    }
+    if (!taken) {
+      closed = true
+      release()
+      await proxy.close()
+      throw new Error(`qare boundary dns could not let the declared address ${address} through: ${why}`)
+    }
+  }
+  serving.servers = await startResolverServers(resolver, { host: at[1] as string, port: Number(at[2]) }, () => void save())
   await save()
   out.write('ready\n')
-  return await new Promise<number>((done) => {
-    let buffered = ''
-    const onTerm = (): void => stop('SIGTERM')
-    const stop = (why: string): void => {
-      if (closed) return
-      closed = true
-      process.off('SIGTERM', onTerm)
-      for (const entry of waiting.values()) entry.settle(false)
-      void servers.close().then(() => {
-        stopped = true
-        return save()
-      }).then(() => {
-        // Nothing may keep the process up once the record is written: an
-        // open stdin would, and docker stop would wait out its grace for it.
-        stdin.removeAllListeners('data')
-        stdin.destroy()
-        err.write(`qare boundary dns stopped (${why}); its record is in ${recordFile}\n`)
-        done(0)
-      })
-    }
-    stdin.setEncoding('utf8')
-    stdin.on('data', (chunk: string) => {
-      buffered += chunk
-      let newline = buffered.indexOf('\n')
-      while (newline !== -1) {
-        const line = buffered.slice(0, newline).trim()
-        buffered = buffered.slice(newline + 1)
-        newline = buffered.indexOf('\n')
-        const answered = /^(ok|no) (\S+)$/.exec(line)
-        if (answered !== null) {
-          const entry = waiting.get(answered[2] as string)
-          if (entry !== undefined) {
-            waiting.delete(answered[2] as string)
-            entry.settle(answered[1] === 'ok')
-          }
-        } else if (line === 'stop') stop('asked to stop')
-      }
-    })
-    stdin.on('end', () => stop('its input ended'))
-    process.once('SIGTERM', onTerm)
-  })
+  return await finished
 }
 
 /** The runner's record of the images it handed in, held to its shape: a record that cannot be read is an error, never dropped. */

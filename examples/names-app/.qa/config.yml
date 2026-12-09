@@ -1,0 +1,14 @@
+# A target profile that probes the VM boundary's name checks (#314, phase 5).
+# The target's host is declared by target.url; outbound.hosts declares one
+# bare address, which a TLS connection reaches with no server name.
+target:
+  url: https://example.com
+  health: { http: /, timeout: 30s }
+outbound:
+  hosts: [1.1.1.1]
+suites:
+  # Reaches what is declared, by name and by its bare address, and asks a
+  # declared address for what is not: each probe must end as it should.
+  - name: probe
+    command: "node examples/names-app/probe.mjs"
+    kind: flow
