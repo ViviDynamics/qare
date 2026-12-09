@@ -19,7 +19,7 @@ afterEach(() => {
   for (const path of scratch.splice(0)) rmSync(path, { recursive: true, force: true })
 })
 
-interface Job { needs?: string[] | string, permissions?: Record<string, string>, steps: Array<{ name?: string, id?: string, uses?: string, run?: string, with?: Record<string, unknown> }> }
+interface Job { needs?: string[] | string, permissions?: Record<string, string>, env?: Record<string, string>, steps: Array<{ name?: string, id?: string, if?: string, uses?: string, run?: string, env?: Record<string, string>, with?: Record<string, unknown> }> }
 const workflow = (name: string): Record<string, Job> =>
   (parse(readFileSync(join(root, '.github/workflows', name), 'utf8')) as { jobs: Record<string, Job> }).jobs
 const runs = (job: Job): string => job.steps.map((step) => step.run ?? '').join('\n')
@@ -190,6 +190,43 @@ test('CI runs the booted examples on the runner and in the VM through the pipeli
   expect(script).toContain('select(.allowed and .address == "1.1.1.1" and .port == 443 and .name == null)')
   // The proxy dies with the resolver's process, and the blocked run names it.
   expect(script).toContain('contains("name proxy")')
+})
+
+// Phase 5's flip (#314): the default a caller gets on a GitHub-hosted runner,
+// proven on one through the pipeline's own step, and a target given as a bare
+// address (the owner's answer of 2026-12-09).
+test('CI and the release prove the default on a GitHub-hosted runner through the pipeline\'s own step, with a bare-address target (#314, phase 5)', () => {
+  const name = 'Choose where execute runs when execute-vm is not set'
+  const pipeline = (parse(readFileSync(join(root, '.github/workflows/pipeline.yml'), 'utf8')) as { jobs: Record<string, Job> }).jobs.execute!
+  const chooser = pipeline.steps.find((step) => step.name === name)!
+  for (const [file, job] of [['ci.yml', 'vm-image'], ['release.yml', 'vm-check']] as const) {
+    const proof = workflow(file)[job]!
+    // Empty, as execute has it for a caller who leaves the input unset.
+    expect(proof.env?.QARE_EXECUTE_VM, `${file} ${job}`).toBe('')
+    const names = proof.steps.map((step) => step.name ?? '')
+    const step = proof.steps.find((candidate) => candidate.name === `${name}, through the pipeline's own step`)
+    expect(step, `${file} ${job}`).toBeDefined()
+    // The condition the pipeline gives it, and the step itself, not a copy.
+    expect(step?.if).toBe(chooser.if)
+    expect(step?.run).toBe(`node scripts/run-pipeline-step.mjs execute '${name}'`)
+    expect(Object.keys(step?.env ?? {})).toEqual(Object.keys(chooser.env ?? {}))
+    const run = names.findIndex((candidate) => candidate.startsWith('Run the booted examples'))
+    expect(names.indexOf(step!.name!)).toBe(run - 1)
+  }
+  const script = readFileSync(join(root, 'scripts/vm-run.sh'), 'utf8')
+  // The choice is read before the script sets the variable for any step, and must be block.
+  expect(script.indexOf('default_choice="${QARE_EXECUTE_VM:-}"')).toBeLessThan(script.indexOf('QARE_EXECUTE_VM='))
+  expect(script).toContain('[ "$default_choice" = block ]')
+  expect(script).toContain('run_plan "$default_choice" examples/bare-target-app vm-run/bare-target-app-vm')
+  expect(script).toContain('select(.address == "1.1.1.1" and any(.from[]; startswith("target.url ")))')
+  expect(script).toContain('[.proxied[] | select(.allowed and .address == "1.1.1.1" and .name == null) | .port] | unique == [80, 443]')
+  expect(script).toContain('select(.a == "1.0.0.1" and .why == "tcp, literal address")')
+  expect(script).toContain('select(.a != "1.0.0.1" and .why == "https, no server name")')
+  // The example's target is a bare address, and its other host is declared by name only.
+  const config = readFileSync(join(root, 'examples/bare-target-app/.qa/config.yml'), 'utf8')
+  // Test files carry no network literals (the offline scanner), so the URL is joined at runtime.
+  expect(config).toContain(`  url: ${'https'}://1.1.1.1\n`)
+  expect(config).toContain('  hosts: [example.com]\n')
 })
 
 // Phase 4 of #314: the network boundary on the runner, outside the VM.

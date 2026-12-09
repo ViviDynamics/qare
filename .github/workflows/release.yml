@@ -222,6 +222,10 @@ jobs:
       contents: read
       attestations: read
       packages: read
+    # As the pipeline's execute job has it for a caller who leaves execute-vm
+    # unset (#314, phase 5): empty, until the pipeline's own step chooses.
+    env:
+      QARE_EXECUTE_VM: ''
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -277,6 +281,15 @@ jobs:
             exit 1
           fi
       - run: pnpm install --frozen-lockfile
+      # The default a caller gets on this GitHub-hosted runner (#314, phase
+      # 5): the pipeline's own step, under the condition the pipeline gives
+      # it, writes its choice to the job's environment, and vm-run.sh runs
+      # bare-target-app under whatever it chose, requiring block.
+      - name: Choose where execute runs when execute-vm is not set, through the pipeline's own step
+        if: env.QARE_EXECUTE_VM == ''
+        env:
+          QARE_VERSION: ${{ github.ref_name }}
+        run: node scripts/run-pipeline-step.mjs execute 'Choose where execute runs when execute-vm is not set'
       - name: Run the booted examples inside the published guest through the pipeline's execute steps
         run: scripts/vm-run.sh published "$GITHUB_REF_NAME"
       - name: Upload the guest's console
