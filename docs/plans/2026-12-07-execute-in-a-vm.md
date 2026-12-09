@@ -741,16 +741,27 @@ What phase 4 changed from this plan:
   refused naming each. A resolver killed mid-run, and a firewall record held
   to a bound of one, each leave the run blocked.
 
-**Phase 5: names, not only addresses, on ports 80 and 443.** Built in
-#314's phase 5 pull request, with the owner's answers of 2026-12-08 (14 to
-16 below); see "What phase 5 changed from this plan" below. The boxes are
-ticked once a release has proven it on the published guest, as phase 4's
-were.
+**Phase 5: names, not only addresses, on ports 80 and 443.** Done in #555,
+released in 2026.12.48, with the owner's answers of 2026-12-08 (14 to 16
+below); see "What phase 5 changed from this plan" below. In the release's
+[`vm-check`](https://github.com/ViviDynamics/qare/actions/runs/48219895596/job/148031984615)
+(the published, attested guest through the pipeline's own steps), every
+example that declares its hosts gave the same verdict on the runner and in
+the VM, and reached its declared hosts through the name proxy by name with
+nothing refused; the VM added 18.3 to 22.1 s to "Run the plan", of which the
+network boundary's own setup, the proxy included, was 0.52 to 0.67 s.
+`names-app` reached `example.com` by name over TLS and HTTP and `1.1.1.1`
+over TLS with no server name, and was refused for exactly four connections
+to `example.com`'s address: `example.org` over TLS and over HTTP, TLS with no
+server name, and HTTP with no `Host` header, with both of its criteria
+proven. A resolver killed mid-run, and the name proxy with it, left the run
+blocked naming both
+([PR CI](https://github.com/ViviDynamics/qare/actions/runs/48215107751/job/148000809687)).
 
-- [ ] TCP 80 and 443 from the VM go through a splice proxy on the runner
+- [x] TCP 80 and 443 from the VM go through a splice proxy on the runner
   that checks the `Host` header or TLS server name against the allow list
   and the address it resolved to, and records the name.
-- [ ] CI shows a connection to an allowed address that asks for another
+- [x] CI shows a connection to an allowed address that asks for another
   name refused and named, and a connection that names no host refused.
 - [ ] `execute-vm` defaults to `block` on GitHub-hosted runners (the owner's
   decision of 2026-12-07), and stays `off` elsewhere. Not in phase 5's
