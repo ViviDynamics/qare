@@ -66,8 +66,25 @@ test('a connection that names no host is refused, but for an address outbound.ho
   // A bare address declared in outbound.hosts: a connection to it never sends a name.
   expect(decide('93.184.216.1', 'https', undefined)).toEqual({ allowed: true })
   expect(decide('93.184.216.1', 'http', undefined)).toEqual({ allowed: true })
-  // An address the target declares is not one outbound.hosts declares.
-  expect(decide('203.0.114.9', 'https', undefined)).toEqual({ allowed: false, reason: 'no server name' })
+})
+
+test('a target given as a bare address is a declared address, so a connection to it that names no host goes on (#314, the owner\'s answer of 2026-12-09)', () => {
+  // target.hosts names 203.0.114.9 as itself.
+  expect(decide('203.0.114.9', 'https', undefined)).toEqual({ allowed: true })
+  expect(decide('203.0.114.9', 'http', undefined)).toEqual({ allowed: true })
+  // target.url as a bare address, its port and path aside.
+  const bare = boundaryPolicyOf([
+    { label: 'ip', profile: validateProfileConfig({ target: { url: url('https', '93.184.217.2:8443/app'), health: { http: '/', timeout: '30s' } }, suites: [] }) },
+  ])
+  const decideBare = (address: string, protocol: 'http' | 'https') => decideConnection({ policy: bare, handedOut, address, protocol, name: undefined })
+  expect(decideBare('93.184.217.2', 'https')).toEqual({ allowed: true })
+  expect(decideBare('93.184.217.2', 'http')).toEqual({ allowed: true })
+  // Any other address, even one a declared name resolved to, is still refused when it names no host.
+  expect(decideBare('93.184.217.3', 'https')).toEqual({ allowed: false, reason: 'no server name' })
+  expect(decide('93.184.215.10', 'https', undefined)).toEqual({ allowed: false, reason: 'no server name' })
+  // An address only the mail source or a client names is not a target's: it still has to be on outbound.hosts.
+  const mail = { allowed: [], stubs: [], addresses: [{ address: '93.184.217.4', from: ['mail.source.url (mail)', 'client.hosts (app)'] }] }
+  expect(decideConnection({ policy: mail, handedOut, address: '93.184.217.4', protocol: 'https', name: undefined })).toEqual({ allowed: false, reason: 'no server name' })
 })
 
 test('a Host header naming an address is let through only to that address, when a profile declares it (#314, phase 5)', () => {
@@ -154,6 +171,16 @@ test('a TLS connection with no server name to an address outbound.hosts declares
   expect((await sendAndRead(ports.https, await clientHello(undefined)))[13]).toBe(0x16)
   expect(dialled).toEqual([{ address: '93.184.216.1', port: 443 }])
   expect(proxy.record().connections).toEqual([{ address: '93.184.216.1', port: 443, protocol: 'https', allowed: true, count: 1 }])
+})
+
+test('a TLS connection with no server name to a target given as a bare address is carried, and to an address no profile names as itself is not (#314)', async () => {
+  const { proxy, dialled } = await harness()
+  const target = await proxy.open('203.0.114.9')
+  expect((await sendAndRead(target.https, await clientHello(undefined)))[13]).toBe(0x16)
+  const resolved = await proxy.open('93.184.215.10')
+  expect((await sendAndRead(resolved.https, await clientHello(undefined))).length).toBe(0)
+  expect(dialled).toEqual([{ address: '203.0.114.9', port: 443 }])
+  expect(proxy.refusals()).toEqual(['93.184.215.10:443 (https, no server name)'])
 })
 
 test('a connection that closes having sent nothing is no request, and is counted apart (#314, phase 5)', async () => {

@@ -49,6 +49,15 @@ export interface ProxyRecord {
   capped: boolean
 }
 
+/**
+ * Where a profile may name a bare address that a connection with no name may
+ * reach: `outbound.hosts` (the owner's answer of 2026-12-08) and the target
+ * (the owner's answer of 2026-12-09). An address only a client's list or the
+ * mail source names is reached by address alone, and still needs a name on
+ * 80 and 443.
+ */
+const BARE_ADDRESS_SOURCES: readonly string[] = ['outbound.hosts', 'target.url', 'target.hosts']
+
 export type ConnectionDecision = { allowed: true } | { allowed: false; reason: string }
 
 /**
@@ -58,8 +67,9 @@ export type ConnectionDecision = { allowed: true } | { allowed: false; reason: s
  * address that serves many names opens only the declared ones. A Host header
  * may name an address: then only that address, and only one a profile
  * declares. A connection that names no host goes on only to an address
- * `outbound.hosts` declares, since a connection to a bare address sends no
- * name (the owner's answer of 2026-12-08).
+ * `outbound.hosts` or the target (`target.url`, `target.hosts`) declares as
+ * itself, since a connection to a bare address sends no name (the owner's
+ * answers of 2026-12-08 and 2026-12-09).
  */
 export function decideConnection(input: {
   policy: Pick<BoundaryPolicy, 'allowed' | 'stubs' | 'addresses'>
@@ -71,7 +81,7 @@ export function decideConnection(input: {
   const { policy, address, name } = input
   const declared = policy.addresses.find((entry) => entry.address === address)
   if (name === undefined) {
-    if (declared !== undefined && declared.from.some((from) => from.startsWith('outbound.hosts '))) return { allowed: true }
+    if (declared !== undefined && declared.from.some((from) => BARE_ADDRESS_SOURCES.some((source) => from.startsWith(`${source} `)))) return { allowed: true }
     return { allowed: false, reason: input.protocol === 'https' ? 'no server name' : 'no Host header' }
   }
   if (ipv4Number(name) !== undefined) {
