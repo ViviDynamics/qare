@@ -111,9 +111,43 @@ test('a resolver record that is missing, cut or not whole, and a firewall set at
     'the firewall did not take 1.2.3.4',
   ])
   expect(boundaryRecordOf({ policy, resolver: resolver([]), firewall: undefined }).incomplete).toEqual(["the firewall's record could not be read"])
-  expect(boundaryRecordOf({ policy, resolver: resolver([], { stopped: false }), firewall }).incomplete).toEqual(['the resolver died before the VM stopped: its record ends where it died'])
+  expect(boundaryRecordOf({ policy, resolver: resolver([], { stopped: false }), firewall }).incomplete).toEqual([
+    'the resolver, and the name proxy in its process, died before the VM stopped: its record ends where it died, and connections on ports 80 and 443 had nothing to reach',
+  ])
+  expect(boundaryRecordOf({ policy, resolver: resolver([], { proxy: { connections: [], silent: 0, capped: true }, complete: false }), firewall }).incomplete).toEqual([
+    "the name proxy's record reached its bound",
+  ])
   const full = parseFirewallRecord(table({ passed: [elem(['93.184.215.14', 'tcp', 443], 1)] }, undefined, 1))
   expect(boundaryRecordOf({ policy, resolver: resolver([]), firewall: full }).incomplete).toEqual(["the firewall's record of passed reached its bound of 1"])
+})
+
+test('a connection on port 80 or 443 the name proxy refused is named with the name it asked for, or for naming none (#314, phase 5)', () => {
+  const firewall = parseFirewallRecord(table({ passed: [elem(['93.184.215.14', 'tcp', 443], 3), elem(['93.184.215.14', 'tcp', 80], 1)] }))
+  const record = boundaryRecordOf({
+    policy,
+    resolver: resolver([{ name: 'registry.example.org', type: 'A', allowed: true, entry: 'registry.example.org', addresses: ['93.184.215.14'], count: 1 }], {
+      proxy: {
+        connections: [
+          { address: '93.184.215.14', port: 443, protocol: 'https', name: 'registry.example.org', allowed: true, count: 2 },
+          { address: '93.184.215.14', port: 443, protocol: 'https', name: 'other.example.net', allowed: false, reason: 'asked for other.example.net, which the allow list does not declare', count: 1 },
+          { address: '93.184.215.14', port: 80, protocol: 'http', allowed: false, reason: 'no Host header', count: 1 },
+        ],
+        silent: 1,
+        capped: false,
+      },
+    }),
+    firewall,
+  })
+  // The firewall let the connections through to the proxy; the proxy's record says what it carried on.
+  expect(record.connections.map((entry) => entry.allowed)).toEqual([true, true])
+  expect(record.proxied).toEqual([
+    { address: '93.184.215.14', port: 443, protocol: 'https', name: 'registry.example.org', allowed: true, count: 2 },
+    { address: '93.184.215.14', port: 443, protocol: 'https', name: 'other.example.net', allowed: false, reason: 'asked for other.example.net, which the allow list does not declare', count: 1 },
+    { address: '93.184.215.14', port: 80, protocol: 'http', allowed: false, reason: 'no Host header', count: 1 },
+  ])
+  expect(record.silent).toBe(1)
+  expect(record.refused).toEqual(['93.184.215.14:443 (https, asked for other.example.net, which the allow list does not declare)', '93.184.215.14:80 (http, no Host header)'])
+  expect(record.incomplete).toEqual([])
 })
 
 const executed = (verdict: RunResult['verdict'], outcomes: Array<'proven' | 'failed' | 'unverified'>): RunResult =>

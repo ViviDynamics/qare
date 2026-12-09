@@ -175,3 +175,22 @@ test('the resolver answers over UDP and TCP on the address it is given (#314)', 
     await servers.close()
   }
 })
+
+test('the resolver keeps every address it handed out for each name, for the name proxy to check against (#314, phase 5)', async () => {
+  const { resolver } = harness({ maxLookups: 1 })
+  await resolver.answer(query('registry.example.org'))
+  // Past the record's bound the addresses are still kept: the proxy checks against what was handed out, not what was recorded.
+  await resolver.answer(query('img.cdn.example.org'))
+  await resolver.answer(query('internal.example.org'))
+  expect(resolver.handedOut('registry.example.org')).toEqual(['93.184.215.14', '93.184.215.15'])
+  expect(resolver.handedOut('img.cdn.example.org')).toEqual(['104.16.0.35'])
+  expect(resolver.handedOut('internal.example.org')).toEqual(['93.184.215.99'])
+  expect(resolver.handedOut('exfil.example.net')).toEqual([])
+})
+
+test('an address that could not be let through names why (#314, phase 5)', async () => {
+  const { resolver } = harness({ allow: async () => Promise.reject(new Error('no free port for the name proxy between 1 and 2')) })
+  expect(readReply((await resolver.answer(query('img.cdn.example.org'))) as Buffer).rcode).toBe(2)
+  expect(resolver.record().problems).toEqual(['104.16.0.35, which img.cdn.example.org resolved to, could not be let through: no free port for the name proxy between 1 and 2'])
+  expect(resolver.handedOut('img.cdn.example.org')).toEqual([])
+})

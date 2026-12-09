@@ -849,7 +849,8 @@ function egressLines(egress: RunEgress | undefined, who: string, refused = true)
 /**
  * The VM boundary a run asked for (#314, ADR-0014), in words: that it never
  * started inside it, or that it ran inside it, with no network or with what
- * left it held to the allow list by address, and each destination the
+ * left it held to the allow list, by address and by name on ports 80 and
+ * 443, and each destination the
  * runner refused, as the refusal names it. Read from the runner's record,
  * never from what the guest wrote.
  */
@@ -862,7 +863,7 @@ function boundaryLines(boundary: RunBoundary | undefined): string[] {
   if (boundary.network !== 'allow-list') return [`The run executed inside a VM with no network interface (\`execute-vm: block\`)${monitor}${image}.`, '']
   const refused = boundary.refused ?? []
   const lines = [
-    `The run executed inside a VM (\`execute-vm: block\`)${monitor}${image}. Everything that left it was held by the runner, outside it, to the allow list in policy.json, by address: boundary.json records every lookup and connection it attempted.`,
+    `The run executed inside a VM (\`execute-vm: block\`)${monitor}${image}. Everything that left it was held by the runner, outside it, to the allow list in policy.json, by address, and on ports 80 and 443 by the name each connection asked for: boundary.json records every lookup and connection it attempted.`,
     '',
   ]
   if (refused.length > 0)

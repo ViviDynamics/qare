@@ -1,6 +1,7 @@
 import { createSocket, type Socket } from 'node:dgram'
 import { createServer, type Server } from 'node:net'
 import { hostName } from './cell-wire.js'
+import type { ProxyRecord } from './vm-names.js'
 import { decideName, isNeverAddress, type BoundaryPolicy } from './vm-policy.js'
 
 /**
@@ -43,6 +44,8 @@ export interface ResolverRecord {
   capped?: true
   /** What kept the record from being whole. */
   problems?: string[]
+  /** The name proxy's record (phase 5): what it read on ports 80 and 443, written by the same process. */
+  proxy?: ProxyRecord
   /** Whether the record holds every lookup the VM made: the run is blocked on one that does not. */
   complete: boolean
   /**
@@ -127,6 +130,8 @@ function recordedName(raw: string): string {
 export class BoundaryResolver {
   private readonly lookups = new Map<string, ResolverLookup>()
   private readonly let = new Set<string>()
+  /** Every address handed out for each name, whatever the record's bound: what the name proxy checks a connection against. */
+  private readonly handed = new Map<string, Set<string>>()
   private readonly problems: string[] = []
   private malformed = 0
   private capped = false
@@ -169,21 +174,30 @@ export class BoundaryResolver {
     for (const address of kept) {
       if (this.let.has(address)) continue
       let taken = false
+      let why: string | undefined
       try {
         taken = await this.deps.allow(address)
-      } catch {
-        taken = false
+      } catch (error) {
+        why = error instanceof Error ? error.message : String(error)
       }
       if (!taken) {
-        const problem = `the firewall did not take ${address}, which ${name} resolved to`
+        const problem = why === undefined ? `the firewall did not take ${address}, which ${name} resolved to` : `${address}, which ${name} resolved to, could not be let through: ${why}`
         if (!this.problems.includes(problem)) this.problems.push(problem)
         this.note({ name, type, allowed: true, entry: decision.entry, ...(withheld.length === 0 ? {} : { withheld }) })
         return reply(query, 2)
       }
       this.let.add(address)
     }
+    const handed = this.handed.get(name) ?? new Set<string>()
+    for (const address of kept) handed.add(address)
+    this.handed.set(name, handed)
     this.note({ name, type, allowed: true, entry: decision.entry, addresses: kept, ...(withheld.length === 0 ? {} : { withheld }) })
     return reply(query, 0, kept, Math.min(Math.max(answer.ttl, 0), MAX_TTL))
+  }
+
+  /** The addresses handed out for a name so far, the name as a host name: lower case, no trailing dot. */
+  handedOut(name: string): string[] {
+    return [...(this.handed.get(name) ?? [])]
   }
 
   private note(lookup: Omit<ResolverLookup, 'count'>): void {
