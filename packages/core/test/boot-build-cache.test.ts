@@ -67,8 +67,11 @@ test('a boot handed a cache to read builds every service that builds from it, wh
   ])
   // Only a cache that is there is read: worker has none yet. Nothing is written.
   expect(calls[1]?.override).toEqual({ services: { admin: { build: { cache_from: [`type=local,src=${join(from, 'admin')}`] } } } })
-  // Reading needs no entitlement, so the build's environment is the run's own.
-  expect(calls[1]?.env).toEqual({ QARE_RUN_ID: run.runId, QARE_APP_PORT: '41236' })
+  // Bake asks for the file system entitlement to read a cache outside the
+  // build context too (a pull request's build was blocked without it), so the
+  // reading build is told it may, and is given nothing else.
+  expect(calls[1]?.env).toEqual({ QARE_RUN_ID: run.runId, QARE_APP_PORT: '41236', BUILDX_BAKE_ENTITLEMENTS_FS: '0' })
+  expect(calls[2]?.env).not.toHaveProperty('BUILDX_BAKE_ENTITLEMENTS_FS')
   await stopApp(await profile(), { runCompose, isolation: run })
   expect(existsSync(override)).toBe(false)
 })

@@ -1318,10 +1318,12 @@ So:
   holds is image layers built from a checkout.
 - No job that holds a secret or a token restores it (#305).
 
-On compose that builds through bake, exporting a cache to a directory
-outside the build context needs a file system entitlement, so the main lane's
-build is run with `BUILDX_BAKE_ENTITLEMENTS_FS=0`. A pull request's build
-only reads and is not given it. Off by default: a cache costs storage (10 GB
+On compose that builds through bake, reading or exporting a cache in a
+directory outside the build context needs a file system entitlement, so a
+build handed a cache is run with `BUILDX_BAKE_ENTITLEMENTS_FS=0`, a pull
+request's that only reads it as much as the main lane's. Releases before
+#314's phase 6 did not give it to a pull request's build, so once main had
+saved a cache bake refused to read it and the run was blocked. Off by default: a cache costs storage (10 GB
 a repository on GitHub-hosted runners, the oldest entries evicted first) and
 pays only for images that take long to build.
 
