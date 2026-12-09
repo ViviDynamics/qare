@@ -327,9 +327,10 @@ requires:                        # optional: what the profile requires of the ho
   virtualisation: true           # hardware virtualisation, which an emulator needs
   devices: [android]             # an attached device of each kind
 outbound:                        # optional: hosts a build's RUN steps or a suite fetch from (#314)
-  hosts: [registry.npmjs.org, "*.fonts.example"]  # a name, or *. and a name for one label under it;
-                                 # read only by the VM boundary (execute-vm: block), whose allow list
-                                 # they join; a stub's own host is never one
+  hosts: [registry.npmjs.org, "*.fonts.example"]  # a name, or *. and a name for one label under it,
+                                 # or an IPv4 address, which a TLS connection reaches with no server
+                                 # name; read only by the VM boundary (execute-vm: block), whose allow
+                                 # list they join; a stub's own host is never one
 redact:                          # optional: fixture data that must not be published
   values: ["jane@pilot.example"] # literal strings
   patterns: ['CUST-\d{6}']       # regular expressions
@@ -3061,8 +3062,16 @@ generator, Argos for visual review, API before/after on Go services.
   (the target and `target.hosts`, `client.hosts`, the mail source, and
   `outbound.hosts`), an undeclared destination refuses the whole run, naming
   it, and the run is refused or blocked by name, never run on the runner,
-  when the VM cannot be had. Names on ports 80 and 443 are checked from
-  phase 5, when `block` becomes the default on hosted runners.
+  when the VM cannot be had. From phase 5 every connection on ports 80 and
+  443 goes to a name proxy on the runner, which reads the `Host` header or
+  the TLS server name without opening TLS, and carries it on only for a
+  declared name that qare's resolver resolved to the address it was sent to;
+  a connection that names no host is refused, but for one to a bare address
+  `outbound.hosts` declares. A connection on another port reaches only an
+  address a declared host resolved to, and its name is not checked. The
+  phase 5 release keeps `execute-vm` off by default and warns, on
+  GitHub-hosted runners, that the release after it makes `block` the
+  default there.
   ([ADR-0014](./decisions/adr-0014-execute-in-a-vm-on-hosted-runners.md))
 
 ## Open questions

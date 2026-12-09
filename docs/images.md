@@ -133,7 +133,8 @@ it has no `/dev/kvm`, no module loading, no `/dev/mem`, no network
 interface and a read-only root, and the boot fails if it says otherwise.
 
 The pipeline boots it when a caller sets `execute-vm: block` (#314, phases
-2 to 4; off by default). The execute job, before anything of the guest runs:
+2 to 5; off by default in this release, the default on GitHub-hosted runners
+from the next). The execute job, before anything of the guest runs:
 
 1. refuses the run by name, writing a refused result and provisioning
    nothing, when the runner is not Linux on x86_64 or has no `/dev/kvm`, or
@@ -208,7 +209,12 @@ derived (`--policy`), `qare-vm-run` makes a tap owned by the jailer's user,
 an nftables table (`inet qare_vm`) and the resolver (`qare boundary dns`,
 from the flavour image, on the runner's network as the runner's user), and
 attaches the tap as the guest's `eth0`, which the agent configures from
-`qare.net` on the kernel command line, IPv6 off, before docker starts. After
+`qare.net` on the kernel command line, IPv6 off, before docker starts. The
+resolver's process also holds the name proxy (phase 5): for each address it
+lets through, the proxy listens on two ports of the tap's address (from
+16000 to 32767), and the table sends the guest's TCP connections to that
+address on 80 and 443 there, through a map (`proxied`) the runner fills in
+the same transaction that lets the address through. After
 the VM stops it stops the resolver, which writes its record, reads the
 table's sets, takes all of it down, and hands both records to `qare
 boundary collect` (docs/pipeline.md, "The VM boundary"). Without a policy

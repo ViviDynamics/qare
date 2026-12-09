@@ -158,7 +158,13 @@ handed out); `connections`, each `{ address, protocol, port, names, allowed,
 packets }`, where `names` are the allowed names whose answers handed the
 address out (none is a literal address), `declared: true` marks an address a
 profile names as itself, and `packets` counts the packets that opened or
-tried to open a connection; `ipv6Packets` and `otherFrames`; `refused`, each
+tried to open a connection; `proxied` (phase 5), each connection on ports 80
+and 443 as the name proxy read it, `{ address, port, protocol, allowed,
+count }` with `name` (the `Host` header or TLS server name it asked for,
+absent when it named none) and, when refused, `reason`; on those two ports a
+connection the firewall let through went to the proxy, and only those
+`proxied` marks allowed left the VM; `silent`, the connections on 80 and 443
+that ended having sent nothing; `ipv6Packets` and `otherFrames`; `refused`, each
 undeclared destination as the refusal names it; and `incomplete`, why the
 record is not whole, with `complete` then `false`. `result.json` carries
 `environment.boundary.network`, `refused` and `incomplete` too.

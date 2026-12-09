@@ -43,8 +43,9 @@ run-wide record, and any inspection of what travels to a declared host.
   beside it, which the guest cannot touch, and an undeclared destination
   refuses the run.
 - **A pipeline input `execute-vm`**: `block` or `off`. `block` is offered
-  from phase 4, enforcing by address, and becomes the default on
-  GitHub-hosted runners once phase 5 checks names. No record-only value.
+  from phase 4, enforcing by address, and checks names on ports 80 and 443
+  from phase 5. Phase 5's release warns on GitHub-hosted runners, and the
+  release after it makes `block` the default there. No record-only value.
 - **What it costs, measured on `ubuntu-latest`:** KVM is there; Firecracker
   reached a docker daemon in 2.7 to 3.5 s with a stock kernel; the whole
   addition to an execute job is about 15 to 20 s for the core flavour and 40
@@ -335,7 +336,7 @@ adds forwarding:
   addresses handed out, and a count, up to a bound; past the bound the
   record says so and the run is `blocked`.
 
-**Name checking, a later phase.** An address is not a name: one CDN address
+**Name checking (phase 5).** An address is not a name: one CDN address
 serves many hosts, so `allowed` admits any name that shares an address with
 an allowed one. Phase 5 redirects TCP ports 80 and 443 from `qvm0` to a
 splice proxy on the runner, the command cell's gate logic run there: it
@@ -480,7 +481,7 @@ other refused or blocked run.
 
 | Input | Default | What it is |
 | --- | --- | --- |
-| `execute-vm` | `off` until phase 5 lands, then `block` on GitHub-hosted runners (decided 2026-12-07); `off` elsewhere | `block` runs execute and main_execute in a VM on the runner and holds what leaves it to the allow list derived from the profile. `off` runs them as ADR-0005 describes, and the evidence says the run had no VM boundary. Any other value stops the run by name. |
+| `execute-vm` | Empty, which is `off`, through phase 5's release, which warns on GitHub-hosted runners; then `block` on GitHub-hosted runners (decided 2026-12-07, with the warning release decided 2026-12-08); `off` elsewhere | `block` runs execute and main_execute in a VM on the runner and holds what leaves it to the allow list derived from the profile. `off` runs them as ADR-0005 describes, and the evidence says the run had no VM boundary. Any other value stops the run by name. |
 
 A value that only records was asked for in #314's original criteria. There
 is none, by the owner's decisions of 2026-10-10 and 2026-12-07: `block` is
@@ -740,7 +741,11 @@ What phase 4 changed from this plan:
   refused naming each. A resolver killed mid-run, and a firewall record held
   to a bound of one, each leave the run blocked.
 
-**Phase 5: names, not only addresses, on ports 80 and 443.**
+**Phase 5: names, not only addresses, on ports 80 and 443.** Built in
+#314's phase 5 pull request, with the owner's answers of 2026-12-08 (14 to
+16 below); see "What phase 5 changed from this plan" below. The boxes are
+ticked once a release has proven it on the published guest, as phase 4's
+were.
 
 - [ ] TCP 80 and 443 from the VM go through a splice proxy on the runner
   that checks the `Host` header or TLS server name against the allow list
@@ -748,7 +753,64 @@ What phase 4 changed from this plan:
 - [ ] CI shows a connection to an allowed address that asks for another
   name refused and named, and a connection that names no host refused.
 - [ ] `execute-vm` defaults to `block` on GitHub-hosted runners (the owner's
-  decision of 2026-12-07), and stays `off` elsewhere.
+  decision of 2026-12-07), and stays `off` elsewhere. Not in phase 5's
+  release, by the owner's answer of 2026-12-08: that release keeps `off`
+  the default and warns on GitHub-hosted runners, and the default flips in
+  the release after it, which ticks this box.
+
+What phase 5 changed from this plan:
+
+- **The proxy is in the resolver's process.** A connection's name is
+  checked against the addresses the resolver handed out for it, so the two
+  share one process, `qare boundary dns`, run as before from the flavour
+  image as the runner's user with no capability. If it dies, both go: the
+  record says the resolver and its name proxy died, the run is blocked,
+  and a connection on 80 or 443 reaches nothing.
+- **Where a connection was sent, without asking the kernel.** Node cannot
+  read a redirected connection's original address (`SO_ORIGINAL_DST`), so
+  the proxy listens on a pair of ports of its own for each address it lets
+  through (on the tap's address, from 16000 to 32767), and the table's
+  `proxied` map sends that address's ports 80 and 443 to them. The runner's
+  side adds the address to `allowed` and its two entries to `proxied` in
+  one transaction, so no address is ever let through without its ports. A
+  connection on 80 or 443 the map did not send to the proxy is refused, and
+  the proxy's ports answer only a connection the table sent there.
+- **What of the command cell's gate it reuses.** The two readers a cell's
+  shim uses (`tlsServerName` and `httpHost` in `cell-wire.ts`) and the allow
+  list's own matcher. The gate itself answers a cell over a socket with
+  requests of its own, and its decision is not this one: here a name must
+  also have resolved, through the boundary's resolver, to the address the
+  connection was sent to.
+- **A connection that names no host** is refused, except one to an IPv4
+  address `outbound.hosts` declares (answer 15). A Host header that names an
+  address is let through only to that address, and only one a profile
+  declares. A connection that ends, or waits out the 10 s the proxy gives
+  it, having sent nothing is no request: it is counted as `silent` and
+  carries nothing, so a check that a port answers does not refuse a run.
+- **Only the first request or client hello is read.** What follows on the
+  connection, a later request or anything inside the TLS it carries, goes on
+  unread, as everything to a declared host does.
+- **Declared addresses come through the resolver.** It lets each address a
+  profile declares as itself through, with its proxy ports, before it
+  answers anything, and a resolver that cannot, or that exits before it is
+  ready, blocks the run at once.
+- **The default is empty.** `execute-vm` defaults to empty, which is `off`
+  in phase 5's release; only a caller who left it empty, on a GitHub-hosted
+  runner, is warned, and an explicit `off` keeps running on the runner with
+  no warning, after the flip too. The warning names the release after the
+  running one as the one that makes `block` the default there, and says how
+  to declare hosts in `outbound.hosts`; it names no host the run used
+  (answer 16).
+- **The proof** is `scripts/vm-run.sh` again, in CI's `vm-image` job and the
+  release's `vm-check`. The examples that declare their hosts give the same
+  verdict on the runner and in the VM, and reach their declared hosts
+  through the proxy by name with nothing refused. A new example,
+  `names-app`, runs in the VM alone: its suite reaches its declared target
+  by name over TLS and HTTP and the declared bare address `1.1.1.1` over TLS
+  with no server name, and asks the target's own address for `example.org`,
+  which the same provider serves there, over TLS and HTTP, and for no name
+  at all. Without the boundary those reach the provider; inside it the run
+  is refused for exactly those four, by name.
 
 **Phase 6: the rest of execute.**
 
@@ -795,3 +857,22 @@ ones phases 2 and 3 raised on #314:
     override in 12 is written only inside the VM, so a stack booted in the VM
     is booted from the compose files a runner boots plus that one override.
     It is the one place the two boots differ, and the docs say so.
+
+## The owner's answers (2026-12-08)
+
+Answered on #314 for phase 5:
+
+14. **Ports other than 80 and 443** stay checked by address alone. The docs
+    say so: a connection on another port reaches only an address a declared
+    host resolved to, and its name is not checked.
+15. **A TLS connection on 443 that sends no server name** is refused and
+    named, except a connection to an IP address the repository declares in
+    `outbound.hosts`, since a connection to a bare IP never sends a name. A
+    plain HTTP request on 80 with no `Host` header is refused the same way.
+16. **Rollout on GitHub-hosted runners: one warning release first.** Phase
+    5's release keeps `execute-vm` at `off` by default and, on a hosted
+    runner with the default, prints a warning naming the release that
+    switches the default to `block` and how to declare hosts in
+    `outbound.hosts`. The following release makes `block` the default on
+    hosted runners. The warning does not list the hosts a repository used
+    (there is no record-only mode).
