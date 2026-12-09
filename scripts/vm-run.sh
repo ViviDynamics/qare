@@ -276,7 +276,10 @@ grep -q 'refused: undeclared destination from the VM: 169.254.169.254:80 (tcp, l
 [ "$(compose_containers)" = "$before" ] || fail "boundary-app in the VM left a compose container on the runner's daemon"
 echo "vm-run: boundary-app reached its declared host, and its run was refused naming: $(jq -r '.environment.boundary.refused | join("; ")' vm-run/boundary-app-vm/result.json)"
 
-# 5. Names on ports 80 and 443 (phase 5), inside the VM only. The suite
+# 5. Names on ports 80 and 443 (phase 5), inside the VM only. The target
+# may be reached at more than one of its addresses (the health check and the
+# suite each look it up), so each port is held to having been reached once at
+# least, at whichever address. The suite
 # reaches the declared target by name over TLS and HTTP, and the declared
 # bare address over TLS with no server name, and asks the target's own
 # address for another name the same provider serves there, over TLS and
@@ -296,7 +299,7 @@ refused_names="$(jq -c --arg a "$address" '[.refused[] | select(startswith($a + 
 expected_names='["https, asked for example.org, which the allow list does not declare","http, asked for example.org, which the allow list does not declare","https, no server name","http, no Host header"]'
 jq -e --argjson want "$expected_names" '(.environment.boundary.refused | map(capture("^(?<a>[0-9.]+):(?<p>80|443) \\((?<why>.*)\\)$").why) | sort) == ($want | sort)' vm-run/names-app-vm/result.json > /dev/null \
   || fail "names-app's run was not refused for exactly the other name over TLS and HTTP and the missing name over each: $(jq -c '.environment.boundary.refused' vm-run/names-app-vm/result.json) (not at the first address: $refused_names)"
-jq -e '[.proxied[] | select(.allowed and .name == "example.com")] | (map(.port) | sort) == [80, 443]' vm-run/names-app-vm/boundary.json > /dev/null \
+jq -e '[.proxied[] | select(.allowed and .name == "example.com")] | (map(.port) | unique) == [80, 443]' vm-run/names-app-vm/boundary.json > /dev/null \
   || fail "names-app did not reach example.com by name on 80 and 443 through the proxy: $(jq -c '.proxied' vm-run/names-app-vm/boundary.json)"
 jq -e '[.proxied[] | select(.allowed and .address == "1.1.1.1" and .port == 443 and .name == null)] | length == 1' vm-run/names-app-vm/boundary.json > /dev/null \
   || fail "names-app's TLS with no server name to the declared 1.1.1.1 was not carried: $(jq -c '.proxied' vm-run/names-app-vm/boundary.json)"
