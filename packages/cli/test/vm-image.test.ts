@@ -354,7 +354,7 @@ test('CI and the release run main_execute with the build cache, and a client pro
   // What main_execute wrote becomes, in its place, the cache the next run is handed.
   expect(cache).toContain('rm -rf "$cache"\nmv "$written" "$cache"')
   const client = readFileSync(join(root, 'scripts/client-provision.sh'), 'utf8')
-  expect(client).toContain('QARE_EXECUTE_VM="$vm" \\')
+  expect(client).toContain('export QARE_EXECUTE_VM="$vm"')
   expect(client).toContain('  where "$collected/provisioned-$name"')
   expect(client).toContain('.complete == true and ([.lookups[] | .allowed] | all)')
 })

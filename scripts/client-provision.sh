@@ -43,6 +43,7 @@ case "$image" in
   *) image_digest="${image}@local" ;;
 esac
 vm="${QARE_EXECUTE_VM:-off}"
+export QARE_EXECUTE_VM="$vm"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
@@ -116,7 +117,6 @@ run() {
   git worktree remove --force "$RUNNER_TEMP/qare-base" 2>/dev/null || true
   cp "$head" "$artefacts/head.tar"
   cp "$example/plan.json" plan.json
-  QARE_EXECUTE_VM="$vm" \
   IMAGE_REF="$image" \
   IMAGE_TAG_REF="$image_tag" \
   IMAGE_DIGEST="$image_digest" \
