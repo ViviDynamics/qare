@@ -281,6 +281,18 @@ Answered on #314 for phase 5:
    `outbound.hosts`, without listing the hosts the repository used. The
    release after it makes `block` the default on hosted runners.
 
+## Owner decisions (2026-12-09)
+
+Answered on #314 for phase 5's flip:
+
+1. The flip is the next merge to main after the warning releases, and
+   nothing merges before it, so the warning's "the next qare release after
+   <running version>" stays true.
+2. A target given as a bare address (`target.url`, `target.hosts`) counts as
+   a declared address: a TLS connection to it that sends no server name, or
+   an HTTP request with no `Host` header, goes on without the address also
+   being listed in `outbound.hosts`.
+
 ## Out of scope
 
 - Self-hosted runners. A self-hosted runner with KVM may run `block` the same

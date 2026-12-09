@@ -162,7 +162,7 @@ outcome counts, and the verdict line with where to find each criterion.
 | `runs-on` | `"ubuntu-latest"` | Where every job runs, as JSON: one label, or a list of labels for your own runners. |
 | `execute-runs-on` | empty | Where execute and main_execute run, in the same JSON form. Self-hosted execution requires a pool different from `runs-on`, unless `ephemeral-runners` is `true`. Empty still means `runs-on` on GitHub-hosted runners. See "Your own runners". |
 | `ephemeral-runners` | empty | `true` declares that each job gets a fresh machine destroyed afterwards, with no docker daemon, volume or cache shared between jobs. This caller declaration is recorded in `result.json` and posted evidence; qare cannot verify the lifecycle. See "Your own runners". |
-| `execute-vm` | empty | Empty, the default, is `off` in this release, and a run on a GitHub-hosted runner warns, in the job summary and as an Actions warning, that the next release makes `block` the default there and how to declare hosts under `outbound.hosts`. `off` runs execute as described here, with no warning. `block` (#314, ADR-0014) runs the plan inside a Firecracker VM of its own on a GitHub-hosted Linux runner, built and attested by qare's release, and holds everything that leaves the VM to an allow list derived from the profile: the target and `target.hosts`, `client.hosts`, the mail source execute reads, and `outbound.hosts` for hosts a build or a suite fetches from. A stub's hosts, GitHub and registries are never on it: the images the run's stack starts and builds from are pulled on the runner and handed in, and a base a Dockerfile pins by digest is read from them. The runner enforces the list outside the VM: DNS reaches only qare's resolver, which answers the names the list declares and nothing else, and a TCP connection only an address it handed out. On ports 80 and 443 the connection also goes to qare's name proxy on the runner, which carries it on only for a declared name the resolver resolved to that address (see "The network boundary"). A connection on another port reaches only an address a declared host resolved to, and its name is not checked. Any other name, another name at a declared address, a connection on 80 or 443 that names no host, a literal address, the runner itself, metadata and private addresses, IPv6 and UDP are dropped, recorded in `boundary.json` (the list is `policy.json`), and refuse the whole run, each named in the comment and the job summary. It never sees what travels to a declared host. The android flavour and a profile that needs an emulator or an attached device are refused under it, naming `execute-vm: off`. Any other value stops the run by name. See "The guest image, `qare-vm`" in docs/images.md. |
+| `execute-vm` | empty | Empty, the default, is `block` on a GitHub-hosted runner and `off` on any other (#314). A run left on the default on a GitHub-hosted runner says so in its job summary, with how to declare hosts under `outbound.hosts` and how to opt out. An explicit `off` or `block` is honoured on any runner. `off` runs execute as described here, on the runner, and the evidence says the run had no VM boundary. `block` (#314, ADR-0014) runs the plan inside a Firecracker VM of its own on a GitHub-hosted Linux runner, built and attested by qare's release, and holds everything that leaves the VM to an allow list derived from the profile: the target and `target.hosts`, `client.hosts`, the mail source execute reads, and `outbound.hosts` for hosts a build or a suite fetches from. **Every package index and registry a build or a test installs from must be in `outbound.hosts`** (for example `registry.npmjs.org` for npm, or `pypi.org` and `files.pythonhosted.org` for pip), or the install's lookup is refused and the run with it. A stub's hosts, GitHub and registries are never on it: the images the run's stack starts and builds from are pulled on the runner and handed in, and a base a Dockerfile pins by digest is read from them. The runner enforces the list outside the VM: DNS reaches only qare's resolver, which answers the names the list declares and nothing else, and a TCP connection only an address it handed out. On ports 80 and 443 the connection also goes to qare's name proxy on the runner, which carries it on only for a declared name the resolver resolved to that address (see "The network boundary"). A connection on another port reaches only an address a declared host resolved to, and its name is not checked. Any other name, another name at a declared address, a connection on 80 or 443 that names no host (but one to a bare address the target or `outbound.hosts` declares), a literal address, the runner itself, metadata and private addresses, IPv6 and UDP are dropped, recorded in `boundary.json` (the list is `policy.json`), and refuse the whole run, each named in the comment and the job summary. It never sees what travels to a declared host. The android flavour and a profile that needs an emulator or an attached device are refused under it, naming `execute-vm: off`, and so is any runner that cannot boot the VM, an arm64 runner among them. main_execute, the main lane's run, still runs on the runner whatever this says. Any other value stops the run by name. See "The guest image, `qare-vm`" in docs/images.md. |
 | `self-hosted` | empty | `allow` lets a public repository's pipeline run on self-hosted runners. Empty, collect, plan and execute stop there by name, before any checkout. It changes nothing for a private repository or on hosted runners. See "Your own runners". |
 | `planner-diff-exclude` | empty | Space-separated git pathspecs left out of the planner's copy of the diff, for a diff too large to plan from whole within the model's context window (`nare-context-window`). execute and judge still read the full diff. |
 | `planner-diff-default-exclude` | `true` | Whether the planner's copy of the diff also leaves out lockfiles and common generated paths, on top of `planner-diff-exclude`. `false` keeps them in. The evidence comment lists every path left out. See "Defaults for real repositories". |
@@ -529,7 +529,8 @@ top of a copy of the checkout, so it needs buildx too. The runner's user must be
 `docker compose` itself: execute hands the run exactly the docker that user
 has. A runner with no compose plugin says so in the job summary.
 
-`execute-vm: block` (#314) needs more of the runner execute lands on: Linux
+`execute-vm: block` (#314), which is the default on a GitHub-hosted runner
+when `execute-vm` is left empty, needs more of the runner execute lands on: Linux
 on x86_64 with `/dev/kvm`, passwordless `sudo` (Firecracker's jailer starts
 as root and drops to a user of its own, and the network boundary makes a tap,
 an nftables table and two accepts in docker's forward chain), `perl`,
@@ -539,7 +540,18 @@ missing), `iptables`, and the GitHub CLI, whose `gh attestation verify
 GitHub-hosted Linux runner has all of it. The tap takes `198.18.250.0/30`,
 from the benchmarking range no real host or docker pool uses. Without `/dev/kvm`, or on another
 platform, the run is refused by name; without the rest it is blocked by name.
-It is never run without the VM.
+It is never run without the VM. A GitHub-hosted runner that cannot boot it
+(an arm64 runner, or macOS or Windows) is refused by name under the default
+too: set `execute-vm: off` there. A self-hosted runner runs `off` unless the
+caller says `block`.
+
+Under `block` the run reaches only the hosts the profile declares. Put every
+other host a build or a suite fetches from in `outbound.hosts`, every package
+index and registry a build or a test installs from included: npm's
+`registry.npmjs.org`, pip's `pypi.org` and `files.pythonhosted.org`, a
+private registry, a font or asset CDN. An undeclared one refuses the run,
+naming it, so the first refused run lists what to add. To run on the runner
+instead, with no VM boundary, set `execute-vm: off`.
 
 The runner and its docker daemon must share the workspace and the runner's
 temporary directory (`RUNNER_TEMP`), at the same paths. On a runner that is a
@@ -1037,8 +1049,8 @@ derives from the profile before the VM boots. It is in the evidence as
   connection was sent to for that name. Another name at a declared address
   is refused, and so is a connection that names no host (a TLS client hello
   with no server name, a request with no `Host` header), except one to an
-  IPv4 address `outbound.hosts` declares, since a connection to a bare
-  address sends no name. A connection that ends having sent nothing is
+  IPv4 address `outbound.hosts` or the target (`target.url`, `target.hosts`)
+  declares as itself, since a connection to a bare address sends no name. A connection that ends having sent nothing is
   counted (`silent`) and carries nothing.
 - A connection on any other port reaches only an address a declared host
   resolved to, and its name is not checked.
@@ -1094,6 +1106,14 @@ TLS with no server name, and asks the target's own address for another name
 the same provider serves there, over TLS and HTTP, and for no name at all.
 Without the boundary those reach the provider; inside it qare's CI holds the
 run to a refusal that names exactly those four.
+[`examples/bare-target-app`](../examples/bare-target-app) has a target given as
+a bare address, `1.1.1.1`, which its health check, its command check and its
+suite reach with no server name and with no `Host` header, and a suite that
+opens TLS with no server name to its declared name's address and to an
+address no profile names. qare's CI and each release run it as a caller who
+leaves `execute-vm` unset on a GitHub-hosted runner gets it, through the
+pipeline's own step that chooses `block`, and hold the run to a refusal that
+names exactly those two.
 
 [`examples/egress-app`](../examples/egress-app) is a stack whose app reaches
 its stub by the vendor's host name, tries a vendor no stub declares and a
