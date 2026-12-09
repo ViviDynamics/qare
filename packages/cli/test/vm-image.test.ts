@@ -205,7 +205,8 @@ test('the runner\'s side holds the VM to the allow list with a tap, an nftables 
   // The resolver is qare's own, from the flavour image, as the runner's user, and an address is let through before it is handed out.
   expect(run).toContain('qare boundary dns --listen "$host_ip:$dns_port" --policy /qare-vm/policy.json --record /qare-vm/dns/dns.json')
   expect(run).toContain('-u "$(id -u):$(id -g)"')
-  expect(run).toContain('sudo nft add element inet qare_vm allowed "{ $address }" 2>> "$work/allow.err"; then\n            echo "ok $address"')
+  expect(run).toContain("printf 'add element inet qare_vm allowed { %s }\\nadd element inet qare_vm proxied { %s . 80 : %s . %s, %s . 443 : %s . %s }\\n'")
+  expect(run).toContain('| sudo nft -f - 2>> "$work/allow.err"; then\n            echo "ok $address"')
   // After the VM stops: the resolver stops and writes its record, the firewall's sets are read, and collect gets both.
   expect(run.indexOf('docker stop -t 10 "$dns_name"')).toBeLessThan(run.indexOf('sudo nft --json list table inet qare_vm > "$out/firewall.json"'))
   expect(run).toContain('network_args+=(--dns /qare-vm/dns.json)')
@@ -213,6 +214,27 @@ test('the runner\'s side holds the VM to the allow list with a tap, an nftables 
   // Everything is taken down, whatever happens.
   expect(run).toContain('sudo nft delete table inet qare_vm')
   expect(run).toContain('sudo ip link del "$tap"')
+})
+
+// Phase 5 of #314: names on ports 80 and 443.
+test('the runner\'s side sends the VM\'s connections on 80 and 443 to the name proxy, and to nothing else (#314, phase 5)', () => {
+  const run = readFileSync(join(root, 'images/vm/run.sh'), 'utf8')
+  const names = run.slice(run.indexOf('chain guest_names {'), run.indexOf('chain guest_in {'))
+  // A never address is never sent to the proxy; an allowed one is counted as passed, then sent to its proxy ports.
+  expect(names.indexOf('ip daddr @never accept')).toBeLessThan(names.indexOf('dnat ip to ip daddr . th dport map @proxied'))
+  expect(names).toContain('th dport { 80, 443 } ip daddr @allowed update @passed')
+  // The proxy's ports answer only a connection the table sent there.
+  expect(run).toContain('iifname "$tap" ip daddr $host_ip meta l4proto tcp ct status dnat th dport $proxy_first-$proxy_last accept')
+  // Anything on 80 or 443 the table did not send to the proxy is refused, before the allowed set lets anything through.
+  const out = run.slice(run.indexOf('chain guest_out {'), run.indexOf('chain guest_nat {'))
+  expect(out.indexOf('meta l4proto tcp th dport { 80, 443 } drop')).toBeLessThan(out.indexOf('ip daddr @allowed accept'))
+  // An address is let through with both its proxy ports in one transaction, each held to the proxy's range.
+  expect(run).toContain('in_proxy_range "$http_port" && in_proxy_range "$https_port"')
+  expect(run).toContain('--proxy-ports "$proxy_first-$proxy_last"')
+  // Addresses a profile declares come through the resolver too, which lets them through before it starts.
+  expect(run).not.toContain("jq -r '.addresses[].address'")
+  // A resolver that exits before it is ready blocks the run at once.
+  expect(run).toContain('if [ "$waited" -gt 300 ] || ! kill -0 "$dns_pid" 2> /dev/null; then')
 })
 
 test('the guest configures the one interface the runner attached, with IPv6 off, before docker starts (#314)', () => {

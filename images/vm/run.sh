@@ -34,8 +34,10 @@
 # interface is a tap on the runner, 198.18.250.1/30 here and .2 in the guest
 # (the benchmarking range, which no real host and no docker pool uses): DNS
 # reaches only `qare boundary dns`, run from the flavour image, and a TCP
-# connection only an address it handed out for a name the list declares.
-# Everything else (other addresses, literal addresses, the runner itself,
+# connection only an address it handed out for a name the list declares. On
+# ports 80 and 443 the connection goes to the name proxy in the resolver's
+# process instead (phase 5), which carries it on only when the name it asks
+# for is declared and resolved to that address. Everything else (other addresses, literal addresses, the runner itself,
 # metadata and private ranges, IPv6, UDP) is dropped and recorded, and the
 # record decides what the verdict can be. Pull request code is root inside it
 # and nowhere else: the monitor runs under Firecracker's jailer, as a user of its
@@ -111,6 +113,10 @@ tap=qvm0
 host_ip=198.18.250.1
 guest_ip=198.18.250.2
 dns_port=10053
+# The name proxy's ports, two for each allowed address, on the tap's address
+# alone: below the runner's ephemeral range, so no outgoing connection holds one.
+proxy_first=16000
+proxy_last=32767
 dns_name="qare-vm-dns-$$"
 record_size="${QARE_VM_RECORD_SIZE:-4096}"
 net_up="" fw_chain=""
@@ -399,6 +405,7 @@ if [ -n "$policy_file" ]; then
   cat > "$work/qare_vm.nft" <<NFT
 table inet qare_vm {
   set allowed { type ipv4_addr; }
+  map proxied { type ipv4_addr . inet_service : ipv4_addr . inet_service; }
   set never { type ipv4_addr; flags interval; elements = { ${never%, } } }
   set passed { type ipv4_addr . inet_proto . inet_service; flags dynamic; counter; size $record_size; }
   set refused { type ipv4_addr . inet_proto . inet_service; flags dynamic; counter; size $record_size; }
@@ -414,9 +421,16 @@ table inet qare_vm {
     type nat hook prerouting priority -100; policy accept;
     iifname "$tap" ip daddr $host_ip meta l4proto { udp, tcp } th dport 53 redirect to :$dns_port
   }
+  chain guest_names {
+    type nat hook prerouting priority -90; policy accept;
+    iifname "$tap" ip daddr @never accept
+    iifname "$tap" meta l4proto tcp th dport { 80, 443 } ip daddr @allowed update @passed { ip daddr . meta l4proto . th dport }
+    iifname "$tap" meta l4proto tcp th dport { 80, 443 } dnat ip to ip daddr . th dport map @proxied
+  }
   chain guest_in {
     type filter hook input priority -10; policy accept;
     iifname "$tap" ip daddr $host_ip meta l4proto { udp, tcp } th dport $dns_port accept
+    iifname "$tap" ip daddr $host_ip meta l4proto tcp ct status dnat th dport $proxy_first-$proxy_last accept
     iifname "$tap" meta l4proto { tcp, udp } update @refused { ip daddr . meta l4proto . th dport }
     iifname "$tap" meta l4proto != { tcp, udp } update @refused_other { ip daddr . meta l4proto }
     iifname "$tap" drop
@@ -428,6 +442,8 @@ table inet qare_vm {
     iifname "$tap" ip daddr @never meta l4proto { tcp, udp } update @refused { ip daddr . meta l4proto . th dport }
     iifname "$tap" ip daddr @never meta l4proto != { tcp, udp } update @refused_other { ip daddr . meta l4proto }
     iifname "$tap" ip daddr @never drop
+    iifname "$tap" meta l4proto tcp th dport { 80, 443 } update @refused { ip daddr . meta l4proto . th dport }
+    iifname "$tap" meta l4proto tcp th dport { 80, 443 } drop
     iifname "$tap" meta l4proto tcp ip daddr @allowed ct state new update @passed { ip daddr . meta l4proto . th dport }
     iifname "$tap" meta l4proto tcp ip daddr @allowed accept
     iifname "$tap" meta l4proto { tcp, udp } update @refused { ip daddr . meta l4proto . th dport }
@@ -449,12 +465,6 @@ NFT
     || blocked "could not set up the network boundary: the tap $tap could not be made: $(head -c 300 "$work/net.err" | tr '\n' ' ')"
   sudo nft -f "$work/qare_vm.nft" > "$work/net.err" 2>&1 \
     || blocked "could not set up the network boundary: the nftables table could not be made: $(head -c 300 "$work/net.err" | tr '\n' ' ')"
-  # Addresses a profile declares as themselves are let through from the start.
-  while IFS= read -r address; do
-    [[ "$address" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || continue
-    sudo nft add element inet qare_vm allowed "{ $address }" > "$work/net.err" 2>&1 \
-      || blocked "could not set up the network boundary: the declared address $address could not be let through: $(head -c 300 "$work/net.err" | tr '\n' ' ')"
-  done < <(jq -r '.addresses[].address' "$policy_file")
   # The runner's docker drops what it does not know in its forward chain, so
   # the guest's traffic, already held by qare's table, is accepted there.
   if sudo iptables -n -L DOCKER-USER > /dev/null 2>&1; then fw_chain=DOCKER-USER
@@ -464,21 +474,28 @@ NFT
       sudo iptables -I "$fw_chain" 1 -o "$tap" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT; } > "$work/net.err" 2>&1 \
       || blocked "could not set up the network boundary: docker's forward chain would not take the tap: $(head -c 300 "$work/net.err" | tr '\n' ' ')"
   fi
-  # The resolver: qare's own code, from the flavour image, on the runner's
-  # network, as the runner's user, with nothing mounted but the policy and
-  # the directory its record goes to. It asks before it hands out an
-  # address; the loop below lets the address through, then answers.
+  # The resolver and its name proxy: qare's own code, from the flavour
+  # image, on the runner's network, as the runner's user, with nothing
+  # mounted but the policy and the directory its record goes to. It asks
+  # before it hands out an address, and for each address a profile declares
+  # as itself before it starts; the loop below lets the address through and
+  # sends the guest's connections to it on 80 and 443 to the two ports the
+  # proxy listens on for it, in one transaction, then answers. A port
+  # outside the proxy's range, or an address that is not one, is refused.
   mkdir -p "$out/dns"
   cp "$policy_file" "$out/policy.json"
   mkfifo "$work/dns.in"
+  in_proxy_range() { [[ "$1" =~ ^[0-9]{1,5}$ ]] && [ "$1" -ge "$proxy_first" ] && [ "$1" -le "$proxy_last" ]; }
   allow_loop() {
-    local line address
+    local line address http_port https_port rest
     while IFS= read -r line; do
       case "$line" in
         ready) : > "$work/dns.ready" ;;
         allow\ *)
-          address="${line#allow }"
-          if [[ "$address" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] && sudo nft add element inet qare_vm allowed "{ $address }" 2>> "$work/allow.err"; then
+          read -r address http_port https_port rest <<< "${line#allow }"
+          if [[ "$address" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] && [ -z "$rest" ] && in_proxy_range "$http_port" && in_proxy_range "$https_port" &&
+            printf 'add element inet qare_vm allowed { %s }\nadd element inet qare_vm proxied { %s . 80 : %s . %s, %s . 443 : %s . %s }\n' \
+              "$address" "$address" "$host_ip" "$http_port" "$address" "$host_ip" "$https_port" | sudo nft -f - 2>> "$work/allow.err"; then
             echo "ok $address"
           else
             echo "no $address"
@@ -491,13 +508,14 @@ NFT
   [ -z "${QARE_VM_MAX_LOOKUPS:-}" ] || max_lookups=(--max-lookups "$QARE_VM_MAX_LOOKUPS")
   docker run -i --rm --name "$dns_name" --network host -u "$(id -u):$(id -g)" -e HOME=/tmp \
     -v "$out/policy.json:/qare-vm/policy.json:ro" -v "$out/dns:/qare-vm/dns" \
-    "$image" qare boundary dns --listen "$host_ip:$dns_port" --policy /qare-vm/policy.json --record /qare-vm/dns/dns.json "${max_lookups[@]}" \
+    "$image" qare boundary dns --listen "$host_ip:$dns_port" --policy /qare-vm/policy.json --record /qare-vm/dns/dns.json \
+      --proxy-ports "$proxy_first-$proxy_last" "${max_lookups[@]}" \
     < "$work/dns.in" 2> "$out/dns.log" | allow_loop > "$work/dns.in" &
   dns_pid=$!
   waited=0
   until [ -f "$work/dns.ready" ]; do
     waited=$((waited + 1))
-    if [ "$waited" -gt 300 ]; then
+    if [ "$waited" -gt 300 ] || ! kill -0 "$dns_pid" 2> /dev/null; then
       blocked "could not set up the network boundary: the resolver did not start: $(tail -n 3 "$out/dns.log" 2> /dev/null | tr '\n' ' ')"
     fi
     sleep 0.1
@@ -643,7 +661,7 @@ code="$(jq -r '.exit' <<< "$collected")"
   echo "| --- | --- |"
   echo "| Guest image | \`$vm_image\` |"
   if [ -n "$policy_file" ]; then
-    echo "| Monitor | Firecracker $monitor_version under its jailer, uid $jail_uid, $vcpus vCPUs, $mem_mib MiB, one tap held to the allow list by address |"
+    echo "| Monitor | Firecracker $monitor_version under its jailer, uid $jail_uid, $vcpus vCPUs, $mem_mib MiB, one tap held to the allow list by address, and on ports 80 and 443 by name |"
     echo "| Allow list | $(jq -r '[(.allowed[] | "`\(.host)`"), (.addresses[] | "`\(.address)`")] | if length == 0 then "nothing: no name resolves and no connection leaves" else join(", ") end' "$out/policy.json") |"
     if [ -f "$workspace/evidence/boundary.json" ]; then
       echo "| Lookups and connections | $(jq -r '"\(.lookups | length) names looked up, \(.connections | length) connections tried"' "$workspace/evidence/boundary.json" 2> /dev/null) |"
