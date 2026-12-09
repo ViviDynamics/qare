@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
-import { boundaryPolicyOf, bufferSource, checkEvidenceStream, collectEvidence, extractEvidenceStream, loadResult, OUTPUT_HEADER_BYTES, parseFirewallRecord, readOutputHeader, validateProfileConfig } from '../src/index.js'
+import { boundaryPolicyOf, bufferSource, CACHE_ROOT, CACHE_STREAM_BOUNDS, checkEvidenceStream, collectCacheStream, collectEvidence, extractEvidenceStream, loadResult, OUTPUT_HEADER_BYTES, parseFirewallRecord, readOutputHeader, validateProfileConfig } from '../src/index.js'
 
 // Test files carry no network literals (the offline scanner), so URLs are joined at runtime.
 const url = (scheme: string, rest: string): string => `${scheme}://${rest}`
@@ -367,4 +367,56 @@ test('collect leaves a passing run blocked when the resolver\'s record could not
   const result = loadResult(readFileSync(join(dir, 'evidence/result.json'), 'utf8'))
   expect(result.criteria[0]).toMatchObject({ outcome: 'unverified', reason: expect.stringContaining("the VM boundary's record is not whole") })
   expect(result.environment?.boundary?.incomplete).toEqual(["the resolver's record could not be read: it stopped before the VM did"])
+})
+
+// The build cache's way out of the VM (#314, phase 6): main_execute's run
+// inside the guest exports its layers, and the guest writes them to a disk of
+// their own as one tar stream under cache/, read after the VM has stopped by
+// the same rules as the evidence. Nothing in it is a verdict: a stream that
+// breaks a rule saves no cache, and the run is unaffected.
+
+const CACHE: Entry[] = [
+  { name: 'cache/' },
+  { name: 'cache/web/' },
+  { name: 'cache/web/index.json', body: '{"schemaVersion":2,"manifests":[]}' },
+  { name: 'cache/web/blobs/sha256/abc', body: 'layer bytes' },
+]
+
+test('a build cache stream under cache/ extracts to a fresh directory, held to the evidence stream\'s rules (#314, phase 6)', async () => {
+  const dir = scratch()
+  writeFileSync(join(dir, 'cache.img'), disk(tar(CACHE)))
+  const outcome = await collectCacheStream({ output: join(dir, 'cache.img'), into: join(dir, 'qare-build-cache-new') })
+  expect(outcome).toEqual({ ok: true, written: 2, bytes: Buffer.byteLength('{"schemaVersion":2,"manifests":[]}') + Buffer.byteLength('layer bytes') })
+  expect(readFileSync(join(dir, 'qare-build-cache-new/web/index.json'), 'utf8')).toBe('{"schemaVersion":2,"manifests":[]}')
+  expect(readFileSync(join(dir, 'qare-build-cache-new/web/blobs/sha256/abc'), 'utf8')).toBe('layer bytes')
+  // The evidence stream's root is not the cache's, and the cache's is not the evidence's.
+  expect(checkEvidenceStream(bufferSource(tar(CACHE)), 0, tar(CACHE).length)).toEqual({ ok: false, rule: '"cache/" is outside evidence/' })
+  expect(checkEvidenceStream(bufferSource(tar(GOOD)), 0, tar(GOOD).length, CACHE_STREAM_BOUNDS, CACHE_ROOT)).toEqual({ ok: false, rule: '"evidence/" is outside cache/' })
+})
+
+test('a crafted cache stream, a disk with no stream and a directory already there save no cache, and write nothing (#314, phase 6)', async () => {
+  const dir = scratch()
+  const into = join(dir, 'qare-build-cache-new')
+  for (const [entry, reason] of [
+    [{ name: 'cache/web/index.json', type: '2', linkname: '/home/runner/.ssh/id_rsa' }, 'the guest\'s build cache stream was refused whole: "cache/web/index.json" is a symbolic link, and the stream may carry only regular files and directories'],
+    [{ name: 'evidence/result.json', body: '{}' }, 'the guest\'s build cache stream was refused whole: "evidence/result.json" is outside cache/'],
+    [{ name: '/etc/cron.d/qare', body: 'x' }, 'the guest\'s build cache stream was refused whole: "/etc/cron.d/qare" is an absolute path'],
+  ] as const) {
+    writeFileSync(join(dir, 'cache.img'), disk(tar([...CACHE.slice(0, 2), entry])))
+    expect(await collectCacheStream({ output: join(dir, 'cache.img'), into })).toEqual({ ok: false, reason })
+    expect(existsSync(into)).toBe(false)
+  }
+  writeFileSync(join(dir, 'empty.img'), Buffer.alloc(OUTPUT_HEADER_BYTES * 4))
+  expect(await collectCacheStream({ output: join(dir, 'empty.img'), into })).toEqual({ ok: false, reason: 'the guest wrote no build cache stream to its cache disk' })
+  expect(existsSync(into)).toBe(false)
+  // A link standing where the cache goes is never followed.
+  mkdirSync(join(dir, 'elsewhere'))
+  symlinkSync(join(dir, 'elsewhere'), into)
+  writeFileSync(join(dir, 'cache.img'), disk(tar(CACHE)))
+  expect(await collectCacheStream({ output: join(dir, 'cache.img'), into })).toEqual({ ok: false, reason: `the build cache directory ${into} is already there, so the guest's cache was not laid over it` })
+  expect(readdirSync(join(dir, 'elsewhere'))).toEqual([])
+  // Bounded, as the evidence is: a cache past its bound is no cache.
+  rmSync(into)
+  expect(await collectCacheStream({ output: join(dir, 'cache.img'), into, bounds: { maxBytes: 4, maxEntries: 100 } })).toEqual({ ok: false, reason: 'the guest\'s build cache stream was refused whole: the stream carries more than 4 bytes' })
+  expect(CACHE_STREAM_BOUNDS.maxBytes).toBeGreaterThan(2 * 1024 * 1024 * 1024)
 })

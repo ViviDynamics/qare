@@ -2,10 +2,10 @@
 # Run the pipeline's execute steps against qare's examples twice, on the
 # runner and inside the VM (execute-vm: block), and hold the two to the same
 # verdict, the same criterion outcomes and the same egress record (#314,
-# phases 2 to 5). The steps are the ones .github/workflows/pipeline.yml
+# phases 2 to 6). The steps are the ones .github/workflows/pipeline.yml
 # ships, run as the scripts they are, as scripts/compose-boot.sh runs them.
 #
-#   scripts/vm-run.sh local <qare-vm image> <qare image>
+#   scripts/vm-run.sh local <qare-vm image> <qare image> <qare web image>
 #   scripts/vm-run.sh published <version>
 #
 # The examples: command-app boots from a start command; compose-app builds
@@ -39,6 +39,15 @@
 # no server name and over HTTP with no Host header, and the run is refused,
 # naming TLS with no server name at a declared name's address and at an
 # address no profile names.
+#
+# Then phase 6, inside the VM: the main lane's run (main_execute's own step)
+# writes compose-app's build cache from the guest, on a disk of its own, and a
+# pull request's run is handed it on the inputs disk and writes none
+# (scripts/build-cache-boot.sh); and the desktop example's prebuilt
+# artefacts reach the guest in the workspace, where a client profile's cell
+# installs, launches and drives each build, a defect is named a regression
+# and a failed install blocks the run (scripts/client-provision.sh, in the
+# web image).
 #
 # local: images built from this tree (CI). An image built here has no
 # provenance attestation, so the one step that checks it, "Prepare the VM
@@ -84,10 +93,13 @@ fail() { echo "vm-run: $*" >&2; exit 1; }
 
 case "$mode" in
   local)
-    vm_image="${2:?usage: scripts/vm-run.sh local <qare-vm image> <qare image>}"
-    image="${3:?usage: scripts/vm-run.sh local <qare-vm image> <qare image>}"
+    usage='usage: scripts/vm-run.sh local <qare-vm image> <qare image> <qare web image>'
+    vm_image="${2:?$usage}"
+    image="${3:?$usage}"
+    web="${4:?$usage}"
     image_tag="$image"
     image_digest="${image}@local"
+    web_tag="$web"
     ;;
   published)
     version="${2:?usage: scripts/vm-run.sh published <version>}"
@@ -97,6 +109,12 @@ case "$mode" in
     image_tag="$(sed -n 's/^ref=//p' "$GITHUB_OUTPUT" | tail -1)"
     image_digest="$image"
     [ -n "$image" ] && [ -n "$image_tag" ] || fail "the pipeline's pull step named no image for $version"
+    # The web flavour, for the client profile's cell (phase 6).
+    : > "$GITHUB_OUTPUT"
+    QARE_VERSION="$version" FLAVOUR=web step 'Pull the flavour image'
+    web="$(sed -n 's/^digest=//p' "$GITHUB_OUTPUT" | tail -1)"
+    web_tag="$(sed -n 's/^ref=//p' "$GITHUB_OUTPUT" | tail -1)"
+    [ -n "$web" ] && [ -n "$web_tag" ] || fail "the pipeline's pull step named no web image for $version"
     ;;
   *) fail "unknown mode $mode" ;;
 esac
@@ -352,6 +370,22 @@ jq -e '(.environment.boundary.refused | map(capture("^(?<a>[0-9.]+):443 \\((?<wh
 jq -e '.complete == true' vm-run/bare-target-app-vm/boundary.json > /dev/null || fail "bare-target-app's boundary record is not whole: $(jq -c '.incomplete' vm-run/bare-target-app-vm/result.json)"
 echo "vm-run: the default on this GitHub-hosted runner was block; bare-target-app reached its bare target with no name on 80 and 443, and its run was refused naming: $(jq -r '.environment.boundary.refused | join("; ")' vm-run/bare-target-app-vm/result.json)"
 
+# 7. Phase 6, inside the VM: the main lane and the build cache, then a
+# client profile's cell. Each script runs the pipeline's own steps under
+# block, from the guest prepared above, and fails unless its runs come to
+# the ends they come to on the runner with a whole boundary.
+start="$(now)"
+QARE_EXECUTE_VM=block scripts/build-cache-boot.sh "$image" "$image_tag"
+cache_wall="$(since "$start")"
+rm -rf vm-run/build-cache-vm
+[ ! -d evidence ] || mv evidence vm-run/build-cache-vm
+start="$(now)"
+QARE_EXECUTE_VM=block scripts/client-provision.sh "$web" "$web_tag"
+client_wall="$(since "$start")"
+rm -rf vm-run/client-provision-vm
+[ ! -d evidence ] || mv evidence vm-run/client-provision-vm
+echo "vm-run: main_execute wrote the build cache from inside the VM and a pull request's run was handed it, and a client profile's cell installed, drove and removed the desktop builds inside the VM"
+
 {
   echo "### qare's booted examples, on the runner and inside the VM ($mode images)"
   echo
@@ -362,6 +396,8 @@ echo "vm-run: the default on this GitHub-hosted runner was block; bare-target-ap
   echo "| boundary-app | not run | $(jq -r .verdict vm-run/boundary-app-vm/result.json), naming $(jq -r '.environment.boundary.refused | length' vm-run/boundary-app-vm/result.json) destinations | | ${boundary_wall} s | | \`$(jq -c . vm-run/boundary-app-vm.timings.json)\` |"
   echo "| names-app | not run | $(jq -r .verdict vm-run/names-app-vm/result.json), naming $(jq -r '.environment.boundary.refused | length' vm-run/names-app-vm/result.json) connections by name | | ${names_wall} s | | \`$(jq -c . vm-run/names-app-vm.timings.json)\` |"
   echo "| bare-target-app (execute-vm unset, chosen: $default_choice) | not run | $(jq -r .verdict vm-run/bare-target-app-vm/result.json), naming $(jq -r '.environment.boundary.refused | length' vm-run/bare-target-app-vm/result.json) connections | | ${bare_wall} s | | \`$(jq -c . vm-run/bare-target-app-vm.timings.json)\` |"
+  echo "| compose-app, main_execute then execute with the build cache | not run | passed twice, the cache written from the guest and handed back in | | ${cache_wall} s (both runs) | | |"
+  echo "| electron-app, desktop-provisioned (web image) | not run | passed, a regression named, a failed install blocked | | ${client_wall} s (three runs) | | |"
 } | tee -a vm-run/timings.md >> "$GITHUB_STEP_SUMMARY"
 
 [ "$mode" = local ] || exit 0

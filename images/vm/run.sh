@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # qare-vm-run: the runner's side of one run inside the VM (#314, ADR-0014,
-# phases 2 to 4). Shipped in the qare-vm image as /qare-vm-run, beside the kernel,
+# phases 2 to 6). Shipped in the qare-vm image as /qare-vm-run, beside the kernel,
 # the root filesystem and the monitor it boots, and checked against VM.json
 # like them, so the pipeline runs the copy the release attested.
 #
 #   qare-vm-run --files <dir> --vm-image <ref> --image <ref> --workspace <dir>
 #               [--input <dir>]... [--extra <file>]... [--images <file>]
-#               [--policy <file>] --out <dir> -- <docker run arguments>
+#               [--policy <file>] [--cache-out <dir>] --out <dir>
+#               -- <docker run arguments>
 #
 # --files      a directory holding VM.json and the files it names, taken out
 #              of the qare-vm image
@@ -25,6 +26,12 @@
 #              With it the VM has one network interface, a tap whose every
 #              packet the runner's nftables table and resolver hold to the
 #              list, by address, and record; without it the VM has none
+# --cache-out  the directory the run writes a build cache to (main_execute,
+#              phase 6): empty on the inputs disk, bound in the guest over a
+#              directory of its scratch disk, and written by the guest to a
+#              disk of its own, which qare's extractor reads into this
+#              directory once the VM has stopped. A cache that does not come
+#              back is named in the step summary; the run is unaffected
 # --out        where the console, the timings and the guest's facts go
 # After --: the arguments `docker run` takes, exactly as the pipeline's run
 # step hands them to the runner's docker, without the docker access, which
@@ -55,7 +62,7 @@
 set -uo pipefail
 
 files="" vm_image="" image="" workspace="" out=""
-inputs=() extras=() images_file= policy_file=
+inputs=() extras=() images_file= policy_file= cache_out=
 while [ $# -gt 0 ]; do
   case "$1" in
     --files) files="$2"; shift 2 ;;
@@ -66,6 +73,7 @@ while [ $# -gt 0 ]; do
     --extra) extras+=("$2"); shift 2 ;;
     --images) images_file="$2"; shift 2 ;;
     --policy) policy_file="$2"; shift 2 ;;
+    --cache-out) cache_out="${2%/}"; shift 2 ;;
     --out) out="$2"; shift 2 ;;
     --) shift; break ;;
     *) echo "qare-vm-run: unknown argument $1" >&2; exit 4 ;;
@@ -73,7 +81,7 @@ while [ $# -gt 0 ]; do
 done
 args=("$@")
 if [ -z "$files" ] || [ -z "$vm_image" ] || [ -z "$image" ] || [ -z "$workspace" ] || [ -z "$out" ] || [ "${#args[@]}" -eq 0 ]; then
-  echo "usage: qare-vm-run --files <dir> --vm-image <ref> --image <ref> --workspace <dir> [--input <dir>]... [--extra <file>]... [--images <file>] [--policy <file>] --out <dir> -- <docker run arguments>" >&2
+  echo "usage: qare-vm-run --files <dir> --vm-image <ref> --image <ref> --workspace <dir> [--input <dir>]... [--extra <file>]... [--images <file>] [--policy <file>] [--cache-out <dir>] --out <dir> -- <docker run arguments>" >&2
   exit 4
 fi
 
@@ -96,6 +104,9 @@ jail_gid=61539
 ready_budget_s="${QARE_VM_READY_BUDGET_S:-30}"
 run_budget_s="${QARE_VM_RUN_BUDGET_S:-18000}"
 output_bytes="${QARE_VM_OUTPUT_BYTES:-4294967296}"
+# The build cache's disk: room for the 8 GiB the extractor accepts, and the tar
+# stream's own headers.
+cache_disk_bytes="${QARE_VM_CACHE_BYTES:-9663676416}"
 console_cap=$((8 * 1024 * 1024))
 summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
 id="qare-vm-$$"
@@ -206,7 +217,7 @@ fi
 
 # The inputs lie at their own paths on the runner, under a top-level directory
 # the guest binds over its own empty one.
-for path in "$workspace" "${inputs[@]}"; do
+for path in "$workspace" "${inputs[@]}" ${cache_out:+"$cache_out"}; do
   case "$path" in
     /home/* | /opt/* | /srv/* | /media/*) ;;
     *) blocked "could not start: $path is outside /home, /opt, /srv and /media, where the guest lays out the run's inputs" ;;
@@ -362,6 +373,12 @@ for path in "$workspace" "${inputs[@]}"; do
   cp -al "$path" "$stage$path" 2> /dev/null || { rm -rf "${stage:?}$path"; cp -a "$path" "$stage$path"; } \
     || blocked "could not start: the input $path could not be copied onto the inputs disk"
 done
+# The directory the build cache is written to: empty, where the guest binds
+# its own over it.
+if [ -n "$cache_out" ]; then
+  [ ! -e "$stage$cache_out" ] || blocked "could not start: the build cache directory $cache_out is inside another input"
+  mkdir -p "$stage$cache_out"
+fi
 # The images pinned by digest, as an OCI layout at a path of the guest's
 # own, which the run inside reads them from (QARE_IMAGES_LAYOUT).
 guest_args=("${args[@]}")
@@ -374,6 +391,7 @@ fi
 {
   printf 'workspace=%s\n' "$workspace"
   for extra in "${extras[@]}"; do printf 'extra=%s\n' "$extra"; done
+  [ -z "$cache_out" ] || printf 'cache=%s\n' "$cache_out"
 } > "$stage/.qare-vm/run.env"
 printf '%s\n' "${guest_args[@]}" > "$stage/.qare-vm/run.args"
 used_mib=$(( $(du -sbl "$stage" | cut -f1) / 1048576 ))
@@ -385,6 +403,13 @@ rm -rf "$stage"
 truncate -s 32G "$work/scratch.img"
 mkfs.ext4 -q -F -L scratch "$work/scratch.img" || blocked "could not start: the scratch disk could not be made"
 truncate -s "$output_bytes" "$work/output.img"
+cache_drive="" cache_disk=()
+if [ -n "$cache_out" ]; then
+  truncate -s "$cache_disk_bytes" "$work/cache.img"
+  cache_drive=',
+    {"drive_id": "cache", "path_on_host": "/cache.img", "is_root_device": false, "is_read_only": false}'
+  cache_disk=("$work/cache.img")
+fi
 mark disks_s "$(since "$step")"
 
 # The network boundary (phase 4), made before the VM boots. The never set
@@ -542,14 +567,14 @@ cat > "$work/vm.json" <<EOF
     {"drive_id": "scratch", "path_on_host": "/scratch.img", "is_root_device": false, "is_read_only": false},
     {"drive_id": "images", "path_on_host": "/images.tar", "is_root_device": false, "is_read_only": true},
     {"drive_id": "inputs", "path_on_host": "/inputs.img", "is_root_device": false, "is_read_only": false},
-    {"drive_id": "output", "path_on_host": "/output.img", "is_root_device": false, "is_read_only": false}
+    {"drive_id": "output", "path_on_host": "/output.img", "is_root_device": false, "is_read_only": false}$cache_drive
   ],
   "machine-config": {"vcpu_count": $vcpus, "mem_size_mib": $mem_mib}$net_config
 }
 EOF
 if ! { sudo mkdir -p "$root" &&
   sudo cp "$files/vmlinux" "$files/rootfs.img" "$root/" &&
-  sudo mv "$work/images.tar" "$work/inputs.img" "$work/scratch.img" "$work/output.img" "$work/vm.json" "$root/" &&
+  sudo mv "$work/images.tar" "$work/inputs.img" "$work/scratch.img" "$work/output.img" "${cache_disk[@]}" "$work/vm.json" "$root/" &&
   sudo chown -R "$jail_uid:$jail_gid" "$root"; }; then
   blocked "could not start: the jailer's chroot could not be made"
 fi
@@ -654,6 +679,31 @@ if [ "$ok" != true ]; then
   blocked "returned no evidence the runner accepts: ${reason:-the extractor did not run}" console
 fi
 code="$(jq -r '.exit' <<< "$collected")"
+# The build cache (phase 6): read from its own disk by the same extractor,
+# under cache/, into a directory of this run's, then moved where the step that
+# saves it looks. It never changes the run's outcome: a cache that did not
+# come back is said, and nothing is saved.
+cache_line=""
+if [ -n "$cache_out" ]; then
+  step="$(now)"
+  cache_said="$(value cache_bytes)"
+  if [ -z "$cache_said" ] || [ "$cache_said" = none ]; then
+    cache_line="not written by the guest: $(value cache_error)"
+  else
+    sudo chown "$(id -u):$(id -g)" "$root/cache.img" || true
+    mkdir -p "$work/cache-out"
+    cached="$(docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$root/cache.img:/qare-vm/cache.img:ro" -v "$work/cache-out:/qare-vm/cache-out" \
+      "$image" qare boundary cache --output /qare-vm/cache.img --into /qare-vm/cache-out/cache)"
+    if [ "$(jq -r '.ok' <<< "$cached" 2> /dev/null)" = true ]; then
+      rm -rf "$cache_out" && mv "$work/cache-out/cache" "$cache_out" \
+        && cache_line="$(jq -r '"\(.written) files, \(.bytes) bytes, saved by the step after the run"' <<< "$cached")" \
+        || cache_line="read, and could not be moved to $cache_out"
+    else
+      cache_line="not saved: $(jq -r '.reason // "the extractor did not run"' <<< "$cached" 2> /dev/null)"
+    fi
+  fi
+  mark cache_s "$(since "$step")"
+fi
 {
   echo "### The run, inside the VM"
   echo
@@ -674,6 +724,7 @@ code="$(jq -r '.exit' <<< "$collected")"
   echo "| Images handed in | $(jq -r '[.images[] | select(.handedIn) | "`\(.ref)`"] | if length == 0 then "none beside the flavour image" else join(", ") end' "$record") |"
   jq -r '.images[] | select(.handedIn | not) | "| Not handed in | `\(.ref)` (\(.for | join("; "))): \(.reason) |"' "$record"
   jq -r '.unresolved[] | "| Not known before the build | \(.for): \(.reason) |"' "$record"
+  [ -z "$cache_line" ] || echo "| Build cache written in the VM | $cache_line |"
   echo "| Verdict | $(jq -r '.verdict' <<< "$collected") (the guest's run exited $(jq -r '.guestExit' <<< "$collected")) |"
   echo "| Wall clock | $(IFS=' '; echo "${timings[*]}") |"
 } >> "$summary"

@@ -20,14 +20,29 @@
 #               run is blocked naming the artefact with the log attached, and
 #               no criterion is failed.
 #
-#   scripts/client-provision.sh <image>
+#   scripts/client-provision.sh <image> [<tag ref>]
 #
 # <image> is the qare web image the runs execute in. CI passes the one it
-# built from this tree. The checkout must carry the commit before HEAD
-# (fetch-depth: 2 in a workflow), which is the base.
+# built from this tree; the release's vm-check passes the published one by
+# its digest, with its release tag as <tag ref>. The checkout must carry the
+# commit before HEAD (fetch-depth: 2 in a workflow), which is the base.
+#
+# With QARE_EXECUTE_VM=block in its environment (#314, phase 6), the three
+# runs execute inside the VM, from the guest the caller prepared in
+# $RUNNER_TEMP/qare-vm (scripts/vm-run.sh does): the artefacts reach the guest
+# on the inputs disk, in the workspace, and each build is installed,
+# launched and driven in a cell made by the guest's own daemon. The runs must
+# come to the same ends as on the runner, and each must record a whole
+# boundary.
 set -euo pipefail
 
-image="${1:?usage: scripts/client-provision.sh <image>}"
+image="${1:?usage: scripts/client-provision.sh <image> [<tag ref>]}"
+image_tag="${2:-$image}"
+case "$image" in
+  *@sha256:*) image_digest="$image" ;;
+  *) image_digest="${image}@local" ;;
+esac
+vm="${QARE_EXECUTE_VM:-off}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
@@ -67,6 +82,9 @@ fail() {
   echo "$1" >&2
   exit 1
 }
+if [ "$vm" = block ] && [ ! -f "$RUNNER_TEMP/qare-vm/image" ]; then
+  fail "QARE_EXECUTE_VM is block and no guest is prepared in $RUNNER_TEMP/qare-vm: scripts/vm-run.sh prepares one"
+fi
 
 # The project's own pipeline step: package the builds. The base build takes
 # the application as the commit before HEAD has it; the head build takes the
@@ -98,9 +116,10 @@ run() {
   git worktree remove --force "$RUNNER_TEMP/qare-base" 2>/dev/null || true
   cp "$head" "$artefacts/head.tar"
   cp "$example/plan.json" plan.json
+  QARE_EXECUTE_VM="$vm" \
   IMAGE_REF="$image" \
-  IMAGE_TAG_REF="$image" \
-  IMAGE_DIGEST="${image}@local" \
+  IMAGE_TAG_REF="$image_tag" \
+  IMAGE_DIGEST="$image_digest" \
   BASE_SHA="$(git rev-parse 'HEAD^1')" \
   HEAD_SHA="$(git rev-parse HEAD)" \
   PR_NUMBER=0 \
@@ -113,6 +132,22 @@ run() {
   mv evidence "$collected/provisioned-$name"
   jq '{verdict, base, client, criteria: [.criteria[] | {id, outcome, regression, reason, base, evidence}]}' "$collected/provisioned-$name/result.json"
   [ "$code" -eq "$expected" ] || fail "$name: the execute step exited $code, not $expected"
+  where "$collected/provisioned-$name"
+}
+
+# Where the run executed, as its evidence says: inside the VM under block,
+# with a whole boundary that refused nothing and every lookup and connection
+# allowed, and on the runner otherwise.
+where() {
+  local dir="$1"
+  if [ "$vm" = block ]; then
+    jq -e '.environment.boundary.mode == "block" and .environment.boundary.boundary == "vm" and .environment.boundary.network == "allow-list" and .environment.boundary.refused == null and .environment.boundary.incomplete == null' "$dir/result.json" > /dev/null \
+      || fail "$name: the run did not execute inside the VM with a whole boundary that refused nothing: $(jq -c '.environment.boundary' "$dir/result.json")"
+    jq -e '.complete == true and ([.lookups[] | .allowed] | all) and ([.connections[] | .allowed] | all) and ([.proxied[] | .allowed] | all)' "$dir/boundary.json" > /dev/null \
+      || fail "$name: the VM's boundary record is not whole, or holds traffic it refused: $(jq -c '{complete, lookups, connections}' "$dir/boundary.json" 2>&1)"
+  else
+    jq -e '.environment.boundary == null' "$dir/result.json" > /dev/null || fail "$name: a run on the runner recorded a boundary it did not have"
+  fi
 }
 
 sha() {
@@ -180,7 +215,7 @@ jq -e '.base.status == "executed"' "$blocked/result.json" > /dev/null || fail "b
 {
   echo "### Client provisioning"
   echo
-  echo "\`$example/plan.json\` ran against prebuilt base and head artefacts of the desktop build, both provisioned by the run, in \`$image\`. A head build with a defect was named a regression, and a head artefact that is not an archive blocked the run naming it."
+  echo "\`$example/plan.json\` ran against prebuilt base and head artefacts of the desktop build, both provisioned by the run, in \`$image\` (execute-vm: $vm). A head build with a defect was named a regression, and a head artefact that is not an archive blocked the run naming it."
   echo
   echo '```'
   cat "$both/base/provision.log" "$both/head/provision.log"
@@ -188,4 +223,4 @@ jq -e '.base.status == "executed"' "$blocked/result.json" > /dev/null || fail "b
   cat "$blocked/head/provision.log"
   echo '```'
 } >> "$GITHUB_STEP_SUMMARY"
-echo "client provisioning: prebuilt base and head artefacts were both installed, proven up, driven and removed; a defect in the head build was named a regression; a failed install blocked the run naming the artefact with its log attached"
+echo "client provisioning ($vm): prebuilt base and head artefacts were both installed, proven up, driven and removed; a defect in the head build was named a regression; a failed install blocked the run naming the artefact with its log attached"

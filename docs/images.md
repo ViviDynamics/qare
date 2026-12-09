@@ -132,9 +132,10 @@ docker from a disk, and `qare --version` run in it. The guest reports that
 it has no `/dev/kvm`, no module loading, no `/dev/mem`, no network
 interface and a read-only root, and the boot fails if it says otherwise.
 
-The pipeline boots it under `execute-vm: block` (#314, phases 2 to 5),
+The pipeline boots it under `execute-vm: block` (#314, phases 2 to 6),
 which a caller sets, and which is the default on a GitHub-hosted runner when
-the input is left empty. The execute job, before anything of the guest runs:
+the input is left empty. The execute job, and main_execute from phase 6,
+before anything of the guest runs:
 
 1. refuses the run by name, writing a refused result and provisioning
    nothing, when the runner is not Linux on x86_64 or has no `/dev/kvm`, or
@@ -189,6 +190,19 @@ could not be known before a build ran, and records the boundary in
 budget, does not finish, or hands back no evidence leaves the run blocked,
 with its console in the evidence as `vm-console.log`. Nothing is ever run on
 the runner instead.
+
+The build cache (phase 6): with `--cache-out <dir>`, which main_execute
+passes when `build-cache` is on, `qare-vm-run` stages that directory empty
+on the inputs disk and attaches one more disk, raw. The agent binds a
+directory of its scratch disk over it before docker starts, so the run's
+builds export their layers there, and after the evidence writes `cache/` to
+that disk as one tar stream, its header written last, as the evidence's.
+The runner reads it with `qare boundary cache` in the flavour image, with no
+network and no docker socket, by the evidence's rules (nothing outside
+`cache/`, at most 8 GiB and 200,000 entries), into `<dir>`. A cache that
+cannot be written, does not fit or breaks a rule is named in the step
+summary, and the run ends as it would have. The cache a run reads is
+handed in as one more input, at its own path.
 
 Inside the guest the run is told its images were handed in
 (`QARE_IMAGES_HANDED_IN=1`), so the base side reads `base.image` from the

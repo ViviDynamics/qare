@@ -168,7 +168,7 @@ test('the runner\'s side pulls every listed image on the runner, records its dig
 
 test('CI runs the booted examples on the runner and in the VM through the pipeline\'s steps, and the release does it with the published guest', () => {
   const ci = runs(workflow('ci.yml')['vm-image']!)
-  expect(ci).toContain('scripts/vm-run.sh local qare-vm:ci qare-core:ci')
+  expect(ci).toContain('scripts/vm-run.sh local qare-vm:ci qare-core:ci qare-web:ci')
   const release = runs(workflow('release.yml')['vm-check']!)
   expect(release).toContain('scripts/vm-run.sh published "$GITHUB_REF_NAME"')
   const script = readFileSync(join(root, 'scripts/vm-run.sh'), 'utf8')
@@ -297,4 +297,64 @@ test('the runner\'s side lays the images pinned by digest out for the guest, and
   expect(run).toContain('guest_args=("${options[@]}" -v "$layout_dir:$layout_dir:ro" -e "QARE_IMAGES_LAYOUT=$layout_dir" "${args[@]:$at}")')
   // The host's own containers are never given the guest's path.
   expect(run).toContain('docker run --rm --network none "${options[@]}" "$@"')
+})
+
+// Phase 6 of #314: main_execute runs in the VM, and the build cache goes in
+// on the inputs disk and comes out on a disk of its own.
+
+test('the guest binds the build cache it writes over its scratch disk and writes it to a disk of its own after the evidence, never changing how the run ends (#314, phase 6)', () => {
+  const agent = readFileSync(join(root, 'images/vm/agent'), 'utf8')
+  expect(agent).toContain('cache=*) cache="${line#cache=}" ;;')
+  expect(agent).toContain('[ -b /dev/vdf ] || fail "run.env names a build cache, and its disk (/dev/vdf) is not attached"')
+  expect(agent).toContain('mount --bind /mnt/scratch/qare-cache/cache "$cache"')
+  // Bound before the daemon starts, so the builds the run asks for write there.
+  expect(agent.indexOf('mount --bind /mnt/scratch/qare-cache/cache "$cache"')).toBeLessThan(agent.indexOf('dockerd --data-root'))
+  expect(agent).toContain('tar --format=pax --no-xattrs --numeric-owner -C /mnt/scratch/qare-cache -cf /mnt/scratch/cache.tar cache')
+  // The evidence first, then the cache; the cache's stream first, its header after it.
+  expect(agent.indexOf('of=/dev/vde bs=4096 seek=1')).toBeLessThan(agent.indexOf('of=/dev/vdf bs=4096 seek=1'))
+  const cache = agent.slice(agent.indexOf('of=/dev/vdf bs=4096 seek=1'))
+  expect(cache.indexOf('of=/dev/vdf bs=4096 seek=1')).toBeLessThan(cache.indexOf("printf 'QARE-VM-OUTPUT 1"))
+  expect(agent).toContain('report cache_error')
+  // Nothing in the cache's handling fails the run.
+  const handling = agent.slice(agent.indexOf('if [ -n "$cache" ]; then\n      if tar'), agent.indexOf('finish 0'))
+  expect(handling).not.toMatch(/\bfail\b/)
+})
+
+test('the runner\'s side hands the guest an empty build cache directory and a disk for it, and reads the cache back with qare\'s extractor, with no network (#314, phase 6)', () => {
+  const run = readFileSync(join(root, 'images/vm/run.sh'), 'utf8')
+  expect(run).toContain('--cache-out) cache_out="${2%/}"; shift 2 ;;')
+  expect(run).toContain('[ -z "$cache_out" ] || printf \'cache=%s\\n\' "$cache_out"')
+  expect(run).toContain('{"drive_id": "cache", "path_on_host": "/cache.img", "is_root_device": false, "is_read_only": false}')
+  expect(run).toContain('qare boundary cache --output /qare-vm/cache.img --into /qare-vm/cache-out/cache')
+  expect(run).toContain('-v "$root/cache.img:/qare-vm/cache.img:ro"')
+  const extract = run.split('\n').find((line) => line.includes('qare boundary cache')) ?? ''
+  const call = run.split('\n')[run.split('\n').indexOf(extract) - 1] ?? ''
+  expect(call).toContain('docker run --rm --network none')
+  // A cache that did not come back is said, and the run's code is the guest's.
+  expect(run).toContain('| Build cache written in the VM |')
+  expect(run.trimEnd().endsWith('exit "$code"')).toBe(true)
+})
+
+test('CI and the release run main_execute with the build cache, and a client profile\'s cell, inside the VM through the pipeline\'s own steps (#314, phase 6)', () => {
+  const ci = workflow('ci.yml')['vm-image']!
+  // The web flavour is built from the core image this job built.
+  expect(runs(ci)).toContain('docker build -f images/web/Dockerfile --build-arg QARE_IMAGE=qare-core:ci -t qare-web:ci .')
+  const script = readFileSync(join(root, 'scripts/vm-run.sh'), 'utf8')
+  expect(script).toContain('QARE_VERSION="$version" FLAVOUR=web step \'Pull the flavour image\'')
+  expect(script).toContain('QARE_EXECUTE_VM=block scripts/build-cache-boot.sh "$image" "$image_tag"')
+  expect(script).toContain('QARE_EXECUTE_VM=block scripts/client-provision.sh "$web" "$web_tag"')
+  // Both run in both modes: before the line that ends the published run.
+  const published = script.indexOf('[ "$mode" = local ] || exit 0')
+  expect(script.indexOf('scripts/build-cache-boot.sh')).toBeLessThan(published)
+  expect(script.indexOf('scripts/client-provision.sh')).toBeLessThan(published)
+  const cache = readFileSync(join(root, 'scripts/build-cache-boot.sh'), 'utf8')
+  // Under block no builder is made on the runner, and each run must say it ran in the VM with a whole boundary.
+  expect(cache).toContain('the builder step made a builder on the runner for a run that executes inside the VM')
+  expect(cache).toContain(".environment.boundary.mode == \"block\" and .environment.boundary.boundary == \"vm\"")
+  // What main_execute wrote becomes, in its place, the cache the next run is handed.
+  expect(cache).toContain('rm -rf "$cache"\nmv "$written" "$cache"')
+  const client = readFileSync(join(root, 'scripts/client-provision.sh'), 'utf8')
+  expect(client).toContain('QARE_EXECUTE_VM="$vm" \\')
+  expect(client).toContain('  where "$collected/provisioned-$name"')
+  expect(client).toContain('.complete == true and ([.lookups[] | .allowed] | all)')
 })

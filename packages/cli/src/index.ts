@@ -33,6 +33,7 @@ import {
   renderUncheckableComment,
   NareAgentRunner,
   ProfileMissingError,
+  collectCacheStream,
   collectEvidence,
   refuseWholeRun,
   stackImagesOf,
@@ -592,6 +593,12 @@ async function jobSummaryCommand(argv: string[], out: Writer, err: Writer): Prom
  * - `collect` takes, for a VM with the network boundary, `--policy`, `--dns`
  *   (the resolver's record) and `--firewall` (`nft --json list table inet
  *   qare_vm`): a record that cannot be read leaves the run blocked.
+ * - `cache --output <disk> --into <dir>` reads the build cache main_execute's
+ *   run wrote inside the VM (phase 6) from its own disk, held to the evidence
+ *   stream's rules under `cache/`, into a directory that is not there yet,
+ *   and prints `{ok, written, bytes}` or `{ok: false, reason}`. A cache it
+ *   cannot read is saved by nobody; the run's verdict is the guest's either
+ *   way.
  */
 async function boundaryCommand(argv: string[], out: Writer, err: Writer, stdin: Readable): Promise<number> {
   const [kind, ...rest] = argv
@@ -648,6 +655,15 @@ async function boundaryCommand(argv: string[], out: Writer, err: Writer, stdin: 
       )
       return 0
     }
+    // The build cache main_execute's run wrote inside the VM (#314, phase 6),
+    // read from its own disk after the VM has stopped. It never touches a
+    // verdict: what it prints says whether a cache was saved, and why not.
+    if (kind === 'cache') {
+      for (const name of ['--output', '--into']) if (flag(rest, name) === undefined) throw new Error(`qare boundary cache requires ${name}`)
+      const outcome = await collectCacheStream({ output: resolve(flag(rest, '--output') as string), into: resolve(flag(rest, '--into') as string) })
+      out.write(`${JSON.stringify(outcome)}\n`)
+      return 0
+    }
     if (kind === 'policy') {
       const job = await jobFromRunArgs(rest, err, stdin)
       out.write(`${JSON.stringify(await boundaryPolicyOfJob(job))}\n`)
@@ -662,7 +678,7 @@ async function boundaryCommand(argv: string[], out: Writer, err: Writer, stdin: 
       return 0
     }
     throw new Error(
-      'usage: qare boundary refuse --verdict <refused|blocked> --reason <text> <qare run arguments> | qare boundary collect --output <disk> --evidence <dir> --monitor <name> --monitor-version <version> --vm-image <ref> [--policy <file> --dns <file> --firewall <file>] | qare boundary images <qare run arguments> | qare boundary policy <qare run arguments> | qare boundary dns --listen <address:port> --policy <file> --record <file> [--proxy-ports <first>-<last>]',
+      'usage: qare boundary refuse --verdict <refused|blocked> --reason <text> <qare run arguments> | qare boundary collect --output <disk> --evidence <dir> --monitor <name> --monitor-version <version> --vm-image <ref> [--policy <file> --dns <file> --firewall <file>] | qare boundary cache --output <disk> --into <dir> | qare boundary images <qare run arguments> | qare boundary policy <qare run arguments> | qare boundary dns --listen <address:port> --policy <file> --record <file> [--proxy-ports <first>-<last>]',
     )
   } catch (error) {
     err.write(`${formatError(error)}\n`)

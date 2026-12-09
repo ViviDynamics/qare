@@ -566,18 +566,21 @@ export {
   BOUNDARY_KINDS,
   BOUNDARY_NETWORKS,
   BOUNDARY_MODES,
+  CACHE_ROOT,
+  CACHE_STREAM_BOUNDS,
   DEFAULT_STREAM_BOUNDS,
   EVIDENCE_ROOT,
   OUTPUT_HEADER_BYTES,
   RUNNER_OWNED,
   bufferSource,
   checkEvidenceStream,
+  collectCacheStream,
   collectEvidence,
   extractEvidenceStream,
   fileSource,
   readOutputHeader,
 } from './vm-boundary.js'
-export type { BoundaryImage, BoundaryImages, ByteSource, CollectOpts, CollectOutcome, OutputHeader, RunBoundary, StreamBounds, StreamCheck, StreamEntry } from './vm-boundary.js'
+export type { BoundaryImage, BoundaryImages, ByteSource, CacheCollectOutcome, CollectOpts, CollectOutcome, OutputHeader, RunBoundary, StreamBounds, StreamCheck, StreamEntry } from './vm-boundary.js'
 export type { ExecutionKind, RunEnvironment } from './environment.js'
 export { attachedAndroidDevices, describeHost, describeRequirements, detectHost, placementProblem, rememberProbes, requirementsOf, unmetReason, unmetRequirements } from './placement.js'
 export { inspectRunnerSafety, RUNNER_CHECKLIST_ITEMS } from './runner-safety.js'

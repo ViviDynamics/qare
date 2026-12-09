@@ -343,13 +343,17 @@ jobs:
   # by name (names-app); under the default a caller who leaves execute-vm
   # unset gets on this hosted runner, chosen by the pipeline's own step, a
   # target given as a bare address must be reached with no name and no name
-  # at any other address refused (bare-target-app); a runner with /dev/kvm
-  # withheld must be refused by
-  # name, a guest that never reports ready blocked with its console, and a
-  # resolver that dies (and its name proxy with it) or a record at its bound
-  # must leave the run blocked. The core image is built beside the
-  # guest, so the job waits on the slower of the two. The checkout is two
-  # commits deep, like execute's, for the base side.
+  # at any other address refused (bare-target-app); inside the VM the main
+  # lane's run must write compose-app's build cache from the guest and a pull
+  # request's run be handed it and write none, and a client profile's cell
+  # must install, drive and remove the desktop example's prebuilt builds,
+  # name a defect a regression and block on a failed install (phase 6); a
+  # runner with /dev/kvm withheld must be refused by name, a guest that never
+  # reports ready blocked with its console, and a resolver that dies (and its
+  # name proxy with it) or a record at its bound must leave the run blocked.
+  # The core image, and the web flavour from it, are built beside the guest,
+  # so the job waits on the slower of the two. The checkout is two commits
+  # deep, like execute's, for the base side.
   vm-image:
     runs-on: ubuntu-latest
     # As the pipeline's execute job has it for a caller who leaves execute-vm
@@ -382,16 +386,17 @@ jobs:
           fi
       # The step reader parses the workflow with the workspace's yaml.
       - run: pnpm install --frozen-lockfile
-      - name: Build the guest and the core image
+      - name: Build the guest, the core image and the web flavour from it
         run: |
           set -euo pipefail
           docker build -f images/vm/Dockerfile -t qare-vm:ci images/vm > "$RUNNER_TEMP/vm-build.log" 2>&1 &
           vm=$!
-          docker build -f images/core/Dockerfile -t qare-core:ci . > "$RUNNER_TEMP/core-build.log" 2>&1 &
+          { docker build -f images/core/Dockerfile -t qare-core:ci . \
+              && docker build -f images/web/Dockerfile --build-arg QARE_IMAGE=qare-core:ci -t qare-web:ci .; } > "$RUNNER_TEMP/core-build.log" 2>&1 &
           core=$!
           status=0
           wait "$vm" || { status=1; echo "::error::the qare-vm build failed"; tail -n 80 "$RUNNER_TEMP/vm-build.log"; }
-          wait "$core" || { status=1; echo "::error::the core image build failed"; tail -n 80 "$RUNNER_TEMP/core-build.log"; }
+          wait "$core" || { status=1; echo "::error::the core or web image build failed"; tail -n 80 "$RUNNER_TEMP/core-build.log"; }
           exit "$status"
       - name: Hold the guest to its size budget
         run: |
@@ -415,7 +420,7 @@ jobs:
           QARE_VERSION: ci
         run: node scripts/run-pipeline-step.mjs execute 'Choose where execute runs when execute-vm is not set'
       - name: Run the booted examples on the runner and inside the VM through the pipeline's execute steps
-        run: scripts/vm-run.sh local qare-vm:ci qare-core:ci
+        run: scripts/vm-run.sh local qare-vm:ci qare-core:ci qare-web:ci
       - name: Upload the guest's console
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

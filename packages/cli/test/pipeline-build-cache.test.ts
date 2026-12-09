@@ -153,3 +153,24 @@ test('with the cache off, or no builder to use it, the run is handed no cache (#
       expect(args.some((arg) => arg.startsWith('--build-cache')), `${job} ${JSON.stringify(env)} ${builder}`).toBe(false)
     }
 })
+
+test('inside the VM the builder step makes no builder: the guest\'s own daemon builds with the cache (#314, phase 6)', () => {
+  for (const job of ['execute', 'main_execute'] as const) {
+    const dir = scratch()
+    writeFileSync(join(dir, 'qare-docker-access'), '--network\nhost\n')
+    writeFileSync(join(dir, 'docker'), '#!/bin/bash\necho "$@" >> "$RUNNER_TEMP/calls"\n', { mode: 0o755 })
+    const ran = spawnSync('bash', ['-c', step(job, "Make the build cache's builder").run!], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: { PATH: `${dir}:${process.env.PATH ?? ''}`, RUNNER_TEMP: dir, GITHUB_RUN_ID: '42', GITHUB_RUN_ATTEMPT: '1', GITHUB_JOB: job, QARE_EXECUTE_VM: 'block' },
+    })
+    expect(ran.status, ran.stderr).toBe(0)
+    expect(ran.stdout).toContain('no builder is made on the runner')
+    expect(existsSync(join(dir, 'calls')), job).toBe(false)
+    expect(existsSync(join(dir, 'qare-buildx-builder'))).toBe(false)
+    expect(readFileSync(join(dir, 'qare-docker-access'), 'utf8')).toBe('--network\nhost\n')
+    // The directories the run reads and writes are there for it.
+    expect(existsSync(join(dir, 'qare-build-cache'))).toBe(true)
+    expect(existsSync(join(dir, 'qare-build-cache-new'))).toBe(true)
+  }
+})
