@@ -1650,7 +1650,11 @@ checkout's files and runs one vitest file. The build job also adds static
 the SHA-256 committed in `.qa/checks/static-tools.sha256` (jq is the jq
 project's release binary; git is built static from its kernel.org source),
 and the command puts them first on the tests' PATH. The executing job still installs
-nothing and reaches nothing outside the run. When there is no build, or the
+nothing and reaches nothing outside the run. qare's own caller leaves
+`execute-vm` unset, so on its GitHub-hosted runner the build reaches the
+guest in the workspace and the command cell unpacks it inside the VM
+(#314, phase 6); its profile declares no host beyond its target's, since
+nothing in the cell reaches the network. When there is no build, or the
 file needs a program neither the image nor the build carries (docker, npm, pnpm), the command runs no test and
 exits 77, its `notRunExit`: the criterion is unverified and execute warns of
 it on a green job (see "A check that ran nothing").

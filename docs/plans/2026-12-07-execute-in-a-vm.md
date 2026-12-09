@@ -866,14 +866,74 @@ What the flip changed (the release after 2026.12.49):
   the address its declared `example.com` resolved to and at `1.0.0.1` is
   refused, and the run with it, naming exactly those two.
 
-**Phase 6: the rest of execute.**
+**Phase 6: the rest of execute.** Done in #558, released in 2026.12.51,
+and in the pull request that moved qare's own caller (QARE_CALLER_PR); see
+"What phase 6 changed from this plan" below. In the release's
+[`vm-check`](https://github.com/ViviDynamics/qare/actions/runs/48364211832/job/148538387484)
+(the published, attested guest and the published core and web images,
+through the pipeline's own steps), main_execute's own step ran compose-app
+in the VM with the build cache on and wrote the web service's layers back
+through the cache disk (2,242,560 bytes from the guest), and a pull
+request's run in the VM was handed them, passed and wrote none, in 47 s for
+the two; the desktop example's prebuilt base and head builds were
+installed, launched, driven and removed in a cell made by the guest's
+daemon, a defect in the head build was named a regression, and a head
+artefact that is not an archive blocked the run naming it, in 234 s for the
+three runs. Every one of those runs recorded a whole boundary with nothing
+refused
+([PR CI](https://github.com/ViviDynamics/qare/actions/runs/48353153022/job/148478956403)).
 
-- [ ] main_execute runs in the VM, with the build cache in and out by disk.
-- [ ] Client artefacts and the build cache reach the guest; a client
+- [x] main_execute runs in the VM, with the build cache in and out by disk.
+- [x] Client artefacts and the build cache reach the guest; a client
   profile's cell works inside it.
-- [ ] qare's own caller runs `execute-vm: block`.
-- [ ] Docs: SPEC and pipeline.md ("What the runner needs", the input,
+- [x] qare's own caller runs `execute-vm: block`.
+- [x] Docs: SPEC and pipeline.md ("What the runner needs", the input,
   "The stack's egress is contained").
+
+What phase 6 changed from this plan:
+
+- **main_execute copies execute's two steps.** It reads `execute-vm` and
+  carries execute's "Choose where execute runs when execute-vm is not set"
+  and "Prepare the VM boundary" word for word, the version taken from
+  main_collect, so a caller who leaves the input unset gets `block` for the
+  main lane on a GitHub-hosted runner too. Its run has one side (the base
+  and the head are one commit) and the quarantine store as an input.
+- **No builder on the runner under `block`.** The guest's daemon (Docker
+  29, containerd's image store) reads and writes a local cache with its
+  default driver, so the step that makes a `docker-container` builder makes
+  none when the run executes in the VM.
+- **The cache in, and out on a disk of its own.** The restored cache goes in
+  on the inputs disk at its own path, for execute and main_execute alike.
+  main_execute's guest writes the next one over a directory of its scratch
+  disk and, after the evidence, to one more raw disk, as a tar stream with
+  its header written last. A new `qare boundary cache` reads it on the
+  runner with no network, by the evidence's rules under `cache/` (at most
+  8 GiB and 200,000 entries), into the directory the save step saves. A
+  cache that does not come back is named in the step summary and nothing is
+  saved; it never changes how the run ends.
+- **Client artefacts needed nothing new.** `qare-artefacts/` is in the
+  workspace, so it already reached the guest on the inputs disk; what was
+  missing was proof that the cell works there, which `client-provision.sh`
+  under `block` now gives in CI and each release.
+- **A #381 bug, found by the proof.** `build-cache-boot.sh` had moved the
+  written cache into the restored directory instead of in its place, so its
+  pull request run was never really handed one. With that fixed, the run on
+  the runner was blocked: bake asks for the file system entitlement to read
+  a cache outside the build context, as much as to write one, and only the
+  writing build had it. Every build handed a cache now gets it. Inside the
+  VM the read went through either way.
+- **qare's own caller leaves `execute-vm` unset** rather than saying
+  `block`, so qare's own pull requests run through the step that chooses
+  for a caller who sets nothing, as most will. Its profile needed no
+  `outbound.hosts`: its target's hosts are declared, and its command cells
+  reach no network.
+- **The proof** is `scripts/vm-run.sh` again, in CI's `vm-image` job (which
+  now also builds the web flavour) and the release's `vm-check`: it runs
+  `scripts/build-cache-boot.sh` and `scripts/client-provision.sh` with
+  `QARE_EXECUTE_VM=block`, from the guest it prepared, and each fails unless
+  its runs say they ran in the VM with a whole boundary. The build output
+  does not reach the evidence, so a cache hit as such is not shown. qare's
+  own caller is proven by its pull request's QARE run: QARE_CALLER_RUN.
 
 ## The owner's answers (2026-12-07)
 
