@@ -4,9 +4,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, test } from 'vitest'
-import { VERSION } from '@qare/core'
+import { criteriaFromPullRequest, VERSION } from '@qare/core'
 
 const installer = fileURLToPath(new URL('../../../scripts/install.sh', import.meta.url))
+
+test('the installer gives a usable first PR example without requiring an issue (#560)', () => {
+  const instructions = readFileSync(installer, 'utf8').split("<<'NEXT'")[1]!
+  expect(criteriaFromPullRequest(instructions).map(({ text }) => text)).toEqual(['The export includes taxes.'])
+  expect(instructions).toContain('Closes #')
+})
 
 test.each(['missing', 'stopped'])('setup explains a %s Docker installation before writing files', (condition) => {
   const bin = mkdtempSync(join(tmpdir(), 'qare-install-'))

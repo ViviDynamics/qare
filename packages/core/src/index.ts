@@ -179,7 +179,7 @@ export type {
   McpServedServer,
   ConnectOptions,
 } from './mcp.js'
-export { IssueCriteriaError, criteriaFromIssue, criteriaFromIssues, criterionIdFor } from './issue-criteria.js'
+export { IssueCriteriaError, criteriaFromIssue, criteriaFromIssues, criteriaFromPullRequest, criterionIdFor } from './issue-criteria.js'
 export type { IssueCriteriaProblem } from './issue-criteria.js'
 export { linkedIssues } from './linked-issues.js'
 export { jobFromPlan } from './job-from-plan.js'

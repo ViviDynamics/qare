@@ -25,6 +25,31 @@ async function issues(...bodies: string[]): Promise<{ dir: string; paths: string
 
 const STATED = '## Goal\n\nExport.\n\n## Done when\n\n- [ ] The ledger exports to CSV\n'
 
+test('the PR body supplies the same criterion ids while hidden instructions and examples stay out (#560)', async () => {
+  const example = '## Acceptance criteria\n- [ ] Example only'
+  const hidden = ['<!--', example, '-->', '```markdown', example, '```', '~~~', example, '~~~',
+    '', '    ## Acceptance criteria', '    - [ ] Code sample', ''].join('\n')
+  const { dir, paths } = await issues(hidden, hidden + '\n' + STATED + '<!--\n- Hidden\n-->\n')
+  const out = join(dir, 'criteria.json')
+  const fromPr = (path: string) => main(['issue-criteria', '--out', out, '--pr-body', path], capture().writer, capture().writer)
+  expect(await fromPr(paths[1]!)).toBe(0)
+  expect(JSON.parse(await readFile(out, 'utf8'))).toEqual([
+    { id: criterionIdFor('The ledger exports to CSV'), text: 'The ledger exports to CSV' },
+  ])
+  expect(await fromPr(paths[0]!)).toBe(0)
+  expect(existsSync(out)).toBe(false)
+})
+
+test.each(['## Acceptance criteria\n<!-- write a list here -->', 'Acceptance criteria: send a receipt'])('a malformed PR section stops collection and names the PR body (#560)', async (body) => {
+  const { dir, paths } = await issues(body)
+  const err = capture()
+  const out = join(dir, 'criteria.json')
+  expect(await main(['issue-criteria', '--out', out, '--pr-body', paths[0]!], capture().writer, err.writer)).toBe(4)
+  expect(err.lines.join('')).toContain('pull request description')
+  expect(err.lines.join('')).not.toContain('the issue')
+  expect(existsSync(out)).toBe(false)
+})
+
 test.each([STATED, '## Done when\n\n- The ledger exports to CSV\n'])('writes checkbox or plain-bullet criteria as the {id, text} list plan --criteria reads: %s', async (body) => {
   const { dir, paths } = await issues(body)
   const out = join(dir, 'criteria.json')

@@ -29,6 +29,11 @@ cat <<'NEXT'
 Review the app-specific decisions in the readiness report and fill in the profile.
 For the generated caller, set the model key privately with gh secret set OPENAI_API_KEY.
 If you maintain a custom caller, check the repository secret it maps to model-key.
-Commit the profile and workflow, then open a PR whose body says Closes #<issue>
-for an issue with acceptance criteria. QAre posts its evidence comment on that PR.
+Commit the profile and workflow. If your issue already has criteria, put
+Closes #123 in the PR description with its number. Those criteria take priority.
+With the new workflow you can also describe what to check directly in the PR.
+Adapt this example to your change, then look for the evidence comment.
+
+## Acceptance criteria
+- [ ] The export includes taxes.
 NEXT

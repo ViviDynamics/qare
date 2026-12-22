@@ -18,7 +18,7 @@ import { detectHost, placementProblem, rememberProbes, requirementsOf, unmetReas
 import { hasMintedProject, isolatedHealthUrl, isolateRun, type RunIsolation } from './isolation.js'
 import { matchesStub, mergeVerdicts, type EgressAttempt } from './egress.js'
 import { StackEgressLedger, stackEgressVerdict } from './egress-record.js'
-import { atBaseLabels, runFlowCheck, runSuiteCheck, undeclaredCheckKinds, type FlowCheckResult, type FlowDriverCapabilities, type FlowPage, type FlowTotpConfig, type FlowTrace } from './flow.js'
+import { atBaseLabels, runFlowCheck, runSuiteCheck, undeclaredCheckKinds, type FlowCheckResult, type FlowDriverCapabilities, type FlowPage, type FlowTotpConfig, type FlowTrace, type SuiteCheckOutcome } from './flow.js'
 import type { FlowRepairRecord } from './locator.js'
 import { flowDriverFor } from './flow-driver.js'
 import { applicationPathProblem, electronDisplayProblem, makeElectronFlowSession } from './flow-electron.js'
@@ -3769,11 +3769,12 @@ async function runFlowCheckJob(
           : ran.outcome === 'failed'
             ? failedFilteredSuiteRun(suite.report, check.filter, ran.stdout, ran.code)
             : undefined
-    const outcome =
-      counted === undefined || counted.status === 'passed'
-        ? ran
-        : { ...ran, outcome: 'unverified' as const, reason: `suite ${suite.name}: ${counted.reason}` }
-    const selection = counted === undefined ? {} : { filter: check.filter, ...(counted.selected === undefined ? {} : { selected: counted.selected }) }
+    // A failed JUnit testcase can describe a hook, even when the runner
+    // skipped every step of the scenario (#463).
+    const stepGap = suiteStepGap(suite, ran)
+    const gap = stepGap ?? (counted?.status === 'unverified' ? counted.reason : undefined)
+    const outcome = gap === undefined ? ran : { ...ran, outcome: 'unverified' as const, reason: `suite ${suite.name}: ${gap}` }
+    const selection = check.filter === undefined ? {} : { filter: check.filter, ...(counted?.selected === undefined ? {} : { selected: counted.selected }) }
     const dir = join(evidenceDir, checkDir)
     await mkdir(dir, { recursive: true })
     // What the suite wrote is evidence like a command check's streams are
@@ -3808,8 +3809,8 @@ async function runFlowCheckJob(
     // lines are taken from the swept text, never the raw: a line is cut
     // short for the reason, and a secret cut short is one no rule matches.
     const reason =
-      (outcome.outcome === 'failed' || (ran.outcome === 'failed' && counted !== undefined)) && outcome.reason !== undefined
-        ? redactText(`${outcome.reason}${suiteOutputTail(suiteBody(swept.stdout, truncatedOut), suiteBody(swept.stderr, truncatedErr))}`, rules)
+      (ran.outcome === 'failed' || stepGap !== undefined) && outcome.reason !== undefined
+        ? redactText(`${outcome.reason}${suiteOutputTail(suiteBody(swept.stdout, truncatedOut), suiteBody(swept.stderr, truncatedErr), stepGap !== undefined && !truncatedErr)}`, rules)
         : outcome.reason
     // A suite may need the docker daemon, which a cell withholds, so suites
     // are never contained (#224): the evidence says so in as many words, so
@@ -4604,7 +4605,9 @@ function testNames(report: ReportFormat, stdout: string): string[] | undefined {
   }
   if (report === 'junit-xml') {
     const names: string[] = []
-    for (const part of stdout.split(/(?=<testcase\b)/).slice(1)) {
+    // A wrapper may print a bare testcase as the first byte of the report.
+    // The name check below already skips any XML preamble.
+    for (const part of stdout.split(/(?=<testcase\b)/)) {
       const name = /<testcase\b[^>]*\bname="([^"]*)"/.exec(part)?.[1]
       if (name === undefined) continue
       if (part.includes('<skipped')) continue
@@ -4653,6 +4656,56 @@ function selectionVerdict(
       selected,
     }
   return { status: 'passed', selected }
+}
+
+/**
+ * A suite may fail before its first step (#463). Check both streams and
+ * all summaries so a skipped scenario cannot hide a real failure. Inspect
+ * the declaration, never the filter a plan supplied.
+ */
+function suiteStepGap(suite: ProfileSuite, ran: SuiteCheckOutcome): string | undefined {
+  if (ran.outcome === 'unverified') return undefined
+  let cucumber = /(?:^|[\s/])(?:qa-)?cucumber(?:-js|-junit|\.js)?(?:\s|$)/.test(suite.command)
+  let empty = false
+  let printedStep = false
+  let testResult = false
+  for (const stream of [ran.stdout, ran.stderr]) {
+    for (const line of stream.replace(ANSI_CODES, '').split(/[\r\n]/)) {
+      const text = line.trim()
+      if (!text) continue
+      // A verbose formatter may print the failing step and its assertion
+      // without a step count. Explicit skipped counts still take precedence.
+      if (/^(?:Given|When|Then|And|But)\s+\S/.test(text)) printedStep = true
+      const summary = /^(\d+) (scenario|step)s?(?: \(([^)]+)\))?$/.exec(text)
+      if (summary === null) {
+        // A wrapper can report an assertion or a test summary without a
+        // Gherkin step count. Do not count a failed *scenario* as a step.
+        if (/\bAssertionError\b|\b[1-9]\d* (?:passed|failed|failures?)\b/i.test(text)) testResult = true
+        continue
+      }
+      const counts = summary[3] ?? ''
+      if (summary[2] === 'scenario') {
+        if (summary[1] === '0' || /\b[1-9]\d* failed\b/.test(counts)) cucumber = true
+        continue
+      }
+      if (/\b[1-9]\d* (?:passed|failed)\b/.test(counts)) return undefined
+      if (/\b\d+ (?:skipped|pending|undefined|ambiguous)\b/.test(counts)) cucumber = true
+      if (summary[1] === '0' || counts !== '') empty = true
+    }
+  }
+  if (!empty && (printedStep || ran.outcome !== 'failed')) return undefined
+  if (!cucumber) {
+    if (!empty) {
+      // Declared reports are counted by the filter. Missing text from a
+      // truncated stream cannot establish that no step ran. A command or
+      // visual suite can report a failure without using steps at all.
+      if (suite.report !== undefined || ran.stdoutTruncated || ran.stderrTruncated) return undefined
+      if (suite.kind !== 'flow') return undefined
+    }
+    if (testResult || testNames('node-tap', ran.stdout)?.length || testNames('node-tap', ran.stderr)?.length) return undefined
+    if (!empty && (testNames('junit-xml', ran.stdout)?.length || testNames('vitest-json', ran.stdout)?.length)) return undefined
+  }
+  return `${cucumber ? 'Cucumber' : 'the runner'} exited ${ran.code ?? 'unknown'} and no step passed or failed`
 }
 
 /** What a filtered suite's report says ran (#376): at least one test, or the reason none can be counted. */
@@ -5107,10 +5160,14 @@ function lastLines(text: string, count: number): string[] {
  * of each stream, each bounded, joined on one line so the reason stays one
  * cell of the comment's table. The whole output is in the files beside it.
  */
-function suiteOutputTail(stdout: string, stderr: string): string {
+function suiteOutputTail(stdout: string, stderr: string, includeError = false): string {
   const out = lastLines(stdout, SUITE_REASON_STDOUT_LINES)
   const err = lastLines(stderr, SUITE_REASON_STDERR_LINES)
-  return (out.length === 0 ? '' : `; its output ended: ${out.join(' / ')}`) + (err.length === 0 ? '' : `; stderr ended: ${err.join(' / ')}`)
+  // A driver load error can precede a long backtrace. Keep the diagnosis
+  // as well as the tail, bounded only after redaction (#463).
+  const first = includeError ? stderr.replace(ANSI_CODES, '').trim().split(/[\r\n]/, 1)[0]?.trim() : undefined
+  const diagnosis = first && !err.includes(first) ? `; stderr began: ${first.slice(0, SUITE_REASON_LINE_CHARS)}` : ''
+  return diagnosis + (out.length === 0 ? '' : `; its output ended: ${out.join(' / ')}`) + (err.length === 0 ? '' : `; stderr ended: ${err.join(' / ')}`)
 }
 
 function truncationNote(outcome: CapturedStreams, stream: 'stdout' | 'stderr', who: string): string {

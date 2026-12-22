@@ -7,13 +7,26 @@ release tag. There is nothing to copy and nothing to keep in step by hand:
 qare's own pull requests run through the same file
 ([`qare.yml`](../.github/workflows/qare.yml) is a caller like yours).
 
-The pipeline is collect, plan, execute, judge, publish. collect reads the acceptance
-criteria from the issue the pull request promises to close, plan asks a model
-for a check plan, execute runs the plan against the pull request with no
-secrets on the machine. judge verifies the evidence with the model key alone;
-publish starts afterwards and posts the recorded verdict as one comment and
-a check run with a fresh identity token. A pull request that closes no issue, or an issue that states no
-criteria, has nothing to check and stays green.
+Collect reads the acceptance criteria of all issues the pull request closes.
+If these supply none, including when there are no linked issues, it reads
+the [same list format](quickstart.md#3-tell-qare-what-to-verify) in the PR
+description. It ignores fenced examples and HTML comments in the description.
+An issue that cannot be fetched or a malformed criteria section stops
+collection. A PR cannot replace criteria from an issue.
+
+The job summary identifies the source. When neither source supplies criteria,
+collect explains how to add them and skips verification without calling a
+model. The workflow can finish green without a verdict. Push a commit to
+trigger a new run after adding criteria.
+
+Keep the workflow and its image on the same release. If an older image
+only reads issues, collect warns that PR criteria could not be checked.
+Use a linked issue or upgrade the pin to request verification.
+
+Plan asks a model for a check plan. Execute runs the plan against the pull
+request with no secrets on the machine. Judge verifies the evidence with the
+model key alone. Publish posts the recorded verdict as one comment and a check
+run with a fresh identity token.
 
 ## The caller workflow
 
@@ -730,6 +743,15 @@ things hold:
       command: "docker compose -p qare-{{run.id}} -f compose.qa.yaml exec -T web bundle exec cucumber features/sign_in.feature"
       kind: flow
   ```
+
+  Keep the step summary on stdout or stderr, including when a wrapper runs
+  the suite. A setup hook can fail a Cucumber scenario in JUnit even when
+  every step was skipped. If no step ran, qare leaves the criterion
+  unverified and shows the redacted output in the evidence comment.
+  A flow suite that exits non-zero without reporting a step or test gets
+  the same treatment. A failed step or test can still show a regression
+  against the base. When the exit code itself is the assertion, use
+  `kind: command`. A command suite can fail silently.
 
   A suite that runs your project's own tests can take a filter, so one
   criterion runs one test. `filter` names the placeholder of the command that

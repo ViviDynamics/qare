@@ -32,8 +32,8 @@ RUN apt-get update \
 # QARE itself: the workspace is copied unbuilt and built here, so the image
 # never ships a stale dist and every architecture compiles its own native
 # code during a multi-architecture build. After the build node_modules is
-# pruned to production and the sources are dropped: the dist output and the
-# package manifests are all the runtime needs.
+# pruned to production. The runtime needs the compiled JavaScript and package
+# manifests. Type declarations and maps to the discarded sources stay out.
 WORKDIR /opt/qare/lib
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
 COPY packages ./packages
@@ -42,6 +42,7 @@ RUN corepack enable \
  && pnpm build \
  && pnpm install --frozen-lockfile --prod \
  && pnpm prune --prod \
+ && find packages/*/dist -type f \( -name '*.d.ts' -o -name '*.js.map' \) -delete \
  && rm -rf packages/*/src packages/*/test packages/*/fixtures packages/*/tsconfig.json
 
 # The runtime stage. The image runs on the builder's node, copied over as a
@@ -49,8 +50,8 @@ RUN corepack enable \
 # needs, so no package toolchain is installed into the final image at all.
 FROM python:3.12-slim-bookworm@sha256:34386ef0cb081344d7ec1c103ba398e6e9f64e9ab3a1509accc92a4e24a07258
 
-ARG NARE_WHEEL=https://github.com/ViviDynamics/nare/releases/download/2026.11.135/nare-2026.11.135-py3-none-any.whl
-ARG NARE_SHA256=a85c457b6ce8045a238478744191809003a33c82fb050f171f772c8dc6a3616d
+ARG NARE_WHEEL=https://github.com/ViviDynamics/nare/releases/download/2026.12.3/nare-2026.12.3-py3-none-any.whl
+ARG NARE_SHA256=578f53fdfdbaba7c99210c35a7e330a22123c0cdb6e65a70bd8ab771f6f8d2ca
 ARG IMAGE_NAME=qare-core
 
 LABEL org.opencontainers.image.title=$IMAGE_NAME \

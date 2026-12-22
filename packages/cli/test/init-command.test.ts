@@ -70,6 +70,8 @@ test('on a repository with a compose file, init writes a profile that loads, the
   expect(profile.app?.boot).toEqual({ compose: 'docker-compose.yml', service: 'web' })
   expect(profile.app?.health.http).toBe(url('http', 'localhost:{{run.app_port}}/up'))
   expect(await readFile(join(repo, '.github/workflows/qare.yml'), 'utf8')).toContain(`pipeline.yml@${VERSION}`)
+  expect(out).toContain('## Acceptance criteria')
+  expect(out).toContain('PR description')
 
   // Every gap readiness finds in what was written is a next step, and
   // nothing else is: the two lists are the same list.
@@ -120,6 +122,7 @@ test('a profile is written beside an existing workflow, and a caller under anoth
   expect(code).toBe(0)
   expect(out).toContain('wrote .qa/config.yml\n')
   expect(out).toContain('kept .github/workflows/quality.yaml (it already calls the qare pipeline); init would have written .github/workflows/qare.yml:\n')
+  expect(out).not.toContain('## Acceptance criteria')
   expect(await readdir(join(repo, '.github/workflows'))).toEqual(['quality.yaml'])
   // The secret is a step of the workflow init writes, not of one it left alone.
   expect(out).not.toContain('add the repository secret')

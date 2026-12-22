@@ -121,8 +121,10 @@ try {
     rmSync(join(dir, 'docker-calls'))
     const ran = runScript(stepOf('collect', 'Read the linked issue and the diff').run, dir, { IMAGE_REF: imageRef, GH_TOKEN: 'token', PR_BODY: 'No issue here.', BASE_SHA: BASE, HEAD_SHA: 'b'.repeat(40), PR_NUMBER: '1', GITHUB_OUTPUT: output })
     assert.equal(ran.status, 0, ran.stderr)
-    const qareCall = readFileSync(join(dir, 'docker-calls'), 'utf8').trim()
+    const calls = readFileSync(join(dir, 'docker-calls'), 'utf8').trim().split('\n')
+    const [qareCall] = calls
     assert.match(qareCall, /^run --rm -u \S+ -e HOME=\/tmp --network none -v \S+ -w \S+ ghcr\.io\/vividynamics\/qare-core@sha256:e{64} qare linked-issues --body pr-body\.md$/)
+    assert.deepEqual(calls, [qareCall, qareCall.replace('linked-issues --body', 'issue-criteria --out criteria.json --pr-body')])
     assert.ok(!qareCall.includes('token'), 'the image is handed no token to read the body')
     console.log(JSON.stringify({ check, ...out, pullStepCalls: pullCalls, imageOutput: readFileSync(output, 'utf8').trim().split('\n')[0], linkedIssuesCall: qareCall }))
   } else if (check === 'base-image') {

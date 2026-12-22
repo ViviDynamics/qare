@@ -14,7 +14,8 @@ const ROOT = fileURLToPath(new URL('../..', import.meta.url))
 test('the core image recipe builds the workspace, stamps the pinned versions and runs as qare', async () => {
   const dockerfile = await readFile(join(ROOT, 'images', 'core', 'Dockerfile'), 'utf8')
   assert.match(dockerfile, /pnpm install --frozen-lockfile/, 'the workspace builds with the lockfile, so a build is reproducible')
-  assert.match(dockerfile, /^ARG NARE_WHEEL=https:\/\/github\.com\/ViviDynamics\/nare\/releases\/download\/2026\.11\.135\/nare-2026\.11\.135-py3-none-any\.whl$/m, 'the shared runtime pins nare 2026.11.135')
+  assert.match(dockerfile, /^ARG NARE_WHEEL=https:\/\/github\.com\/ViviDynamics\/nare\/releases\/download\/2026\.12\.3\/nare-2026\.12\.3-py3-none-any\.whl$/m, 'the shared runtime pins nare 2026.12.3')
+  assert.match(dockerfile, /^ARG NARE_SHA256=578f53fdfdbaba7c99210c35a7e330a22123c0cdb6e65a70bd8ab771f6f8d2ca$/m)
   assert.match(dockerfile, /useradd --uid 1000/, 'the qare user is the contract user')
   assert.match(dockerfile, /QARE_CONTAINER=1/, 'the image marks its runs containerised')
   assert.match(dockerfile, /\/opt\/qare\/config\/IMAGE\.json/, 'the image stamps its own record')
@@ -26,6 +27,11 @@ test('the builder strips node debug symbols before copying it into the runtime',
   const builder = dockerfile.split('FROM python:3.12-slim-bookworm\n')[0]
   assert.match(builder, /binutils/, 'strip is available only in the build stage')
   assert.match(builder, /strip --strip-unneeded \/usr\/bin\/node/, 'unused debug symbols are removed before the runtime copy')
+})
+
+test('the core keeps compiled JavaScript and drops build-only declarations and source maps after compilation', async () => {
+  const recipe = await readFile(join(ROOT, 'images', 'core', 'Dockerfile'), 'utf8')
+  assert.match(recipe, /pnpm build[\s\S]+find packages\/\*\/dist -type f .*'\*\.d\.ts'.*'\*\.js\.map'.*-delete[\s\S]+COPY --from=builder --chown=qare:qare \/opt\/qare\/lib/)
 })
 
 test('the core image holds its size budget', async () => {
@@ -129,4 +135,11 @@ test('the no-reinstall check compares the bytes the base ships', async () => {
   const check = await readFile(join(ROOT, 'images', 'check-derived.sh'), 'utf8')
   assert.match(check, /sha256sum/, 'the check compares file digests, not names')
   assert.match(check, /ARG QARE_IMAGE=/, 'the check holds the web recipe to the contract ARG')
+})
+
+test('the core and every derived image check the installed nare against the wheel pin before comparing launchers', async () => {
+  const check = await readFile(join(ROOT, 'images', 'check-derived.sh'), 'utf8')
+  assert.match(check, /expected=.*NARE_SHA256=.*core\/Dockerfile/)
+  const loop = check.split('for derived in "$@"; do')[1].split('[ "$derived" = "$base" ] && continue')[0]
+  assert.match(loop, /docker run --rm -i "\$derived" node --input-type=module - "\$expected" < .*scripts\/nare-install\.mjs"/)
 })
