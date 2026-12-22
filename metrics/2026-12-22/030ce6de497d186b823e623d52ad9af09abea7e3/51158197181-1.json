@@ -1,0 +1,76 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-22T20:18:36.938Z",
+  "runId": "pr-564",
+  "startedAt": "2026-12-22T20:16:05.875Z",
+  "finishedAt": "2026-12-22T20:17:28.282Z",
+  "wallMs": 82407,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-a8560f34b9fc6d85",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-db6431b090a41cf9",
+        "outcome": "unverified",
+        "reason": "verifier: The criterion says a timeout on a later build attempt also blocks boot, and that failed retries keep both attempts' output. The evidence covers a second writer-lock failure (persistent-lock test), a second non-lock error with exit code 17 (different-error test), and a timeout on the first attempt only (writer-lock-at-deadline test, which moves the clock past the deadline during the first build). No test lets the retry itself outlive the deadline, so a timeout on the second attempt blocking boot with both outputs kept is not shown by any selected check."
+      },
+      {
+        "id": "c-c524abcbd5385f35",
+        "outcome": "proven"
+      }
+    ],
+    "counts": {
+      "proven": 2,
+      "unverified": 1
+    }
+  },
+  "qareVersion": "2026.12.53",
+  "model": {
+    "plan": {
+      "inputTokens": 84770,
+      "outputTokens": 5484
+    },
+    "judge": {
+      "inputTokens": 113048,
+      "outputTokens": 6577
+    }
+  },
+  "context": {
+    "pr": 564
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-22T20:10:52Z",
+      "completedAt": "2026-12-22T20:12:33Z",
+      "wallMs": 101000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-22T20:12:40Z",
+      "completedAt": "2026-12-22T20:13:02Z",
+      "wallMs": 22000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-22T20:13:08Z",
+      "completedAt": "2026-12-22T20:14:19Z",
+      "wallMs": 71000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-22T20:14:25Z",
+      "completedAt": "2026-12-22T20:17:42Z",
+      "wallMs": 197000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-22T20:17:48Z",
+      "completedAt": "2026-12-22T20:18:39Z",
+      "wallMs": 51000
+    }
+  ]
+}
