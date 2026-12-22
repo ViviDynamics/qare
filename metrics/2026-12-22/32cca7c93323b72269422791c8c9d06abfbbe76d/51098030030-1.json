@@ -1,0 +1,109 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-22T15:49:04.907Z",
+  "runId": "pr-562",
+  "startedAt": "2026-12-22T15:43:33.796Z",
+  "finishedAt": "2026-12-22T15:46:29.728Z",
+  "wallMs": 175932,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-20701150613186f3",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-2ecb062539fcc824",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-bcc9607b3dfd07d5",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-5e363b6db493d317",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-e8ce9f08a55db325",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-6ef17476f6faa94f",
+        "outcome": "unverified",
+        "reason": "verifier: The evidence shows the three named cases (Before hook skipping every step, failed driver with no steps, zero scenarios selected) and the wrapper cases pass in vitest, with the filters selecting 3 and 2 of 23 tests. But every test that exercises this path uses a Cucumber-named command (`qa-cucumber-junit`). The criterion is worded for any suite that exits non-zero with no step reported. The diff's `cucumberStepGap` only applies when the declared command matches a Cucumber pattern, so a non-Cucumber suite that exits non-zero with no step output is not shown to be unverified. Nothing in the evidence covers that case, so it is left unshown rather than contradicted."
+      },
+      {
+        "id": "c-ac53c675d066fcb3",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-c0ec15ad5f10dba4",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-3aedfb298445bf54",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it: its only check is another criterion's, after one correction: criterion c-3aedfb298445bf54 leans only on command node -- scripts/nare-compat.mjs, inferred, which criterion c-5b9ed430a9a9bfe0 uses to show its own subject"
+      },
+      {
+        "id": "c-5b9ed430a9a9bfe0",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-7a16853065d21608",
+        "outcome": "proven"
+      }
+    ],
+    "counts": {
+      "proven": 9,
+      "unverified": 2
+    }
+  },
+  "qareVersion": "2026.12.52",
+  "model": {
+    "plan": {
+      "inputTokens": 829692,
+      "outputTokens": 20920
+    },
+    "judge": {
+      "inputTokens": 1130169,
+      "outputTokens": 19175
+    }
+  },
+  "context": {
+    "pr": 562
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-22T15:37:19Z",
+      "completedAt": "2026-12-22T15:38:45Z",
+      "wallMs": 86000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-22T15:38:53Z",
+      "completedAt": "2026-12-22T15:39:14Z",
+      "wallMs": 21000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-22T15:39:22Z",
+      "completedAt": "2026-12-22T15:42:12Z",
+      "wallMs": 170000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-22T15:42:18Z",
+      "completedAt": "2026-12-22T15:46:40Z",
+      "wallMs": 262000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-22T15:46:59Z",
+      "completedAt": "2026-12-22T15:49:09Z",
+      "wallMs": 130000
+    }
+  ]
+}
