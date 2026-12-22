@@ -1,6 +1,6 @@
 // Exercise the core image's installed nare through qare's real subprocess seam.
 // No model credentials or external model service are needed:
-// docker run --rm -i qare-core:nare-2026.11.135 node --input-type=module < scripts/nare-compat.mjs
+// docker run --rm -i qare-core:nare-2026.12.3 node --input-type=module < scripts/nare-compat.mjs
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
@@ -13,7 +13,7 @@ const { NareAgentRunner, connectMcpServer, modelRetryLines, runVerifier, startMc
 const versions = JSON.parse(execFileSync('python3', ['-c',
   'import json, importlib.metadata as m; print(json.dumps({p: m.version(p) for p in ["nare", "pillow", "opentelemetry-api"]}))',
 ], { encoding: 'utf8' }))
-assert.equal(versions.nare, '2026.11.135')
+assert.equal(versions.nare, '2026.12.3')
 assert.equal(versions.pillow, '13.0.0')
 const contract = JSON.parse(execFileSync('nare', ['contract'], { encoding: 'utf8' }))
 assert.equal(contract.contract, 4)
@@ -122,6 +122,7 @@ try {
   const passing = [
     ['HTTP 429', { fail: 429 }, runner, { reason: 'status', status: 429 }],
     ['HTTP 503', { fail: 503 }, runner, { reason: 'status', status: 503 }],
+    ['HTTP 524', { fail: 524 }, runner, { reason: 'status', status: 524 }],
     ['a closed connection', { fail: 'reset' }, runner, { reason: 'connection' }],
     ['a read timeout', { delay: 2500, ...answer('{"verdict":"late"}') }, new NareAgentRunner({ root, env: { ...env, NARE_REQUEST_TIMEOUT: '1' } }), { reason: 'timeout' }],
   ]
@@ -143,7 +144,7 @@ try {
   assert.equal(resumed.status, 'completed')
   assert.deepEqual(JSON.parse(resumed.output), { verdict: 'retried' })
   assert.deepEqual(resumed.retries, [{ kind: 'transport', reason: 'stream', attempt: 1, of: 3, waitSeconds: 2 }])
-  console.log('PASS: HTTP 429, HTTP 503, a closed connection, a read timeout and a dropped stream are each tried once more after a backoff, and read back by class')
+  console.log('PASS: HTTP 429, HTTP 503, HTTP 524, a closed connection, a read timeout and a dropped stream are each tried once more after a backoff, and read back by class')
 
   // A second failure ends the call, named by class: one nare retry here, so
   // the case takes one backoff and not three.
