@@ -13,6 +13,7 @@ set -eu
 
 base="$1"
 fail=0
+expected=$(sed -n 's/^ARG NARE_SHA256=//p' "$(dirname "$0")/core/Dockerfile")
 
 # Every flavour's recipe takes its base through the contract ARG and
 # installs nothing the base already provides.
@@ -30,6 +31,9 @@ done
 
 # Each derived image named on the command line is compared with the base.
 for derived in "$@"; do
+  # The entry point bytes alone cannot distinguish two releases of nare.
+  echo "Checking the installed nare wheel and CLI in $derived"
+  docker run --rm -i "$derived" node --input-type=module - "$expected" < "$(dirname "$0")/../scripts/nare-install.mjs"
   [ "$derived" = "$base" ] && continue
   for path in /opt/qare/bin/qare /opt/qare/config/IMAGE.json /usr/bin/node /usr/local/bin/nare /usr/local/bin/python3; do
     base_sum="$(docker run --rm "$base" sha256sum "$path")"

@@ -136,3 +136,10 @@ test('the no-reinstall check compares the bytes the base ships', async () => {
   assert.match(check, /sha256sum/, 'the check compares file digests, not names')
   assert.match(check, /ARG QARE_IMAGE=/, 'the check holds the web recipe to the contract ARG')
 })
+
+test('the core and every derived image check the installed nare against the wheel pin before comparing launchers', async () => {
+  const check = await readFile(join(ROOT, 'images', 'check-derived.sh'), 'utf8')
+  assert.match(check, /expected=.*NARE_SHA256=.*core\/Dockerfile/)
+  const loop = check.split('for derived in "$@"; do')[1].split('[ "$derived" = "$base" ] && continue')[0]
+  assert.match(loop, /docker run --rm -i "\$derived" node --input-type=module - "\$expected" < .*scripts\/nare-install\.mjs"/)
+})

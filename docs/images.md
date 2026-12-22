@@ -86,11 +86,11 @@ registry. The pipeline gives nested cells the same immutable image through
 `QARE_IMAGE_REF`; `QARE_IMAGE_TAG` carries the release tag for evidence alone.
 Local callers may keep using `QARE_IMAGE_REF` without a separate tag.
 
-No derived image reinstalls anything the base already has, and CI enforces
-that: `images/check-derived.sh` builds the family, compares the bytes of the
-files the base ships in every derived image, and fails when a derived image
-touched any of them. A derived recipe that reinstalled node, say, would grow
-every pull of the flavour and shadow the base's own pin.
+CI builds the family and runs `images/check-derived.sh` to compare the
+files each flavour inherits from core. The same launcher can ship with
+different versions of nare. In each built image the check also reads pip's
+record of the installed wheel, compares its SHA-256 with the core recipe,
+and checks the imported package and the version reported by `nare contract`.
 
 The android flavour adds a second guard to the release: its preboot check
 runs from the published image on a hosted runner that has hardware

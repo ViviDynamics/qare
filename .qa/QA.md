@@ -214,13 +214,18 @@ What a self-run can and cannot show. The executing job runs the published
 image against a raw checkout of the pull request: it installs and builds
 nothing itself, and the image carries no package manager, no git and no jq.
 The build job supplies the workspace for the unit-test command (vitest,
-static git and jq), and the checkout's pinned nare wheel for the script below.
+static git and jq), and the checkout's pinned nare wheel for two scripts.
 
+- For the core wheel installation and derived recipes, run
+  `node -- scripts/nare-install.mjs`. It runs the core Dockerfile's install
+  step offline with a local wheel and a temporary pip target, checks the
+  installed hash, import and CLI version, and checks how each flavour takes
+  its base. CI's images job also runs the installation check inside all four
+  built images. Only that job observes the built images themselves.
 - To exercise nare's contract and retry behaviour, use the script command
   `node -- scripts/nare-compat.mjs` with timeoutMs 180000. It verifies the
   wheel against the checkout and exercises it offline against a local model
-  fixture. Only CI's images job builds the proposed core and derived images
-  and tests the actual installation. A PR wheel run cannot prove that install.
+  fixture. This checks runtime behaviour independently of installation.
 - A criterion shown only by a test suite is shown by the unit-test command
   when a vitest file covers it. One shown only by a test that cannot run
   here (above), or by no test at all, is unplannable: name what is missing

@@ -6,9 +6,9 @@ import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const recipe = readFileSync(new URL('../../images/core/Dockerfile', import.meta.url), 'utf8')
-const url = /^ARG NARE_WHEEL=(.+)$/m.exec(recipe)?.[1]
-const digest = /^ARG NARE_SHA256=([a-f0-9]{64})$/m.exec(recipe)?.[1]
+export const recipe = readFileSync(new URL('../../images/core/Dockerfile', import.meta.url), 'utf8')
+export const url = /^ARG NARE_WHEEL=(.+)$/m.exec(recipe)?.[1]
+export const digest = /^ARG NARE_SHA256=([a-f0-9]{64})$/m.exec(recipe)?.[1]
 if (!digest || !/^https:\/\/github\.com\/ViviDynamics\/nare\/releases\/download\/(\d{4}\.\d+\.\d+)\/nare-\1-py3-none-any\.whl$/.test(url ?? ''))
   throw new Error('Expected a pinned pure Python nare release and SHA-256 in images/core/Dockerfile')
 const wheel = fileURLToPath(new URL('../../qare-artefacts/nare.whl', import.meta.url))
