@@ -383,3 +383,10 @@ docker run --rm -i qare-core:nare-2026.12.3 node --input-type=module < scripts/n
 
 This also asserts the installed nare and Pillow versions (2026.12.3 and 13.0.0).
 The patched Pillow dependency addresses ViviDynamics/nare#112, part of qare #347.
+
+The PR workflow runs inside the last published image, so it can have an older
+nare. Its build job downloads the pure Python wheel pinned in the checkout's
+core Dockerfile and verifies the SHA-256 before handing it to the offline
+check. When run from the checkout, `scripts/nare-compat.mjs` rechecks the hash
+and loads the wheel directly with the image's dependencies. The CI images job
+uses the stdin command above to test the installation in the newly built image.

@@ -197,7 +197,7 @@ The checks drive a browser, so the run executes in the published web image
 the flavour the profile names.
 
 What qare is: a harness a repository points at its own pull requests. The
-pipeline collects the criteria from the issue, the planner turns each one
+pipeline collects criteria from linked issues or the PR, the planner turns each one
 into checks, the runner executes the plan, and the judge reads the evidence
 against the criterion. The planner is a model: it plans well only when the
 profile tells it the truth about what a check can do here.
@@ -213,10 +213,14 @@ development:
 What a self-run can and cannot show. The executing job runs the published
 image against a raw checkout of the pull request: it installs and builds
 nothing itself, and the image carries no package manager, no git and no jq.
-The one build it has is the workspace the workflow's build job made, which
-only the unit-test command runs (vitest, from that build, with the static git
-and jq the build carries). Because of that:
+The build job supplies the workspace for the unit-test command (vitest,
+static git and jq), and the checkout's pinned nare wheel for the script below.
 
+- To exercise nare's contract and retry behaviour, use the script command
+  `node -- scripts/nare-compat.mjs` with timeoutMs 180000. It verifies the
+  wheel against the checkout and exercises it offline against a local model
+  fixture. Only CI's images job builds the proposed core and derived images
+  and tests the actual installation. A PR wheel run cannot prove that install.
 - A criterion shown only by a test suite is shown by the unit-test command
   when a vitest file covers it. One shown only by a test that cannot run
   here (above), or by no test at all, is unplannable: name what is missing

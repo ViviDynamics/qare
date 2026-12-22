@@ -531,6 +531,9 @@ test("qare's own build job builds the pull request's workspace holding no secret
   expect(tools).toBeLessThan(runs.indexOf('node .qa/checks/pack-workspace.mjs qare-artefacts/workspace.tar.gz'))
   const upload = steps.find((step) => step.uses?.startsWith('actions/upload-artifact@'))
   expect(upload?.with).toMatchObject({ name: 'qare-workspace', path: 'qare-artefacts/' })
+  const wheel = runs.indexOf('node .qa/checks/nare-wheel.mjs --stage')
+  expect(wheel).toBeGreaterThan(runs.indexOf('node .qa/checks/pack-workspace.mjs qare-artefacts/workspace.tar.gz'))
+  expect(wheel).toBeLessThan(steps.indexOf(upload!))
   // The caller runs after the build whatever became of it, and hands the
   // build over only when there is one: a workspace that does not build
   // still gets its QARE run, with no build.

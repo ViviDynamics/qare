@@ -1,4 +1,4 @@
-import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } from 'node:fs'
+import { copyFileSync, readFileSync, mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -56,6 +56,37 @@ for (const matching of [true, false]) {
     if (!matching) expect(result.stdout + result.stderr).toContain('FAILED')
   })
 }
+
+// The build job can download the pin. The offline PR check has only the
+// published base image and the files the build job hands it (#561).
+test('the self-run verifies the checkout wheel before upload and again before using it', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'qare-self-wheel-'))
+  scratch.push(cwd)
+  for (const path of ['images/core', '.qa/checks', 'scripts', 'qare-artefacts', 'bin']) mkdirSync(join(cwd, path), { recursive: true })
+  const helper = '.qa/checks/nare-wheel.mjs'
+  const compat = 'scripts/nare-compat.mjs'
+  for (const path of [helper, compat]) copyFileSync(join(root, path), join(cwd, path))
+  const pin = /^ARG NARE_WHEEL=(.+)$/m.exec(core)![1]!
+  const bytes = 'wheel from the build'
+  const recipe = core.replace(/^ARG NARE_SHA256=.+$/m, 'ARG NARE_SHA256=' + createHash('sha256').update(bytes).digest('hex'))
+  writeFileSync(join(cwd, 'images/core/Dockerfile'), recipe)
+  const wheel = join(cwd, 'qare-artefacts/nare.whl')
+  const env = { ...process.env, PATH: join(cwd, 'bin'), PIN: pin }
+  writeFileSync(join(cwd, 'bin/curl'), '#!/bin/sh\nfor last do :; done\n[ "$last" = "$PIN" ] || exit 1\nprintf %s "$BYTES"\n', { mode: 0o755 })
+  const stageWheel = (data: string) => spawnSync(process.execPath, [helper, '--stage'], { cwd, encoding: 'utf8', env: { ...env, BYTES: data } })
+  expect(stageWheel('wrong wheel').stderr).toContain('SHA-256')
+  expect(existsSync(wheel)).toBe(false)
+  const built = stageWheel(bytes)
+  expect(built.status, built.stderr).toBe(0)
+  expect(readFileSync(wheel, 'utf8')).toBe(bytes)
+  rmSync(join(cwd, 'bin/curl'))
+  const offline = spawnSync(process.execPath, [helper], { cwd, encoding: 'utf8', env })
+  expect(offline.status, offline.stderr).toBe(0)
+  writeFileSync(wheel, 'changed in transit')
+  const rejected = spawnSync(process.execPath, ['--', compat], { cwd, encoding: 'utf8', env })
+  expect(rejected.status).not.toBe(0)
+  expect(rejected.stderr).toContain('SHA-256')
+})
 
 test('release flavours use the digest returned by their own core build', () => {
   const release = parse(readFileSync(join(root, '.github/workflows/release.yml'), 'utf8')) as { jobs: Record<string, { steps: Array<{ id?: string; name?: string; with?: Record<string, unknown> }> }> }
