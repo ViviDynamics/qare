@@ -17,7 +17,11 @@ To start directly with Docker, pull the latest image and generate the same files
 docker run --pull=always --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" ghcr.io/vividynamics/qare-web:latest qare init
 ```
 
-A QA agent harness. Given a pull request and the issue it closes, qare boots the
+QAre checks acceptance criteria from the issues a pull request closes. When
+those issues supply none, you can put a list under `## Acceptance criteria`
+in the pull request description itself. No issue is required.
+
+For a change to an app it can start, qare boots the
 app before and after the change against stubbed services, checks every
 acceptance criterion, and posts the evidence on the pull request: a
 per-criterion table with screenshots, logs and traces, and a verdict decided by

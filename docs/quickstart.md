@@ -64,10 +64,10 @@ from, every package index included, under `outbound.hosts` in
 `.qa/config.yml`, or an undeclared one refuses the run, naming it. Set
 `execute-vm: 'off'` to run on the runner ([details](pipeline.md#the-vm-boundary)).
 
-## 3. Open a pull request against an issue with criteria
+## 3. Tell qare what to verify
 
-qare checks the acceptance criteria of the issue a pull request closes. Write
-the issue with a heading and one behavior per bullet:
+Commit `.qa/` and the workflow. In the pull request description, give
+each observable behavior its own bullet under this heading.
 
 ```markdown
 ## Acceptance criteria
@@ -75,22 +75,20 @@ the issue with a heading and one behavior per bullet:
 - [ ] The sign-in page shows "Wrong password" after a wrong password is submitted
 ```
 
-A bold `**Acceptance criteria**` label or a numbered list works too. Write each
-criterion as its own item: criteria written on the label's own line stop the
-run at collect, naming the forms qare reads (#456).
+Already wrote criteria in an issue? Put `Closes #123` in the description
+with its number. qare uses the linked issues' criteria first. If there
+are none, it reads the PR description.
 
-Commit `.qa/` and the workflow, then open a pull request whose body says
-`Closes #<issue>`. The pipeline boots the app at the base and at the head,
-plans a check per criterion, runs it with no secrets on the machine, and
-judges the results in code.
+Keep the list outside code blocks and HTML comments. An empty section
+or text on the label's line stops collection. After editing the issue
+or description, push a commit to start a fresh run.
 
 ## 4. Read the evidence comment
 
-The run posts one comment on the pull request and a check run. The comment
-counts the criteria proven, failed and unverified, gives the model tokens the
-plan and the judge spent, and lists each criterion's text beside its outcome,
-the reason, and links to its evidence. A pull request that closes no issue,
-or an issue with no criteria, has nothing to check and stays green.
+The PR comment shows each criterion's verdict (proven, failed or unverified),
+reason, evidence links and the run's token usage. With no criteria, the
+workflow can finish green without checking the change. The run summary
+explains the skip and shows how to request a check.
 
 ## Next
 

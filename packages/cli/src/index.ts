@@ -66,6 +66,7 @@ import {
   mcpRecordsFile,
   criteriaFromIssue,
   criteriaFromIssues,
+  criteriaFromPullRequest,
   detectContradictions,
   executedFromResult,
   holdForQuestions,
@@ -183,7 +184,7 @@ export async function main(
   // the image it is in, never by a person, so the usage below does not list it.
   if (argv[0] === 'cell') return runCellCommand(argv.slice(1), { out: (line) => out.write(`${line}\n`), err: (line) => err.write(`${line}\n`) })
   out.write(
-    `qare ${VERSION}\nusage: qare --version | qare check "<criterion>"... [--file <path>] [--profile <dir>] [--repo <dir>] [--evidence <dir>] [--nare <binary> | --runner none] | qare linked-issues --body <path> | qare issue-criteria --out <file> <issue.md>... | qare plan (--issue <path> | --criteria <path>) --diff <path> [--allow-no-criteria] [--out <file>] [--suites a,b] [--nare <binary>] [--profile <dir> | --pr-profile <dir>] | qare run (--job <path|-> | --plan <path> --id <id> --repo <dir> --base <ref> --head <ref> [--profile <dir>] --evidence <dir> | --criteria <ids> --id <id> --repo <dir> --base <ref> --head <ref> --profile <dir> --evidence <dir> [--ledger <dir>]) [--base-repo <dir>] [--workers <n>] [--build-cache-from <dir>] [--build-cache-to <dir>] | qare judge --result <path> (--plan <path> (--diff <path> | --no-diff) [--nare <binary>] | --runner none) [--outDir <dir>] [--profile <dir>] [--dismissed <path>] [--no-advisory] | qare ledger <list|show|diff|status|plan|contradict|resolve|decide|export|import|publish|migrate> [--ledger <dir>] | qare select [--ledger <dir>] (--diff <path> | --paths a,b) [--budget <ms>] [--smoke <suite>] [--out <file>] | qare ingest --sources <manifest.json> --out <dir> --nare <binary> [--ledger <dir>] [--profile <dir>] | qare init [path] [--target <url>] [--health <path>] [--service <name>] [--model <name>] [--file-issues <owner/name>] | qare readiness [path] [--out <file>] | qare profiles [path] [--diff <path> | --paths a,b) [--out <file>] | qare doctor [--profile <dir>] [--nare <binary>] [--json] | qare redact --evidence <dir> [--profile <dir>] | qare job-summary <plan --plan <path> [--flow-actions a,b] | run --result <path> [--artifact-url <url>]> | qare sweep [--ledger <dir>] [--json] [--out <file>] | qare metrics <record|note> | qare reap [project...] | qare replay <dir>\n`,
+    `qare ${VERSION}\nusage: qare --version | qare check "<criterion>"... [--file <path>] [--profile <dir>] [--repo <dir>] [--evidence <dir>] [--nare <binary> | --runner none] | qare linked-issues --body <path> | qare issue-criteria --out <file> (<issue.md>... | --pr-body <path>) | qare plan (--issue <path> | --criteria <path>) --diff <path> [--allow-no-criteria] [--out <file>] [--suites a,b] [--nare <binary>] [--profile <dir> | --pr-profile <dir>] | qare run (--job <path|-> | --plan <path> --id <id> --repo <dir> --base <ref> --head <ref> [--profile <dir>] --evidence <dir> | --criteria <ids> --id <id> --repo <dir> --base <ref> --head <ref> --profile <dir> --evidence <dir> [--ledger <dir>]) [--base-repo <dir>] [--workers <n>] [--build-cache-from <dir>] [--build-cache-to <dir>] | qare judge --result <path> (--plan <path> (--diff <path> | --no-diff) [--nare <binary>] | --runner none) [--outDir <dir>] [--profile <dir>] [--dismissed <path>] [--no-advisory] | qare ledger <list|show|diff|status|plan|contradict|resolve|decide|export|import|publish|migrate> [--ledger <dir>] | qare select [--ledger <dir>] (--diff <path> | --paths a,b) [--budget <ms>] [--smoke <suite>] [--out <file>] | qare ingest --sources <manifest.json> --out <dir> --nare <binary> [--ledger <dir>] [--profile <dir>] | qare init [path] [--target <url>] [--health <path>] [--service <name>] [--model <name>] [--file-issues <owner/name>] | qare readiness [path] [--out <file>] | qare profiles [path] [--diff <path> | --paths a,b) [--out <file>] | qare doctor [--profile <dir>] [--nare <binary>] [--json] | qare redact --evidence <dir> [--profile <dir>] | qare job-summary <plan --plan <path> [--flow-actions a,b] | run --result <path> [--artifact-url <url>]> | qare sweep [--ledger <dir>] [--json] [--out <file>] | qare metrics <record|note> | qare reap [project...] | qare replay <dir>\n`,
   )
   return 0
 }
@@ -261,8 +262,8 @@ function flag(argv: string[], name: string): string | undefined {
 /**
  * The issues a pull request promises to close, one per line.
  *
- * Prints nothing and succeeds when it promises none: a chore states no
- * criteria, and whether that is neutral or a failure is the pipeline's call.
+ * Prints nothing and succeeds when it promises none. The description
+ * itself may still supply criteria.
  */
 async function linkedIssuesCommand(argv: string[], out: Writer, err: Writer): Promise<number> {
   try {
@@ -292,26 +293,33 @@ async function issueCriteriaCommand(argv: string[], out: Writer, err: Writer): P
   try {
     const paths: string[] = []
     let outPath: string | undefined
+    let prBody: string | undefined
     for (let index = 0; index < argv.length; index++) {
       const arg = argv[index] as string
       if (arg === '--out') {
         if (outPath !== undefined) throw new Error('qare issue-criteria takes --out once')
         outPath = flag(argv.slice(index), '--out')
         index++
+      } else if (arg === '--pr-body') {
+        if (prBody !== undefined) throw new Error('qare issue-criteria takes --pr-body once')
+        prBody = flag(argv.slice(index), '--pr-body')
+        index++
       } else if (arg.startsWith('-')) throw new Error(`qare issue-criteria does not take ${arg}`)
       else paths.push(arg)
     }
-    if (outPath === undefined || paths.length === 0)
-      throw new Error('qare issue-criteria requires --out <file> and at least one issue body path')
+    if (outPath === undefined || (paths.length === 0 && prBody === undefined))
+      throw new Error('qare issue-criteria requires --out <file> and at least one issue body path or --pr-body <path>')
+    if (prBody !== undefined && paths.length > 0) throw new Error('read linked issues separately before using --pr-body')
     const target = resolve(outPath)
-    const issues = await Promise.all(
-      paths.map(async (path) => ({ name: path, body: await readFile(resolve(path), 'utf8') })),
-    )
-    const criteria = criteriaFromIssues(issues)
+    const criteria = prBody === undefined
+      ? criteriaFromIssues(await Promise.all(paths.map(async (path) => ({ name: path, body: await readFile(resolve(path), 'utf8') }))))
+      : criteriaFromPullRequest(await readFile(resolve(prBody), 'utf8'))
     if (criteria.length === 0) {
       // A file left from before would read as criteria present.
       await rm(target, { force: true })
-      out.write('no linked issue states acceptance criteria, so there is nothing to check\n')
+      out.write(prBody === undefined
+        ? 'no linked issue states acceptance criteria, so there is nothing to check\n'
+        : 'QARE skipped verification. No acceptance criteria were found in the linked issues or pull request description.\n')
       return 0
     }
     await mkdir(dirname(target), { recursive: true })

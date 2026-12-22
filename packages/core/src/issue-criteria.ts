@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 
 import { normalizeWording } from './criterion-identity.js'
+import { pullRequestText } from './linked-issues.js'
 import type { PlanCriterionInput } from './plan-step.js'
 
 /**
@@ -76,13 +77,24 @@ export function criterionIdFor(text: string): string {
  * vacuously green, which is the outcome qare exists to prevent.
  */
 export function criteriaFromIssue(body: string): PlanCriterionInput[] {
+  return readCriteria(body, 'issue')
+}
+
+/** An absent list in the PR is a neutral skip. A malformed one still stops collection. */
+export function criteriaFromPullRequest(body: string): PlanCriterionInput[] {
+  return readCriteria(pullRequestText(body), 'pr')
+}
+
+function readCriteria(body: string, kind: 'issue' | 'pr'): PlanCriterionInput[] {
+  const source = kind === 'pr' ? 'the pull request description' : 'the issue'
   const lines = String(body ?? '').split('\n')
   const start = lines.findIndex((line) => isLabel(line))
   if (start === -1) {
     // The label with the criteria on the same line is a statement qare cannot
     // read, not an absent one: ending green would check nothing (#456).
     if (lines.some((line) => isInlineLabel(line)))
-      throw new IssueCriteriaError('unreadable', `the issue states acceptance criteria in a form qare cannot read: write ${READ_FORMS}`)
+      throw new IssueCriteriaError('unreadable', `${source} states acceptance criteria in a form qare cannot read: write ${READ_FORMS}`)
+    if (kind === 'pr') return []
     throw new IssueCriteriaError('none-stated', `the issue states no acceptance criteria: expected ${READ_FORMS}`)
   }
 
@@ -104,7 +116,7 @@ export function criteriaFromIssue(body: string): PlanCriterionInput[] {
   if (criteria.length === 0)
     throw new IssueCriteriaError(
       'empty-section',
-      'the issue has a criteria section with no criteria in it; a run with nothing to check passes nothing',
+      `${source} has a criteria section with no criteria in it. Add a list of behaviours to check.`,
     )
   return criteria
 }

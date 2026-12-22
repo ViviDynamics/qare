@@ -150,6 +150,7 @@ export async function initCommand(argv: string[], out: Writer, err: Writer, deps
     const caller = await existingCaller(repo)
     if (caller === undefined) {
       await writeNew(repo, plan.workflow, out)
+      out.write('For your first PR, list one behavior per bullet under ## Acceptance criteria in the PR description. Criteria from linked issues take precedence.\n')
     } else {
       out.write(
         caller === plan.workflow.path

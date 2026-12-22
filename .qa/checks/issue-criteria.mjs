@@ -11,7 +11,7 @@ import './source.mjs'
 // this script's `cli` mode. Each prints what it observed. Scratch is
 // restricted to .qa/checks/scratch.
 
-const { criteriaFromIssue, criteriaFromIssues, IssueCriteriaError } = await import('../../packages/core/src/issue-criteria.ts')
+const { criteriaFromIssue, criteriaFromIssues, criteriaFromPullRequest, IssueCriteriaError } = await import('../../packages/core/src/issue-criteria.ts')
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const scratch = fileURLToPath(new URL('./scratch/', import.meta.url))
@@ -29,9 +29,9 @@ function collectBlock() {
   const step = workflow.jobs.collect.steps.find((candidate) => candidate.name === 'Read the linked issue and the diff')
   assert.ok(step, 'collect has no step "Read the linked issue and the diff"')
   const lines = step.run.split('\n')
-  const start = lines.findIndex((line) => line.includes('qare issue-criteria --out criteria.json'))
+  const start = lines.findIndex((line) => line.includes('for source in issues description; do'))
   assert.ok(start !== -1, 'the step does not run qare issue-criteria')
-  const end = lines.findIndex((line, index) => index > start && /^\s*fi\s*$/.test(line) && lines[index - 1]?.includes('exit 0'))
+  const end = lines.findIndex((line, index) => index > start && line === 'fi' && lines[index - 1]?.includes('exit 0'))
   assert.ok(end !== -1, 'the step has no criteria=none branch after it')
   return lines.slice(start, end + 1).join('\n')
 }
@@ -41,6 +41,7 @@ function collect(body) {
   const dir = mkdtempSync(join(scratch, 'collect-'))
   try {
     writeFileSync(join(dir, 'issue-1.md'), body)
+    writeFileSync(join(dir, 'pr-body.md'), 'Closes #1\n')
     const script = `set -eo pipefail\nissues=(issue-1.md)\n${collectBlock()}\necho "reached the plan inputs"\n`
     const run = spawnSync('bash', ['-c', script], {
       cwd: dir,
@@ -68,11 +69,15 @@ if (check === 'cli') {
   const args = process.argv.slice(3)
   assert.equal(args[0], 'issue-criteria')
   const out = args[args.indexOf('--out') + 1]
-  const paths = args.slice(1).filter((arg, index, all) => arg !== '--out' && all[index - 1] !== '--out')
+  const paths = args.slice(1).filter((arg, index, all) => arg !== '--out' && arg !== '--pr-body' && all[index - 1] !== '--out')
   try {
-    const criteria = criteriaFromIssues(paths.map((path) => ({ name: path, body: readFileSync(path, 'utf8') })))
+    const criteria = args.includes('--pr-body')
+      ? criteriaFromPullRequest(readFileSync(paths[0], 'utf8'))
+      : criteriaFromIssues(paths.map((path) => ({ name: path, body: readFileSync(path, 'utf8') })))
     if (criteria.length === 0) {
-      process.stdout.write('no linked issue states acceptance criteria, so there is nothing to check\n')
+      process.stdout.write(args.includes('--pr-body')
+        ? 'QARE skipped verification. No acceptance criteria were found in the linked issues or pull request description.\n'
+        : 'no linked issue states acceptance criteria, so there is nothing to check\n')
       process.exit(0)
     }
     writeFileSync(out, `${JSON.stringify(criteria, null, 2)}\n`)
@@ -124,7 +129,8 @@ if (check === 'cli') {
   assert.equal(run.status, 0)
   assert.equal(run.criteria, false)
   assert.match(run.output, /^criteria=none$/m)
-  assert.match(run.summary, /no linked issue states acceptance criteria/)
+  assert.match(run.summary, /No acceptance criteria were found in the linked issues or pull request description/)
+  assert.match(run.stdout, /::notice::QARE skipped verification/)
 } else {
   throw new Error(`unknown check ${JSON.stringify(check)}: bold, numbered, unreadable or none`)
 }

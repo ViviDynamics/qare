@@ -107,11 +107,9 @@ name: QARE pipeline
 # Nothing here is allowed to fail quietly: no step or job continues on
 # error, so a failed plan can never read as a pass (rule 6).
 #
-# Criteria come from the issue the pull request promises to close (#98). A
-# change that promises none, or closes only issues that state none, has
-# nothing to check: collect says so, every later job skips, and the pipeline
-# stays green. A red pipeline on every chore would hide the failure that
-# matters.
+# Read all issues the pull request closes (#98) before considering criteria
+# in its description (#560). When neither states any, collect explains the
+# skip and later jobs stay idle.
 #
 # collect reads the issue so the model-key job never needs a GitHub token,
 # which keeps the secret-hygiene map above true rather than approximately true.
@@ -594,11 +592,6 @@ jobs:
           }
           printf '%s' "${PR_BODY:-}" > pr-body.md
           qare linked-issues --body pr-body.md > linked.txt
-          if [ ! -s linked.txt ]; then
-            echo "this change promises to close no issue, so it states no acceptance criteria and there is nothing to check" >> "$GITHUB_STEP_SUMMARY"
-            echo "criteria=none" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
           issues=()
           while read -r number; do
             # Read from the API with curl and jq, which every runner has: a
@@ -612,24 +605,45 @@ jobs:
             jq -r '.body // ""' "issue-${number}.json" > "issue-${number}.md"
             issues+=("issue-${number}.md")
           done < linked.txt
-          # Read here, without a model: an issue that states no criteria (a bug
-          # report closed by a one-line fix) has nothing to check, the same
-          # neutral outcome as closing no issue at all. One that states them in
-          # a form qare cannot read stops the job (#456), with why in the
-          # summary and as an annotation, not only in the log. What it prints
-          # names the file it wrote by its full runner path, so the log keeps
-          # that and the summary says it in words below (#472).
-          if ! qare issue-criteria --out criteria.json "${issues[@]}" > issue-criteria.out 2> issue-criteria.err; then
-            cat issue-criteria.out
-            cat issue-criteria.err >> "$GITHUB_STEP_SUMMARY"
-            echo "::error::$(head -c 2000 issue-criteria.err | tr '\n' ' ')"
-            exit 1
-          fi
+          # Only an absence of issue criteria permits the PR description
+          # to supply them. A malformed section stops the job (#456).
+          for source in issues description; do
+            if [ "$source" = description ]; then
+              issues=(--pr-body pr-body.md)
+            elif [ "${#issues[@]}" -eq 0 ]; then
+              continue
+            fi
+            if ! qare issue-criteria --out criteria.json "${issues[@]}" > issue-criteria.out 2> issue-criteria.err; then
+              # During rollout the base revision can pin an older core.
+              # Preserve its issue-only behaviour for this exact diagnostic.
+              if [ "$source" = description ] && [ "$(cat issue-criteria.err)" = "Error: qare issue-criteria does not take --pr-body" ]; then
+                echo "criteria=none" >> "$GITHUB_OUTPUT"
+                msg="QARE skipped verification. This image only reads linked issues. Add acceptance criteria to an issue and use Closes #123 with its number, or update the pinned qare release."
+                echo "::warning::$msg"
+                echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
+              cat issue-criteria.out
+              cat issue-criteria.err >> "$GITHUB_STEP_SUMMARY"
+              echo "::error::$(head -c 2000 issue-criteria.err | tr '\n' ' ')"
+              exit 1
+            fi
+            if [ -f criteria.json ]; then break; fi
+          done
           cat issue-criteria.out
           if [ ! -f criteria.json ]; then
-            # Why there is nothing to check, in the command's words.
             cat issue-criteria.out >> "$GITHUB_STEP_SUMMARY"
             echo "criteria=none" >> "$GITHUB_OUTPUT"
+            echo "::notice::QARE skipped verification. Add an Acceptance criteria list to the PR description or a linked issue, then push a commit."
+            {
+              echo ""
+              echo "Add one observable behaviour per bullet to the PR description or an issue it closes, then push a commit. For example"
+              echo ""
+              echo '```markdown'
+              echo '## Acceptance criteria'
+              echo '- [ ] The export includes taxes.'
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           # The head is fetched as an object, not checked out: the base
@@ -702,7 +716,9 @@ jobs:
           # (#472): the issues by number, and no runner path or byte count.
           refs=()
           while read -r number; do refs+=("#$number"); done < linked.txt
-          if [ "${#refs[@]}" -eq 1 ]; then
+          if [ "$source" = description ]; then
+            from="the pull request description"
+          elif [ "${#refs[@]}" -eq 1 ]; then
             from="issue ${refs[0]}, which this pull request closes"
           else
             last="${refs[${#refs[@]}-1]}"
@@ -713,7 +729,11 @@ jobs:
           touched="$(grep -c . diff-paths.txt || true)"
           left="$(grep -c . excluded-paths.txt || true)"
           {
-            echo "$count acceptance criteria read from $from."
+            if [ "$count" -eq 1 ]; then
+              echo "1 acceptance criterion read from $from."
+            else
+              echo "$count acceptance criteria read from $from."
+            fi
             echo ""
             if [ "$left" -eq 0 ]; then
               echo "The change touches $touched files, and the planner reads all of them."

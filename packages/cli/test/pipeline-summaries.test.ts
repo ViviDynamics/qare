@@ -119,6 +119,94 @@ test('collect names several linked issues in words (#472)', () => {
   expect(collect('3 4 5').summary).toContain('read from issues #3, #4 and #5, which this pull request closes.')
 })
 
+// Run the workflow's shell and the real CLI on a local PR. Only Docker
+// and the GitHub issue API are stand-ins (#560).
+function collectBody(body: string, issue?: string, legacy = false) {
+  const { dir, base, head } = pullRequest()
+  const docker = `while [[ "$#" -gt 0 && "$1" != qare ]]; do shift; done
+    shift || exit 90
+    if [[ "$LEGACY" == yes && "$*" == *--pr-body* ]]; then
+      echo 'Error: qare issue-criteria does not take --pr-body' >&2
+      exit 4
+    fi
+    exec node "$CLI" "$@"`
+  const result = run(dir, stepOf('collect', 'Read the linked issue and the diff').run!, {
+    PATH: fakeBin(dir, { docker, curl: '[[ -n "$ISSUE" ]] || exit 22; printf "%s" "$ISSUE"' }),
+    CLI: join(root, 'packages/cli/dist/index.js'),
+    LEGACY: legacy ? 'yes' : 'no',
+    IMAGE_REF: 'qare-core',
+    GH_TOKEN: 't',
+    GITHUB_API_URL: ['http:', '//api.invalid'].join(''),
+    GITHUB_REPOSITORY: 'octocat/app',
+    PR_BODY: body,
+    ISSUE: issue === undefined ? '' : JSON.stringify({ body: issue }),
+    BASE_SHA: base, HEAD_SHA: head, PR_NUMBER: '7',
+  })
+  const path = join(dir, 'criteria.json')
+  return {
+    ...result,
+    criteria: existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : undefined,
+    output: readFileSync(join(dir, '.github-output'), 'utf8'),
+    diff: existsSync(join(dir, 'change.diff')),
+  }
+}
+
+const PR_CRITERIA = '## Acceptance criteria\n- [ ] The export includes taxes'
+
+test('a pinned image predating PR criteria explains the skip and how to get a check (#560)', () => {
+  const result = collectBody(PR_CRITERIA, undefined, true)
+  expect(result.status, result.stderr).toBe(0)
+  expect(result.stdout).toContain('::warning::')
+  expect(result.summary).toContain('only reads linked issues')
+  expect(result.summary).toContain('Closes #123')
+  expect(result.output).toContain('criteria=none')
+  expect(result.diff).toBe(false)
+})
+
+test.each(['', 'Fixes #47\n\n'])('collect uses criteria in the PR when no linked issue supplies any (#560) %s', (link) => {
+  const result = collectBody(link + PR_CRITERIA, '## Bug\nTaxes missing.')
+  expect(result.status, result.stderr).toBe(0)
+  expect(result.criteria).toEqual([{ id: expect.stringMatching(/^c-/), text: 'The export includes taxes' }])
+  expect(result.summary).toContain('from the pull request description')
+  expect(result.summary).not.toContain('issue #47')
+  expect(result.output).toContain('criteria=present')
+  expect(result.diff).toBe(true)
+})
+
+test('an issue with criteria takes precedence over the PR text (#560)', () => {
+  const result = collectBody('Closes #7\n\n' + PR_CRITERIA, '## Done when\n- The export balances')
+  expect(result.status, result.stderr).toBe(0)
+  expect(result.criteria).toEqual([{ id: expect.any(String), text: 'The export balances' }])
+  expect(result.summary).toContain('from issue #7')
+})
+
+test.each([undefined, '## Acceptance criteria\n'])('a missing or malformed issue cannot be replaced by a PR (#560) %s', (issue) => {
+  const result = collectBody('Closes #7\n\n' + PR_CRITERIA, issue)
+  expect(result.status).toBe(1)
+  expect(result.stdout).toContain('::error::')
+  expect(result.output).not.toContain('criteria=')
+  expect(result.diff).toBe(false)
+})
+
+test('a malformed PR section stops collect with a useful error (#560)', () => {
+  const result = collectBody('Acceptance criteria: The export balances')
+  expect(result.status).toBe(1)
+  expect(result.summary).toContain('pull request description')
+  expect(result.stdout).toContain('::error::')
+  expect(result.diff).toBe(false)
+})
+
+test('a neutral skip shows how to request verification and collects no diff (#560)', () => {
+  const result = collectBody('<!-- Closes #22 -->\n```md\n' + PR_CRITERIA + '\n```')
+  expect(result.status, result.stderr).toBe(0)
+  expect(result.output).toContain('criteria=none')
+  expect(result.summary).toContain('QARE skipped verification')
+  expect(result.summary).toContain('## Acceptance criteria')
+  expect(result.stdout).toContain('::notice::')
+  expect(result.criteria).toBeUndefined()
+  expect(result.diff).toBe(false)
+})
+
 const ARTIFACT = ['https:', '//github.com/octocat/app/actions/runs/1/artifacts/3'].join('')
 
 /** A docker stand-in for an image that does (or does not) know `qare job-summary`. */
