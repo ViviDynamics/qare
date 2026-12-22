@@ -3,7 +3,7 @@ import { mkdtemp, readFile, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
-import { FakeAgentRunner, SUITE_TAIL_BYTES, evidenceOf, judgeExecuted, prepareVerifierInputs, runJob, runSuiteCheck, type Job, type QaProfile } from '../src/index.js'
+import { FakeAgentRunner, SUITE_TAIL_BYTES, classifyMainRun, evidenceOf, judgeExecuted, prepareVerifierInputs, renderComment, runJob, runSuiteCheck, type Job, type QaProfile } from '../src/index.js'
 
 // #272: two Cucumber suites exited 1 on a consumer's run and nothing they
 // printed was kept. The only evidence was suite.txt (the command, the
@@ -45,6 +45,73 @@ async function suiteJob(script: string, redact?: QaProfile['redact']): Promise<J
 }
 
 const checkFile = (job: Job, name: string): string => join(job.evidenceDir, 'checks', 'criterion-1', '0', name)
+
+// #463: a Before hook can fail a scenario and even write a failed JUnit
+// testcase without exercising a single step of the behaviour.
+test.each([
+  ['a Before hook skipped every step', '1 scenario (1 failed)\n11 steps (11 skipped)'],
+  ['a failed driver reported no steps', ''],
+  ['a test run selected no scenario', '0 scenarios\n0 steps'],
+])('a suite is an environment failure when %s, even against a proven base', async (_, summary) => {
+  const job = await suiteJob('')
+  const base = await mkdtemp(join(tmpdir(), 'qare-suite-base-'))
+  const profile = profileWith('node qa-cucumber-junit {{test}}', { values: ['private-fixture'] })
+  profile.base = { criteria: 'all' }
+  Object.assign(profile.suites[0]!, { filter: 'test', report: 'junit-xml' })
+  job.profile = { inline: profile }
+  job.criteria[0]!.checks = [{ kind: 'flow', suite: 'sign-in', filter: 'features/login.feature:3' }]
+  await writeFile(join(base, 'qa-cucumber-junit'), `console.log('1 step (1 passed)'); console.log('<testcase name="login"/>')`)
+  await writeFile(join(job.repoPath, 'qa-cucumber-junit'), [
+    `console.log(${JSON.stringify(summary)})`,
+    `console.log('<testcase name="login"><failure/></testcase>')`,
+    "console.error('driver unavailable for private-fixture\\nat setup\\nat startup\\nat main')",
+    'process.exitCode = 1',
+  ].join('\n'))
+
+  const { result } = await runJob(job, { ...BOOT, base: { repoPath: base } })
+
+  expect(result.verdict).toBe('blocked')
+  expect(result.criteria[0]).toMatchObject({ outcome: 'unverified', base: { outcome: 'proven' } })
+  expect(result.criteria[0]).not.toHaveProperty('regression')
+  const comment = renderComment(result)
+  expect(comment).toContain('could not verify (environment)')
+  expect(comment).toContain('no step passed or failed')
+  expect(comment).toContain('driver unavailable for [redacted]')
+  expect(comment).toContain('at main')
+  expect(comment).not.toContain('private-fixture')
+  expect(comment).not.toContain('failed (regression)')
+  const saved = JSON.parse(await readFile(join(job.evidenceDir, 'head/checks/criterion-1/0/suite.txt'), 'utf8'))
+  expect(saved).toMatchObject({ outcome: 'unverified', exit_code: 1, filter: 'features/login.feature:3' })
+  expect(saved.reason).toContain('driver unavailable for [redacted]')
+  expect(classifyMainRun(result, { entries: [], changes: [] })).toMatchObject({ findings: [], environment: { kind: 'environment' } })
+})
+
+test('a coloured step summary on stderr can show a whole suite ran nothing (#463)', async () => {
+  const job = await suiteJob("console.error('1 scenario (1 failed)\\r\\n1 step (\\x1b[36m1 skipped\\x1b[0m)'); process.exitCode = 1")
+  const { result } = await runJob(job, BOOT)
+  expect(result.criteria[0]).toMatchObject({ outcome: 'unverified', reason: expect.stringContaining('1 step (1 skipped)') })
+})
+
+test('a suite explicitly reporting only skipped steps proves nothing even on a zero exit (#463)', async () => {
+  const job = await suiteJob("console.log('1 scenario (1 skipped)\\n2 steps (2 skipped)')")
+  const { result } = await runJob(job, BOOT)
+  expect(result.criteria[0]).toMatchObject({ outcome: 'unverified', reason: expect.stringContaining('2 steps (2 skipped)') })
+})
+
+test('an unrelated program reporting zero steps keeps its failure (#463)', async () => {
+  const job = await suiteJob("console.log('0 steps'); process.exitCode = 1")
+  const { result } = await runJob(job, BOOT)
+  expect(result.criteria[0]).toMatchObject({ outcome: 'failed', reason: expect.stringContaining('suite sign-in exited 1') })
+})
+
+test('a failed step still regresses even if another scenario ran nothing (#463)', async () => {
+  const job = await suiteJob("console.log('3 steps (1 failed, 2 skipped)'); console.error('1 step (1 skipped)'); process.exitCode = 1")
+  job.profile = { inline: { ...profileWith('node suite.js'), base: { criteria: 'all' } } }
+  const base = await suiteJob("console.log('3 steps (3 passed)')")
+  const { result } = await runJob(job, { ...BOOT, base: { repoPath: base.repoPath } })
+  expect(result.criteria[0]).toMatchObject({ outcome: 'failed', regression: true, base: { outcome: 'proven' } })
+  expect(renderComment(result)).toContain('failed (regression)')
+})
 
 const FAILING = [
   "console.log('Feature: Sign in')",

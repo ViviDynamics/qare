@@ -744,6 +744,14 @@ things hold:
       kind: flow
   ```
 
+  With Cucumber, keep the step summary on stdout or stderr. If a setup hook
+  fails, JUnit can report a failed scenario even when every step was skipped.
+  When the summary shows no step passed or failed, qare leaves the criterion
+  unverified and shows the redacted output in the evidence comment. A
+  Cucumber command that exits unsuccessfully before printing its summary
+  gets the same treatment. A failed step still counts as a failure and
+  can show a regression against the base.
+
   A suite that runs your project's own tests can take a filter, so one
   criterion runs one test. `filter` names the placeholder of the command that
   takes a test name or path, and `report` the machine-readable format the
