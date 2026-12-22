@@ -516,3 +516,30 @@ test('a different error on the second build is the reason, with both attempts in
   expect(outcome.logs).toContain(writerLock)
   expect(outcome.logs).toContain('disk full')
 })
+
+test('a timeout on the retry blocks boot and preserves both build outputs (#563)', async () => {
+  const profile = await profileWith({ app: { boot: { build: { timeout: '5s' } } } })
+  const calls: string[][] = []
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
+  try {
+    const outcome = await bootApp(profile, {
+      runCompose: async (args) => {
+        calls.push(args)
+        if (calls.length === 1) {
+          clock.mockReturnValue(3000)
+          return { code: 1, stdout: 'first export\n', stderr: writerLock }
+        }
+        // The runner drains its output after killing the retry at the original deadline.
+        clock.mockReturnValue(6001)
+        return { code: -1, stdout: 'second export\n', stderr: 'export interrupted' }
+      },
+    })
+    expect(calls).toEqual([BUILD, BUILD])
+    expect(outcome.kind).toBe('blocked')
+    expect(outcome.reason).toContain('compose build exceeded its bound of 5s')
+    expect(outcome.logs).toContain(`first export\n${writerLock}`)
+    expect(outcome.logs).toContain('second export\nexport interrupted')
+  } finally {
+    clock.mockRestore()
+  }
+})
