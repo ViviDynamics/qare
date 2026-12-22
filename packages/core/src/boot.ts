@@ -1133,13 +1133,14 @@ async function buildImages(
     return { reason: `app.boot.build.timeout ${error instanceof Error ? error.message : String(error)}`, logs: '' }
   }
   const deadline = Date.now() + timeoutMs
-  const attempt = async (args: string[]): Promise<ComposeResult | 'watchdog'> => {
-    const remainingMs = Math.max(1, deadline - Date.now())
+  const attempt = async (): Promise<ComposeResult | 'watchdog'> => {
+    const remainingMs = deadline - Date.now()
+    if (remainingMs <= 0) return 'watchdog'
     let timer: ReturnType<typeof setTimeout> | undefined
     const watchdog = new Promise<'watchdog'>((resolve) => {
       timer = setTimeout(() => resolve('watchdog'), remainingMs)
     })
-    const started = runCompose(['-p', isolation.project, ...composeFiles(app), 'build', ...args], remainingMs, env)
+    const started = runCompose(['-p', isolation.project, ...composeFiles(app), 'build'], remainingMs, env)
     void started.catch(() => {})
     try {
       const first = await Promise.race([watchdog, started])
@@ -1160,22 +1161,40 @@ async function buildImages(
     reason: `compose build exceeded its bound of ${timeout} (app.boot.build.timeout): the profile's images were not built, so nothing was booted`,
     logs,
   })
-  let built: ComposeResult | 'watchdog'
-  try {
-    built = await attempt([])
-  } catch (error) {
-    return { reason: `compose build failed to start: ${String(error)}`, logs: '' }
+  let logs = ''
+  for (let number = 1; ; number++) {
+    let built: ComposeResult | 'watchdog'
+    try {
+      built = await attempt()
+    } catch (error) {
+      return { reason: `compose build failed to start: ${String(error)}`, logs }
+    }
+    if (built === 'watchdog') return outOfTime(logs)
+    const output = built.stdout + built.stderr
+    logs += output
+    if (Date.now() >= deadline) return outOfTime(logs)
+    if (built.code === 0) return undefined
+
+    // Two exporters can briefly contend for the same Docker writer (#563).
+    // Retry only Docker's final diagnostic, never a build step's output.
+    if (number === 1 && built.code === 1 && terminalWriterLock(built.stderr)) {
+      logs += '\nRetrying compose build once after a Docker writer lock.\n'
+      continue
+    }
+    return {
+      reason: withErrorTail(`compose build exited ${built.code}: the profile's images did not build, so nothing was booted`, output),
+      logs,
+    }
   }
-  if (built === 'watchdog') return outOfTime('')
-  const logs = `${built.stdout}${built.stderr}`
-  if (built.code === 0) return undefined
-  // A build the runner killed at the deadline settles as a failure; the
-  // clock says which it was.
-  if (Date.now() >= deadline) return outOfTime(logs)
-  return {
-    reason: withErrorTail(`compose build exited ${built.code}: the profile's images did not build, so nothing was booted`, logs),
-    logs,
-  }
+}
+
+const COMPOSE_COLOUR = /\u001b\[[0-9;?]*[A-Za-z]/g
+const WRITER_LOCK = /^(?:target \S+: )?failed to solve: (?:mount callback failed on \S+: )*failed to open writer: ref \S+ locked for \S+ \(since [^)]+\): unavailable$/
+
+function terminalWriterLock(stderr: string): boolean {
+  const trimmed = stderr.trimEnd()
+  const last = trimmed.slice(Math.max(trimmed.lastIndexOf('\n'), trimmed.lastIndexOf('\r')) + 1)
+  return WRITER_LOCK.test(last.replace(COMPOSE_COLOUR, '').trim())
 }
 
 /** How many lines of a failed compose call's output its reason quotes, and how long each may be (#412). */
@@ -1199,11 +1218,16 @@ const PROGRESS = [
  */
 export function composeErrorTail(output: string): string[] {
   const lines = output
-    .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '')
+    .replace(COMPOSE_COLOUR, '')
     .split(/\r?\n|\r/)
     .map((line) => line.trim())
     .filter((line) => line !== '' && !PROGRESS.some((pattern) => pattern.test(line)))
-  return lines.slice(-ERROR_TAIL_LINES).map((line) => (line.length > ERROR_TAIL_WIDTH ? `${line.slice(0, ERROR_TAIL_WIDTH)}…` : line))
+  return lines.slice(-ERROR_TAIL_LINES).map((line) => {
+    if (line.length <= ERROR_TAIL_WIDTH) return line
+    // The nested mount paths can use the entire allowance before the cause.
+    const summary = WRITER_LOCK.test(line) ? line.slice(line.indexOf('failed to open writer:')) : line
+    return summary.length > ERROR_TAIL_WIDTH ? `${summary.slice(0, ERROR_TAIL_WIDTH - 1)}…` : summary
+  })
 }
 
 /** A compose failure's reason with the last lines its output ended on, when it said anything but progress (#412). */
