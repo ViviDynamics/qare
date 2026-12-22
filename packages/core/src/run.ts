@@ -3771,7 +3771,7 @@ async function runFlowCheckJob(
             : undefined
     // A failed JUnit testcase can describe a hook, even when the runner
     // skipped every step of the scenario (#463).
-    const stepGap = cucumberStepGap(suite.command, ran)
+    const stepGap = suiteStepGap(suite, ran)
     const gap = stepGap ?? (counted?.status === 'unverified' ? counted.reason : undefined)
     const outcome = gap === undefined ? ran : { ...ran, outcome: 'unverified' as const, reason: `suite ${suite.name}: ${gap}` }
     const selection = check.filter === undefined ? {} : { filter: check.filter, ...(counted?.selected === undefined ? {} : { selected: counted.selected }) }
@@ -4605,7 +4605,9 @@ function testNames(report: ReportFormat, stdout: string): string[] | undefined {
   }
   if (report === 'junit-xml') {
     const names: string[] = []
-    for (const part of stdout.split(/(?=<testcase\b)/).slice(1)) {
+    // A wrapper may print a bare testcase as the first byte of the report.
+    // The name check below already skips any XML preamble.
+    for (const part of stdout.split(/(?=<testcase\b)/)) {
       const name = /<testcase\b[^>]*\bname="([^"]*)"/.exec(part)?.[1]
       if (name === undefined) continue
       if (part.includes('<skipped')) continue
@@ -4657,25 +4659,32 @@ function selectionVerdict(
 }
 
 /**
- * A Cucumber scenario may fail before its first step (#463). A scenario
- * or step summary works even through a wrapper. Without either, only a
- * failing Cucumber command is expected to have reported steps. Inspect the
- * declaration, never the filter a plan supplied. Check both streams and
- * all summaries so a skipped scenario cannot hide a real failure.
+ * A suite may fail before its first step (#463). Check both streams and
+ * all summaries so a skipped scenario cannot hide a real failure. Inspect
+ * the declaration, never the filter a plan supplied.
  */
-function cucumberStepGap(command: string, ran: SuiteCheckOutcome): string | undefined {
+function suiteStepGap(suite: ProfileSuite, ran: SuiteCheckOutcome): string | undefined {
   if (ran.outcome === 'unverified') return undefined
-  let cucumber = /(?:^|[\s/])(?:qa-)?cucumber(?:-js|-junit|\.js)?(?:\s|$)/.test(command)
+  let cucumber = /(?:^|[\s/])(?:qa-)?cucumber(?:-js|-junit|\.js)?(?:\s|$)/.test(suite.command)
   let empty = false
   let printedStep = false
+  let testResult = false
+  let wrote = false
   for (const stream of [ran.stdout, ran.stderr]) {
     for (const line of stream.replace(ANSI_CODES, '').split(/[\r\n]/)) {
       const text = line.trim()
+      if (!text) continue
+      wrote = true
       // A verbose formatter may print the failing step and its assertion
       // without a step count. Explicit skipped counts still take precedence.
       if (/^(?:Given|When|Then|And|But)\s+\S/.test(text)) printedStep = true
       const summary = /^(\d+) (scenario|step)s?(?: \(([^)]+)\))?$/.exec(text)
-      if (summary === null) continue
+      if (summary === null) {
+        // A wrapper can report an assertion or a test summary without a
+        // Gherkin step count. Do not count a failed *scenario* as a step.
+        if (/\bAssertionError\b|\b[1-9]\d* (?:passed|failed|failures?)\b/i.test(text)) testResult = true
+        continue
+      }
       const counts = summary[3] ?? ''
       if (summary[2] === 'scenario') {
         if (summary[1] === '0' || /\b[1-9]\d* failed\b/.test(counts)) cucumber = true
@@ -4686,8 +4695,19 @@ function cucumberStepGap(command: string, ran: SuiteCheckOutcome): string | unde
       if (summary[1] === '0' || counts !== '') empty = true
     }
   }
-  if (!cucumber || (!empty && (printedStep || ran.outcome !== 'failed'))) return undefined
-  return `Cucumber exited ${ran.code ?? 'unknown'} and no step passed or failed`
+  if (!empty && (printedStep || ran.outcome !== 'failed')) return undefined
+  if (!cucumber) {
+    if (!empty) {
+      // Declared reports are counted by the filter. Missing text from a
+      // truncated stream cannot establish that no step ran. A command or
+      // visual suite can report a failure without using steps at all.
+      if (suite.report !== undefined || ran.stdoutTruncated || ran.stderrTruncated) return undefined
+      if (wrote && suite.kind !== 'flow') return undefined
+    }
+    if (testResult || testNames('node-tap', ran.stdout)?.length || testNames('node-tap', ran.stderr)?.length) return undefined
+    if (!empty && (testNames('junit-xml', ran.stdout)?.length || testNames('vitest-json', ran.stdout)?.length)) return undefined
+  }
+  return `${cucumber ? 'Cucumber' : 'the runner'} exited ${ran.code ?? 'unknown'} and no step passed or failed`
 }
 
 /** What a filtered suite's report says ran (#376): at least one test, or the reason none can be counted. */

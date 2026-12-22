@@ -111,10 +111,55 @@ test('explicit skipped counts take precedence over the step text a formatter pri
   expect(result.criteria[0]).toMatchObject({ outcome: 'unverified', reason: expect.stringContaining('1 step (1 skipped)') })
 })
 
-test('an unrelated program reporting zero steps keeps its failure (#463)', async () => {
-  const job = await suiteJob("console.log('0 steps'); process.exitCode = 1")
+test.each([
+  ['a silent exit', '', ''],
+  ['no steps', '0 steps', ''],
+  ['a driver error before any step', '', 'failed to start driver for private-fixture'],
+  ['a hook error on stdout', 'Before hook failed: browser unavailable', ''],
+  ['a skipped TAP test', 'ok 1 - login # SKIP missing driver', ''],
+])('a non-Cucumber wrapper with %s is unverified even against a proven base (#463)', async (_, stdout, stderr) => {
+  const job = await suiteJob(`process.stdout.write(${JSON.stringify(stdout)}); process.stderr.write(${JSON.stringify(stderr)}); process.exitCode = 1`)
+  job.profile = { inline: { ...profileWith('node suite.js', { values: ['private-fixture'] }), base: { criteria: 'all' } } }
+  const base = await suiteJob("console.log('1 step (1 passed)')")
+  const { result } = await runJob(job, { ...BOOT, base: { repoPath: base.repoPath } })
+  expect(result.criteria[0]).toMatchObject({ outcome: 'unverified', base: { outcome: 'proven' } })
+  expect(result.criteria[0]).not.toHaveProperty('regression')
+  const comment = renderComment(result)
+  expect(comment).toContain('could not verify (environment)')
+  expect(comment).not.toContain('private-fixture')
+  if (stderr) expect(comment).toContain('failed to start driver for [redacted]')
+  if (stdout) expect(comment).toContain(stdout)
+  expect(classifyMainRun(result, { entries: [], changes: [] })).toMatchObject({ findings: [], environment: { kind: 'environment' } })
+})
+
+test.each([
+  'not ok 1 - login rejected\n0 steps',
+  'AssertionError: missing dashboard',
+  '3 tests, 1 failed',
+])('a non-Cucumber suite that reports a test failure keeps its regression (#463) %s', async (message) => {
+  const job = await suiteJob(`console.error(${JSON.stringify(message)}); process.exitCode = 1`)
+  job.profile = { inline: { ...profileWith('node suite.js'), base: { criteria: 'all' } } }
+  const base = await suiteJob("console.log('ok 1 - login')")
+  const { result } = await runJob(job, { ...BOOT, base: { repoPath: base.repoPath } })
+  expect(result.criteria[0]).toMatchObject({ outcome: 'failed', regression: true, reason: expect.stringContaining('suite sign-in exited 1') })
+})
+
+test.each([
+  '<testcase name="sign-in"><failure/></testcase>',
+  JSON.stringify({ testResults: [{ assertionResults: [{ status: 'failed', fullName: 'sign-in' }] }] }),
+])('a non-Cucumber suite can demonstrate a test ran with a machine-readable report (#463) %s', async (report) => {
+  const job = await suiteJob(`console.log(${JSON.stringify(report)}); process.exitCode = 1`)
   const { result } = await runJob(job, BOOT)
-  expect(result.criteria[0]).toMatchObject({ outcome: 'failed', reason: expect.stringContaining('suite sign-in exited 1') })
+  expect(result.criteria[0]).toMatchObject({ outcome: 'failed' })
+})
+
+test('a command suite can fail an ordinary check without a step report (#463)', async () => {
+  const job = await suiteJob("console.error('file does not exist'); process.exitCode = 1")
+  const profile = profileWith('node suite.js')
+  profile.suites[0]!.kind = 'command'
+  job.profile = { inline: profile }
+  const { result } = await runJob(job, BOOT)
+  expect(result.criteria[0]).toMatchObject({ outcome: 'failed', reason: expect.stringContaining('file does not exist') })
 })
 
 test('a failed step still regresses even if another scenario ran nothing (#463)', async () => {
