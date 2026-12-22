@@ -4657,9 +4657,9 @@ function selectionVerdict(
 }
 
 /**
- * A Cucumber scenario may fail before its first step (#463). A step
- * summary works even through a wrapper. Without one, only a failing
- * Cucumber command is expected to have reported steps. Inspect the
+ * A Cucumber scenario may fail before its first step (#463). A scenario
+ * or step summary works even through a wrapper. Without either, only a
+ * failing Cucumber command is expected to have reported steps. Inspect the
  * declaration, never the filter a plan supplied. Check both streams and
  * all summaries so a skipped scenario cannot hide a real failure.
  */
@@ -4667,18 +4667,26 @@ function cucumberStepGap(command: string, ran: SuiteCheckOutcome): string | unde
   if (ran.outcome === 'unverified') return undefined
   let cucumber = /(?:^|[\s/])(?:qa-)?cucumber(?:-js|-junit|\.js)?(?:\s|$)/.test(command)
   let empty = false
+  let printedStep = false
   for (const stream of [ran.stdout, ran.stderr]) {
     for (const line of stream.replace(ANSI_CODES, '').split(/[\r\n]/)) {
-      if (/^0 scenarios?$/.test(line.trim())) cucumber = true
-      const summary = /^(\d+) steps?(?: \(([^)]+)\))?$/.exec(line.trim())
+      const text = line.trim()
+      // A verbose formatter may print the failing step and its assertion
+      // without a step count. Explicit skipped counts still take precedence.
+      if (/^(?:Given|When|Then|And|But)\s+\S/.test(text)) printedStep = true
+      const summary = /^(\d+) (scenario|step)s?(?: \(([^)]+)\))?$/.exec(text)
       if (summary === null) continue
-      const counts = summary[2] ?? ''
+      const counts = summary[3] ?? ''
+      if (summary[2] === 'scenario') {
+        if (summary[1] === '0' || /\b[1-9]\d* failed\b/.test(counts)) cucumber = true
+        continue
+      }
       if (/\b[1-9]\d* (?:passed|failed)\b/.test(counts)) return undefined
       if (/\b\d+ (?:skipped|pending|undefined|ambiguous)\b/.test(counts)) cucumber = true
       if (summary[1] === '0' || counts !== '') empty = true
     }
   }
-  if (!cucumber || (!empty && ran.outcome !== 'failed')) return undefined
+  if (!cucumber || (!empty && (printedStep || ran.outcome !== 'failed'))) return undefined
   return `Cucumber exited ${ran.code ?? 'unknown'} and no step passed or failed`
 }
 

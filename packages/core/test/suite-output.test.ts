@@ -98,6 +98,19 @@ test('a suite explicitly reporting only skipped steps proves nothing even on a z
   expect(result.criteria[0]).toMatchObject({ outcome: 'unverified', reason: expect.stringContaining('2 steps (2 skipped)') })
 })
 
+test.each(['1 scenario (1 failed)', '2 scenarios (2 failed)\n0 steps'])('a wrapper reporting failed scenarios without any exercised step is unverified (#463) %s', async (summary) => {
+  const job = await suiteJob(`console.log(${JSON.stringify(summary)}); process.exitCode = 1`)
+  const { result } = await runJob(job, BOOT)
+  expect(result.criteria[0]).toMatchObject({ outcome: 'unverified', reason: expect.stringContaining('no step passed or failed') })
+  expect(classifyMainRun(result, { entries: [], changes: [] })).toMatchObject({ findings: [], environment: { kind: 'environment' } })
+})
+
+test('explicit skipped counts take precedence over the step text a formatter printed (#463)', async () => {
+  const job = await suiteJob("console.log('  Given a user\\n1 scenario (1 failed)\\n1 step (1 skipped)'); process.exitCode = 1")
+  const { result } = await runJob(job, BOOT)
+  expect(result.criteria[0]).toMatchObject({ outcome: 'unverified', reason: expect.stringContaining('1 step (1 skipped)') })
+})
+
 test('an unrelated program reporting zero steps keeps its failure (#463)', async () => {
   const job = await suiteJob("console.log('0 steps'); process.exitCode = 1")
   const { result } = await runJob(job, BOOT)

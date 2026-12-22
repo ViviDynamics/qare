@@ -748,9 +748,10 @@ things hold:
   fails, JUnit can report a failed scenario even when every step was skipped.
   When the summary shows no step passed or failed, qare leaves the criterion
   unverified and shows the redacted output in the evidence comment. A
-  Cucumber command that exits unsuccessfully before printing its summary
-  gets the same treatment. A failed step still counts as a failure and
-  can show a regression against the base.
+  Cucumber command or failed scenario that reports no steps gets the
+  same treatment. A verbose formatter can show a failing step without
+  a count. A failed step still counts as a failure and can show a
+  regression against the base.
 
   A suite that runs your project's own tests can take a filter, so one
   criterion runs one test. `filter` names the placeholder of the command that
