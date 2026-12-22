@@ -4669,12 +4669,10 @@ function suiteStepGap(suite: ProfileSuite, ran: SuiteCheckOutcome): string | und
   let empty = false
   let printedStep = false
   let testResult = false
-  let wrote = false
   for (const stream of [ran.stdout, ran.stderr]) {
     for (const line of stream.replace(ANSI_CODES, '').split(/[\r\n]/)) {
       const text = line.trim()
       if (!text) continue
-      wrote = true
       // A verbose formatter may print the failing step and its assertion
       // without a step count. Explicit skipped counts still take precedence.
       if (/^(?:Given|When|Then|And|But)\s+\S/.test(text)) printedStep = true
@@ -4702,7 +4700,7 @@ function suiteStepGap(suite: ProfileSuite, ran: SuiteCheckOutcome): string | und
       // truncated stream cannot establish that no step ran. A command or
       // visual suite can report a failure without using steps at all.
       if (suite.report !== undefined || ran.stdoutTruncated || ran.stderrTruncated) return undefined
-      if (wrote && suite.kind !== 'flow') return undefined
+      if (suite.kind !== 'flow') return undefined
     }
     if (testResult || testNames('node-tap', ran.stdout)?.length || testNames('node-tap', ran.stderr)?.length) return undefined
     if (!empty && (testNames('junit-xml', ran.stdout)?.length || testNames('vitest-json', ran.stdout)?.length)) return undefined

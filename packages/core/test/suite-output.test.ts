@@ -153,13 +153,14 @@ test.each([
   expect(result.criteria[0]).toMatchObject({ outcome: 'failed' })
 })
 
-test('a command suite can fail an ordinary check without a step report (#463)', async () => {
-  const job = await suiteJob("console.error('file does not exist'); process.exitCode = 1")
+test.each(['', 'file does not exist'])('a command suite can fail an ordinary check without a step report (#463) %s', async (message) => {
+  const job = await suiteJob(`process.stderr.write(${JSON.stringify(message)}); process.exitCode = 1`)
   const profile = profileWith('node suite.js')
   profile.suites[0]!.kind = 'command'
   job.profile = { inline: profile }
   const { result } = await runJob(job, BOOT)
-  expect(result.criteria[0]).toMatchObject({ outcome: 'failed', reason: expect.stringContaining('file does not exist') })
+  expect(result.criteria[0]).toMatchObject({ outcome: 'failed', reason: expect.stringContaining('suite sign-in exited 1') })
+  if (message) expect(result.criteria[0]?.reason).toContain(message)
 })
 
 test('a failed step still regresses even if another scenario ran nothing (#463)', async () => {

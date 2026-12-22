@@ -748,10 +748,10 @@ things hold:
   the suite. A setup hook can fail a Cucumber scenario in JUnit even when
   every step was skipped. If no step ran, qare leaves the criterion
   unverified and shows the redacted output in the evidence comment.
-  A silent failure or a failed flow with no step or test result gets the
-  same treatment. A failed step or test still counts as a failure and can
-  show a regression against the base. For a runner that reports only an
-  exit code, use a command check when the exit code itself is the assertion.
+  A flow suite that exits non-zero without reporting a step or test gets
+  the same treatment. A failed step or test can still show a regression
+  against the base. When the exit code itself is the assertion, use
+  `kind: command`. A command suite can fail silently.
 
   A suite that runs your project's own tests can take a filter, so one
   criterion runs one test. `filter` names the placeholder of the command that
