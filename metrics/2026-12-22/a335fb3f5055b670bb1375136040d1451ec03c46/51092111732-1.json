@@ -1,0 +1,113 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-22T15:21:28.171Z",
+  "runId": "pr-562",
+  "startedAt": "2026-12-22T15:17:59.248Z",
+  "finishedAt": "2026-12-22T15:19:18.535Z",
+  "wallMs": 79287,
+  "verdict": "failed",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-20701150613186f3",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-2ecb062539fcc824",
+        "outcome": "unverified",
+        "reason": "verifier: The three checks cover one linked issue at a time. None exercises several linked issues where one states criteria and another states none, so the 'any issue has criteria' precedence rule is shown only for a single issue. The PR-fallback path is covered for no linked issue and for one issue with no criteria, but not for mixed linked issues."
+      },
+      {
+        "id": "c-bcc9607b3dfd07d5",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-5e363b6db493d317",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-e8ce9f08a55db325",
+        "outcome": "unverified",
+        "reason": "verifier: The quickstart half is only partly shown. Check 2 is a grep for 'Acceptance criteria' in docs/quickstart.md, and it matches only the heading at line 73. Nothing in the evidence shows the fenced, copyable example under that heading. Check 3 shows the 'push a commit ... fresh run' sentence at line 84, so the fresh-run explanation is covered. The job-summary half rests on filtered vitest runs (checks 0 and 1) that passed. Their names suggest the source is identified, but the assertion bodies are not in the evidence."
+      },
+      {
+        "id": "c-6ef17476f6faa94f",
+        "outcome": "unverified",
+        "reason": "verifier: The criterion is general: any suite run that exits non-zero with no step passed or failed is unverified, never failed. The diff scopes the rule to Cucumber. `cucumberStepGap` returns no gap unless the declared command names Cucumber (or a Cucumber summary appears). A non-Cucumber suite that exits 1 with no step report therefore stays `failed`. The diff's own test 'an unrelated program reporting zero steps keeps its failure (#463)' asserts this. The proving evidence (the three selected tests) only exercises Cucumber-named commands, so the generic case is not shown."
+      },
+      {
+        "id": "c-ac53c675d066fcb3",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-c0ec15ad5f10dba4",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-3aedfb298445bf54",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it: The installed wheel and its checksum are only observable after images/core/Dockerfile is built with docker, and the derived images are built FROM it. This run has no docker CLI, and its only build is the unit-test workspace, which does not contain the image. The existing images-family test is a node --test file under examples/test, which does not run here. No declared check can observe the installed wheel from this pull request run."
+      },
+      {
+        "id": "c-5b9ed430a9a9bfe0",
+        "outcome": "failed"
+      },
+      {
+        "id": "c-7a16853065d21608",
+        "outcome": "unverified",
+        "reason": "verifier: The evidence is one grep of docs/images.md for 2026.12.3 (command.json, stdout.txt). It shows the runtime documentation names the installed version, but nothing shows the existing contract checks pass: no test, nare-compat or contract run is recorded. Nothing shows that all retry policy stays in nare either: the diff adds a 524 retry case to scripts/nare-compat.mjs and a docs note about nare's retry, but no run of that script or review of qare's own retry code is in the evidence. The stderr file is empty and does not cover either point."
+      }
+    ],
+    "counts": {
+      "proven": 5,
+      "unverified": 5,
+      "failed": 1
+    }
+  },
+  "qareVersion": "2026.12.52",
+  "model": {
+    "plan": {
+      "inputTokens": 795131,
+      "outputTokens": 23616
+    },
+    "judge": {
+      "inputTokens": 950048,
+      "outputTokens": 20083
+    }
+  },
+  "context": {
+    "pr": 562
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-22T15:11:36Z",
+      "completedAt": "2026-12-22T15:13:08Z",
+      "wallMs": 92000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-22T15:13:13Z",
+      "completedAt": "2026-12-22T15:13:37Z",
+      "wallMs": 24000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-22T15:13:44Z",
+      "completedAt": "2026-12-22T15:16:36Z",
+      "wallMs": 172000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-22T15:16:42Z",
+      "completedAt": "2026-12-22T15:19:28Z",
+      "wallMs": 166000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-22T15:19:35Z",
+      "completedAt": "2026-12-22T15:21:31Z",
+      "wallMs": 116000
+    }
+  ]
+}
