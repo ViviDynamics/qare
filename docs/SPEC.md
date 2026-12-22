@@ -2238,7 +2238,11 @@ first, as its own step: `docker compose build` under the run's project, every
 service of the stack since every one starts (#510), bounded by `app.boot.build.timeout` (a duration,
 `15m` when the profile names none). `app.health.timeout` then times the boot
 alone, the `up` and the health probe, and can say what a boot needs rather
-than what a build might. A build that exits non-zero or outlives its bound is
+than what a build might. If Docker ends the build with a writer lock marked
+unavailable, the run tries the same build once more with only the time left
+on the original clock (#563). On failure the log keeps both attempts. The
+summary skips long mount paths to show the lock itself. A build that still
+exits non-zero, fails for another reason or outlives its bound is
 `blocked`, naming the build (`compose build exited 1`, `compose build exceeded
 its bound of 15m (app.boot.build.timeout)`) and never the health check, with
 what the build wrote as `provision.log`; nothing was started, so nothing is

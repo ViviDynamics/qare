@@ -425,3 +425,94 @@ test('a build that fails is the failed build: nothing is started after it (#241)
   // No second build, and no up for the failure to hide in.
   expect(composeArgs).toEqual([BUILD])
 })
+
+// A pair of nested mount diagnostics used to push the writer lock itself
+// past the end of the failure summary (#563).
+const mount = 'mount callback failed on /var/lib/docker/containerd/daemon/tmpmounts/containerd-mount123456789: '
+const writerLock = `target app: failed to solve: ${mount.repeat(2)}failed to open writer: ref moby/1/example locked for 8.1ms (since 2026-01-01 00:00:00 +0000 UTC m=+1.5): unavailable`
+
+test('a Docker writer lock retries the same build within its original deadline (#563)', async () => {
+  const profile = await profileWith({ app: { boot: { build: { timeout: '5s' } } } })
+  const calls: { args: string[]; timeout: number; env?: Record<string, string> }[] = []
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
+  try {
+    const outcome = await bootApp(profile, {
+      runCompose: async (args, timeout, env) => {
+        calls.push({ args, timeout, env })
+        if (calls.length === 1) {
+          clock.mockReturnValue(3000)
+          return { code: 1, stdout: '', stderr: `#7 exporting layers\n\u001b[31m${writerLock}\u001b[0m\r\n` }
+        }
+        return { code: 0, stdout: '', stderr: '' }
+      },
+      probe: async () => ({ ok: true }),
+    })
+    expect(outcome.kind).toBe('up')
+    expect(calls.map((call) => call.args)).toEqual([BUILD, BUILD, UP, REST])
+    expect(calls[0]?.timeout).toBe(5000)
+    expect(calls[1]).toEqual({ ...calls[0], timeout: 3000 })
+  } finally {
+    clock.mockRestore()
+  }
+})
+
+test('a persistent lock blocks after two builds and keeps the cause and both outputs (#563)', async () => {
+  const calls: string[][] = []
+  const outcome = await bootApp(await profileWith({}), {
+    runCompose: async (args) => {
+      calls.push(args)
+      return { code: 1, stdout: `export ${calls.length}\n`, stderr: writerLock }
+    },
+  })
+  expect(outcome.kind).toBe('blocked')
+  expect(calls).toEqual([BUILD, BUILD])
+  expect(outcome.logs).toContain(`export 1\n${writerLock}`)
+  expect(outcome.logs).toContain(`export 2\n${writerLock}`)
+  expect(outcome.reason).toContain('failed to open writer')
+  expect(outcome.reason).toContain('locked for 8.1ms')
+  expect(outcome.reason).toContain('unavailable')
+})
+
+test.each([
+  { code: 1, stdout: writerLock, stderr: '' },
+  { code: 1, stdout: '', stderr: `#3 0.123 ${writerLock}` },
+  { code: 1, stdout: '', stderr: `${writerLock}\nfailed to solve: disk full` },
+  { code: 1, stdout: '', stderr: writerLock.replace('unavailable', 'permission denied') },
+  { code: -1, stdout: '', stderr: writerLock },
+])('a cancelled build or a lock outside the terminal Docker error never retries, case %# (#563)', async (failure) => {
+  const runCompose = vi.fn(async () => failure)
+  const outcome = await bootApp(await profileWith({}), { runCompose })
+  expect(outcome.kind).toBe('blocked')
+  expect(runCompose).toHaveBeenCalledTimes(1)
+})
+
+test('a writer lock at the deadline cannot start another build (#563)', async () => {
+  const profile = await profileWith({ app: { boot: { build: { timeout: '5s' } } } })
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
+  try {
+    const runCompose = vi.fn(async () => {
+      clock.mockReturnValue(6000)
+      return { code: 1, stdout: '', stderr: writerLock }
+    })
+    const outcome = await bootApp(profile, { runCompose })
+    expect(outcome.kind).toBe('blocked')
+    expect(outcome.reason).toContain('compose build exceeded its bound')
+    expect(runCompose).toHaveBeenCalledTimes(1)
+  } finally {
+    clock.mockRestore()
+  }
+})
+
+test('a different error on the second build is the reason, with both attempts in evidence (#563)', async () => {
+  const runCompose = vi.fn()
+    .mockResolvedValueOnce({ code: 1, stdout: '', stderr: writerLock })
+    .mockResolvedValueOnce({ code: 17, stdout: '', stderr: 'failed to solve: disk full' })
+  const outcome = await bootApp(await profileWith({}), { runCompose })
+  expect(runCompose).toHaveBeenCalledTimes(2)
+  expect(outcome.kind).toBe('blocked')
+  expect(outcome.reason).toContain('compose build exited 17')
+  expect(outcome.reason).toContain('disk full')
+  expect(outcome.reason).not.toContain('locked for')
+  expect(outcome.logs).toContain(writerLock)
+  expect(outcome.logs).toContain('disk full')
+})
