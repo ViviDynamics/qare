@@ -1,0 +1,109 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-22T16:23:55.728Z",
+  "runId": "pr-562",
+  "startedAt": "2026-12-22T16:18:56.663Z",
+  "finishedAt": "2026-12-22T16:21:44.809Z",
+  "wallMs": 168146,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-20701150613186f3",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-2ecb062539fcc824",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-bcc9607b3dfd07d5",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-5e363b6db493d317",
+        "outcome": "unverified",
+        "reason": "verifier: The evidence shows the neutral skip message, the 'Acceptance criteria' example and criteria=none, but nothing shows that the skip starts no model call or creates no passing evidence. The vitest test asserts criteria.json is absent and the notice text, but never checks that later plan/execute/judge jobs are skipped. Check 1's outbound.json shows no network reach, but that is a script, not the pipeline's job graph, so the model-call and passing-evidence halves of the criterion are unshown."
+      },
+      {
+        "id": "c-e8ce9f08a55db325",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-6ef17476f6faa94f",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-ac53c675d066fcb3",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-c0ec15ad5f10dba4",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-3aedfb298445bf54",
+        "outcome": "unverified",
+        "reason": "verifier: The evidence does not show the core image installing the wheel. scripts/nare-install.mjs replays the Dockerfile's install line offline with a file URL and a temporary PIP_TARGET, so no core image is built or run. For the derived images, it only greps each flavour's Dockerfile for `FROM $QARE_IMAGE` and finds no reinstall. Nothing in stdout.txt or command.json shows a derived image's installed nare. The in-image check that would show it is the CI images job, which is not in this evidence."
+      },
+      {
+        "id": "c-5b9ed430a9a9bfe0",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-7a16853065d21608",
+        "outcome": "proven"
+      }
+    ],
+    "counts": {
+      "proven": 9,
+      "unverified": 2
+    }
+  },
+  "qareVersion": "2026.12.52",
+  "model": {
+    "plan": {
+      "inputTokens": 705739,
+      "outputTokens": 17969
+    },
+    "judge": {
+      "inputTokens": 1304259,
+      "outputTokens": 17978
+    }
+  },
+  "context": {
+    "pr": 562
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-22T16:12:37Z",
+      "completedAt": "2026-12-22T16:13:59Z",
+      "wallMs": 82000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-22T16:14:06Z",
+      "completedAt": "2026-12-22T16:14:39Z",
+      "wallMs": 33000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-22T16:14:45Z",
+      "completedAt": "2026-12-22T16:17:03Z",
+      "wallMs": 138000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-22T16:17:26Z",
+      "completedAt": "2026-12-22T16:21:57Z",
+      "wallMs": 271000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-22T16:22:03Z",
+      "completedAt": "2026-12-22T16:23:58Z",
+      "wallMs": 115000
+    }
+  ]
+}
