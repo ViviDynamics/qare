@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { expect, test } from 'vitest'
 import { parse } from 'yaml'
 import { INIT_DEFAULT_MODEL, INIT_MODEL_SECRET, PIPELINE_WORKFLOW, VERSION, callerWorkflow } from '@qare/core'
+import { evaluate } from './actions-expression.js'
 
 // #145: the pipeline ships as a reusable workflow, and a repository calls it
 // in about ten lines. These tests hold the two sides together: what the
@@ -49,6 +50,27 @@ function load(path: string): Workflow {
 }
 
 const pipeline = load(PIPELINE)
+test('generated caller runs on description edits, open, reopen and synchronize but ignores title-only edits', () => {
+  const caller = parse(callerWorkflow({ model: 'test' }))
+  const dispatch = (action: string, changes?: object) => {
+    const event = { action, changes, pull_request: { number: 7, head: { sha: 'a'.repeat(40) } } }
+    const context = { github: { event, event_name: 'pull_request', run_id: 82, ref: 'refs/pull/7/merge' } }
+    expect(caller.on.pull_request.types).toContain(action)
+    const run = evaluate(caller.jobs.qare.if, context)
+    const group = caller.concurrency.group.replace(/\$\{\{.*\}\}/, (expr: string) => evaluate(expr, context))
+    return { run, group }
+  }
+  const opened = dispatch('opened')
+  expect(opened.run).toBe('true')
+  expect(dispatch('reopened')).toEqual(opened)
+  expect(dispatch('synchronize')).toEqual(opened)
+  expect(dispatch('edited', { body: { from: null } })).toEqual(opened)
+  expect(dispatch('edited', { body: { from: 'Draft' }, title: { from: 'Old title' } })).toEqual(opened)
+  const title = dispatch('edited', { title: { from: 'Draft' } })
+  expect(title.run).toBe('false')
+  expect(title.group).not.toBe(opened.group)
+})
+
 const call = pipeline.on.workflow_call as { inputs: Record<string, Input>; secrets: Record<string, { required?: boolean }> }
 const version = (JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')) as { version: string }).version
 
