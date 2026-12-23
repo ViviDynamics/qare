@@ -80,15 +80,16 @@ with its number. qare uses the linked issues' criteria first. If there
 are none, it reads the PR description.
 
 Keep the list outside code blocks and HTML comments. An empty section
-or text on the label's line stops collection. After editing the issue
-or description, push a commit to start a fresh run.
+or text on the label's line stops collection. Saving an edit to the PR description starts a fresh run
+with the generated workflow. If you only edited an issue or your workflow
+does not subscribe to PR edits, push a commit to start a fresh run.
 
 ## 4. Read the evidence comment
 
 The PR comment shows each criterion's verdict (proven, failed or unverified),
 reason, evidence links and the run's token usage. With no criteria, the
-workflow can finish green without checking the change. The run summary
-explains the skip and shows how to request a check.
+workflow can finish green without checking the change. The run summary and, on writable PRs, the
+QARE comment explain the skip and show how to request a check.
 
 ## Next
 

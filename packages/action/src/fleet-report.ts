@@ -12,7 +12,9 @@ import {
   fleetSummaryDraft,
   inFleetWindow,
   isUnread,
+  mainPassesPath,
   parseLedgerDocument,
+  parseMainPasses,
   parseSweepConfig,
   renderFleetReport,
 } from '@qare/core'
@@ -66,26 +68,43 @@ function reason(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).replace(/[\r\n]+/g, ' ').slice(0, 300)
 }
 
-async function readLedger(client: GitHubClient, config: FleetRepositoryConfig, now: Date): Promise<FleetLedger | 'absent' | Unread> {
+type AssetsHead = string | undefined | Unread
+
+async function readLedger(client: GitHubClient, config: FleetRepositoryConfig, now: Date, assets: AssetsHead): Promise<FleetLedger | 'absent' | Unread> {
   try {
     // A file that is not there and a branch that is not there both answer
     // 404. Only the first is a repository with no ledger.
-    if ((await client.getBranchHead(config.branch)) === undefined) return { unread: `the branch ${config.branch} was not found, so its ledger cannot be read` }
-    const text = await client.getContents(`${config.ledger}/${LEDGER_FILE}`, config.branch)
+    const head = await client.getBranchHead(config.branch)
+    if (head === undefined) return { unread: `the branch ${config.branch} was not found, so its ledger cannot be read` }
+    const text = await client.getContents(`${config.ledger}/${LEDGER_FILE}`, head)
     if (text === undefined) return 'absent'
     const document = parseLedgerDocument(JSON.parse(text.toString('utf8')))
     // The repository's own thresholds for what is stale, when it sets any.
-    const sweep = await client.getContents(`${config.ledger}/sweep.json`, config.branch)
+    const sweep = await client.getContents(`${config.ledger}/sweep.json`, head)
     const thresholds: SweepConfig = sweep === undefined ? { default: { staleAfter: DEFAULT_STALE_AFTER } } : parseSweepConfig(JSON.parse(sweep.toString('utf8')))
-    return fleetLedger(classifySweep(document.entries, document.changes, thresholds, { now }))
+    // Main records passes outside the ledger. Apply the same entry digest and
+    // expiration rules as sweep. A missing record is normal before the first pass.
+    if (isUnread(assets)) return assets
+    const path = mainPassesPath(config.ledger)
+    const raw = assets === undefined ? undefined : await client.getContents(path, assets)
+    let passes
+    if (raw !== undefined) {
+      try {
+        passes = parseMainPasses(raw.toString('utf8'))
+      } catch {
+        // A parser error can quote private contents on the shared page.
+        return { unread: `invalid record of main passes at ${path}` }
+      }
+    }
+    return fleetLedger(classifySweep(document.entries, document.changes, thresholds, { now, ...(passes && { passes }) }))
   } catch (error) {
     return { unread: reason(error) }
   }
 }
 
 /** Every run record's path on `qa-assets`; none when the branch is not there, since no run has recorded one. */
-async function listRecords(client: GitHubClient): Promise<string[]> {
-  const head = await client.getBranchHead(ASSETS_BRANCH)
+async function listRecords(client: GitHubClient, head: AssetsHead): Promise<string[] | Unread> {
+  if (isUnread(head)) return head
   if (head === undefined) return []
   return (await client.listTreePaths(await client.getCommitTree(head))).filter((path) => path.startsWith(METRICS_PREFIX) && path.endsWith('.json'))
 }
@@ -99,12 +118,13 @@ function dayOf(path: string): string {
  * One repository's records, each read once however many parts of the report
  * use it. A record that is not one, or not there, is undefined.
  */
-function recordReader(client: GitHubClient): (path: string) => Promise<FleetRun | undefined> {
+function recordReader(client: GitHubClient, head: AssetsHead): (path: string) => Promise<FleetRun | undefined> {
   const read = new Map<string, Promise<FleetRun | undefined>>()
   return (path) => {
+    if (typeof head !== 'string') return Promise.resolve(undefined)
     let pending = read.get(path)
     if (pending === undefined) {
-      pending = client.getContents(path, ASSETS_BRANCH).then((content) => {
+      pending = client.getContents(path, head).then((content) => {
         try {
           return content === undefined ? undefined : fleetRunOf(JSON.parse(content.toString('utf8')))
         } catch {
@@ -235,15 +255,17 @@ export async function readFleetRepository(
   }
   const rated = opts.window !== undefined
   if (!visible) return { repository: config.repository, ledger: { unread: why }, runs: { unread: why }, issues: { unread: why }, ...(rated ? { rate: { unread: why } } : {}) }
-  const ledger = await readLedger(client, config, opts.now)
+  // Pin one snapshot across pass records, the metrics tree and its contents.
+  const assets = await client.getBranchHead(ASSETS_BRANCH).catch((error: unknown) => ({ unread: reason(error) }))
+  const ledger = await readLedger(client, config, opts.now, assets)
   // The records are listed once: the latest runs and the rate both read from them.
   let records: string[] | Unread
   try {
-    records = await listRecords(client)
+    records = await listRecords(client, assets)
   } catch (error) {
     records = { unread: reason(error) }
   }
-  const readRecord = recordReader(client)
+  const readRecord = recordReader(client, assets)
   const runs = isUnread(records) ? records : await readRuns(records, readRecord, opts.runs)
   const rate = opts.window === undefined ? undefined : isUnread(records) ? records : await readRate(records, readRecord, opts.window, opts.target)
   return { repository: config.repository, ledger, runs, issues: await readIssues(client), ...(rate === undefined ? {} : { rate }) }

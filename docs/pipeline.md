@@ -15,9 +15,10 @@ An issue that cannot be fetched or a malformed criteria section stops
 collection. A PR cannot replace criteria from an issue.
 
 The job summary identifies the source. When neither source supplies criteria,
-collect explains how to add them and skips verification without calling a
-model. The workflow can finish green without a verdict. Push a commit to
-trigger a new run after adding criteria.
+QARE explains the skip in the run summary. On same-repository pull requests
+with a writable token it also updates the QARE comment with an example. A skip
+calls no model and publishes no verdict check. A later run replaces the notice.
+Forks and Dependabot runs keep the summary only.
 
 Keep the workflow and its image on the same release. If an older image
 only reads issues, collect warns that PR criteria could not be checked.
@@ -36,19 +37,17 @@ Save this as `.github/workflows/qare.yml`:
 name: QARE
 on:
   pull_request:
+    types: [opened, reopened, synchronize, edited]
 concurrency:
-  group: qare-${{ github.event.pull_request.number || github.ref }}
+  group: qare-${{ github.event.action == 'edited' && github.event.changes.body == null && format('metadata-{0}', github.run_id) || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
   qare:
-    permissions:
-      actions: read
-      checks: write
-      contents: write
-      issues: write
-      pull-requests: write
+    if: github.event.action != 'edited' || github.event.changes.body != null
+    permissions: { actions: read, checks: write, contents: write, issues: write, pull-requests: write }
     uses: ViviDynamics/qare/.github/workflows/pipeline.yml@2026.10.53
     with:
+      qare-ref: '2026.10.53'
       nare-model: gpt-4.1-mini
     secrets:
       model-key: ${{ secrets.OPENAI_API_KEY }}
@@ -72,16 +71,18 @@ re-queue refused pull requests when they merge, says so in the same place:
 name: QARE
 on:
   pull_request:
+    types: [opened, reopened, synchronize, edited]
   push:
     branches: [main]
     paths: ['services/web/qa/**']
   issue_comment:
     types: [created]
 concurrency:
-  group: qare-${{ github.event.comment.id || github.ref }}
+  group: qare-${{ github.event.action == 'edited' && github.event.changes.body == null && format('metadata-{0}', github.run_id) || github.event.comment.id || github.ref }}
   cancel-in-progress: true
 jobs:
   qare:
+    if: github.event.action != 'edited' || github.event.changes.body != null
     permissions:
       actions: read
       checks: write
@@ -90,6 +91,7 @@ jobs:
       pull-requests: write
     uses: ViviDynamics/qare/.github/workflows/pipeline.yml@2026.10.53
     with:
+      qare-ref: '2026.10.53'
       runs-on: '["self-hosted", "linux", "x64"]'
       profile: services/web/qa
       nare-base-url: https://llm.example.com/v1
@@ -217,7 +219,7 @@ so use the separate base and head check evidence for revision-specific claims.
 | `main-lane` | empty | `true` runs the main lane: on a push to your default branch, on a schedule or on a manual run, the pipeline boots the app, runs the suites the ledger records for its active criteria, judges them, and hands the result to `main-findings`. Empty, none of it runs. See "Findings on main". |
 | `main-lane-dry-run` | `true` | Whether the main lane only says what it would file. Anything but `false` is a dry run: it reads, prints the issues it would open and whom it would mention, and writes nothing. |
 | `main-lane-record-passes` | empty | `true` has the main lane record what each run proved, in `passes/main.json` on the `qa-assets` branch, so that a later failure is a `qa-regression` traced to the changes since. Anything else records nothing, and so does a dry run. See "Regressions" under "Findings on main". |
-| `qare-ref` | the release | The qare revision the pipeline runs. It defaults to the release the workflow file ships in. Leave it alone and pin the release in `uses:`. |
+| `qare-ref` | last stamped release | Pass the same release tag as in `uses:` to select the matching runtime. |
 
 ## Defaults for real repositories
 
@@ -1632,6 +1634,7 @@ jobs:
       pull-requests: write
     uses: ViviDynamics/qare/.github/workflows/pipeline.yml@2026.10.53
     with:
+      qare-ref: '2026.10.53'
       nare-model: gpt-4.1-mini
       artefacts: qare-artefacts
     secrets:
@@ -2028,6 +2031,7 @@ jobs:
       pull-requests: write
     uses: ViviDynamics/qare/.github/workflows/pipeline.yml@2026.10.53
     with:
+      qare-ref: '2026.10.53'
       nare-model: gpt-4.1-mini
       main-lane: 'true'
     secrets:
@@ -2263,7 +2267,8 @@ What it reads from each listed repository, and writes nothing there:
 
 | Read | From | Becomes |
 | --- | --- | --- |
-| The ledger | `<ledger>/ledger.json` on the branch the config names, with `<ledger>/sweep.json` for the repository's own stale thresholds | ledger size, how many criteria the ledger records as verified and current (coverage), which are stale, how many were never verified |
+| The ledger | `<ledger>/ledger.json` on the branch the config names, with `<ledger>/sweep.json` for the repository's own stale thresholds | ledger size, coverage, stale criteria and unverified criteria |
+| Main passes | `passes/main.json` on `qa-assets`, or `passes/profiles/<ledger>/main.json` for a custom profile | current evidence for matching entries |
 | Run records | `metrics/**.json` on the `qa-assets` branch (#51) | the latest runs, newest first: verdict, pull request, how the criteria came out; with a window, the proven-or-failed rate over it (#465) |
 | Issues qare filed | open issues labelled `qa-regression`, `qa-environment`, `qa-failure` (#154), read from the issue listing so one filed a moment ago is there | open regressions and the rest, by number and title |
 
@@ -2424,12 +2429,14 @@ does not parse, a run record among the newest that is not one (it may be the
 latest run, so no older run stands in for it), a listing GitHub cut short,
 and a day with more run records than the report reads.
 
-**Coverage is the ledger's record, not the last run's word.** The report
-reads the ledger and nothing of a repository's last held result, so it does
-not know which criteria are quarantined or refused right now and reports
-neither. A criterion the ledger records as verified counts as such even when
-its last run refused it; the repository's own standing report (#49) shows
-those.
+**Coverage** uses the same verification history and recorded main passes
+as the standing report. A pass must still match the wording, proof and checks
+of an active criterion. The repository's stale thresholds apply. A missing
+pass file leaves the ledger history in effect. An invalid file makes coverage
+unreadable. The report pins each branch to a commit during the read.
+
+Only the repository's standing report reads the last held result. Check it
+for quarantined or refused criteria that may still have a current pass.
 
 Two things are published:
 
@@ -2456,7 +2463,16 @@ installed instead of listing them.
 
 ## Triggers
 
-The triggers are yours. `pull_request` runs the pipeline. A `push` to your
+The caller generated by `qare init` runs on opening, reopening, pushing a
+commit and editing the PR description. Any description edit may change
+linked issues or criteria and can start a new model run. The caller gives
+title-only edits a separate concurrency group and skips their jobs so
+they cannot cancel a run. To upgrade an existing caller, copy the
+`pull_request.types`, `concurrency` and job `if` settings above, preserving
+any other event handlers and guards. A change to a linked issue alone
+does not emit a PR edit. Push a commit to pick up that change.
+
+A `push` to your
 default branch, filtered to the profile's path, runs requeue alone: it posts
 `/qa` on pull requests that were refused for want of a stub the push just
 merged. Leave the push trigger out if you do not use stubs. Filter pushes to
@@ -2472,24 +2488,11 @@ two calls in one run would overwrite each other.
 
 ## Upgrading
 
-Change the tag in `uses:`. That one line moves the pipeline, the qare the
-token-only jobs build, and the images plan, execute and judge pull, to the
-same release, because each release's `pipeline.yml` pins that release.
-
-Pin a release tag, never `main` and never a commit: `main` carries a
-pipeline that is ahead of the qare its pin names.
-
-Not every release tag can pin itself. qare tags every green merge to its
-default branch, and when a merge did not bump the version the tag is
-computed: its `pipeline.yml` still names the last stamped release as the
-default of `qare-ref`. The release notes of a stamped release match the
-version in its `package.json`; a computed one's do not. To run a computed
-release, name it twice: pin it in `uses:`, and pass the same tag as the
-`qare-ref` input.
-
-With `qare-ref` a release tag, the pipeline builds that release's source and
-pulls the images published under that tag. Left out on a computed release,
-the pipeline runs the stamped release before it.
+Use the same release tag in `uses:` and `with.qare-ref`. The first selects
+the workflow. The second selects the source for token-only jobs and the
+images for planning, execution and judging. Tags computed after a merge
+retain the last stamped default in `pipeline.yml`, which can be much older
+than the release. The generated caller sets both pins.
 
 With `qare-ref` a commit, as qare's own workflow passes its base revision
 (#360), the images are those of the newest published release that commit

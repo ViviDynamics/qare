@@ -305,6 +305,9 @@ test('judge posts the evidence with the token alone, linking only to the uploade
   const start = judge.indexOf('- name: Post the evidence')
   const step = judge.slice(start, judge.indexOf('- name:', start + 1))
   expect(step).toContain('post-evidence')
+  expect(step).toContain('QARE_PR_BODY: ${{ github.event.pull_request.body }}')
+  expect(step).toContain('-e QARE_PR_BODY')
+  expect(step).toMatch(/## QARE run superseded[\s\S]*exit 0[\s\S]*echo "posted=true"/)
   expect(step).toContain('--result judged/judged-result.json')
   expect(step).toContain('--evidence evidence')
   expect(step).toContain('secrets.GITHUB_TOKEN')
@@ -743,11 +746,21 @@ test('release refuses to publish a tag that is not on the default branch (#194)'
 // not install, an image that will not pull) evaluated nothing, yet left the
 // pull request a red job that read like the project failing. A report job
 // says so where the verdict would have been.
+test('the report job posts a skip only for an explicit empty collection with write access and no failure', () => {
+  const report = section('report')
+  expect(report).toContain("needs.collect.result == 'success' && needs.collect.outputs.criteria == 'none'")
+  expect(report).toContain("github.actor != 'dependabot[bot]'")
+  expect(report).toContain("github.event.pull_request.head.repo.full_name == github.repository")
+  expect(report).toContain("!cancelled()")
+  expect(report).toContain("REPORT_SKIP: ${{ needs.collect.outputs.criteria == 'none' && !contains(needs.*.result, 'failure') }}")
+  expect(report).toContain('QARE_PR_BODY: ${{ github.event.pull_request.body }}')
+  expect(report).toMatch(/if \[ "\$REPORT_SKIP" = "true" \]; then[^]*report-skip --pr "\$PR_NUMBER" --sha "\$HEAD_SHA"[^]*exit 0[^]*report-failure/)
+})
+
 test('a report job explains a pipeline that published no verdict', () => {
   const report = section('report')
   expect(report).toContain('needs: [collect, plan, execute, judge, publish]')
-  // Only when something failed and judge did not publish a verdict, and only
-  // on a pull request from this repository: a fork's token cannot comment.
+  // Failure and skip notices can only go on a pull request from this repository.
   expect(report).toContain('always()')
   expect(report).toContain("github.event_name == 'pull_request'")
   expect(report).toContain('github.event.pull_request.head.repo.full_name == github.repository')

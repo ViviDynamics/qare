@@ -208,6 +208,16 @@ development:
 - A package's behaviour: its vitest tests, run with the unit-test command and filtered to the behaviour, or its executable source self-check when one is declared for it.
 - The CLI's behaviour: the CLI's own vitest tests, which drive its main with fixtures, run with the unit-test command.
 - The pipeline contract: the workflow's structural tests, run with the unit-test command.
+- For description and title edits, `packages/cli/test/pipeline-caller.test.ts`
+  evaluates the generated caller's conditions against events. Use the pattern
+  `generated.caller.runs.*`. For empty collection through the skip notice
+  and its replacement, `packages/cli/test/pipeline-summaries.test.ts`
+  runs the workflow steps against a local GitHub API with `empty.collect.reaches.*`.
+  The generated file is also parsed in packages/core/test/init.test.ts.
+- The action package exercises its GitHub API adapter with a local fake.
+  Use packages/action/test/fleet-report.test.ts for current passes and stale
+  entries and packages/action/test/identity-commands.test.ts for skip notices
+  followed by a verdict on the same pull request.
 - A flow against a running site: the kind this profile's target covers.
 
 What a self-run can and cannot show. The executing job runs the published

@@ -28,6 +28,7 @@ name: QARE
 on:
   workflow_dispatch:
   pull_request:
+    types: [opened, reopened, synchronize, edited]
   push:
     branches: [main]
     paths: ['.qa/**']
@@ -47,7 +48,8 @@ permissions:
 # not cancel the requeue of a push to main, nor be cancelled by the next
 # comment. The advisory job serialises itself per pull request.
 concurrency:
-  group: qare-${{ github.event.comment.id || github.ref }}
+  # A title edit must not replace a queued run or cancel one in progress.
+  group: qare-${{ github.event.action == 'edited' && github.event.changes.body == null && format('metadata-{0}', github.run_id) || github.event.comment.id || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -62,7 +64,7 @@ jobs:
   # repository. A pull request whose workspace does not build fails this job,
   # and its QARE run still goes ahead with no build handed over.
   build:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.body != null)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -117,7 +119,7 @@ jobs:
     # After the build, whatever became of it: a pull request whose workspace
     # did not build is still checked, with no build handed over (#523).
     needs: build
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event.action != 'edited' || github.event.changes.body != null) }}
     # The ceiling for the called jobs, each of which declares only what it
     # needs: judge writes the qa-assets branch, the check run and the comment,
     # report reads the run's jobs, and execute holds contents: read alone.

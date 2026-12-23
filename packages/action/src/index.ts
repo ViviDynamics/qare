@@ -8,7 +8,7 @@ import { GitHubClient, GitHubClientError } from './github.js'
 import { GitHubQaAssetsPusher, QA_ASSETS_BRANCH } from './qa-assets.js'
 import { fileRefusalStubs, GitHubStubIssuePoster } from './stub-issues.js'
 import { requeueUnblocked, stubDiffArgs, stubKeysFromDiffText } from './requeue.js'
-import { GitHubEvidencePoster, loadPlannerDiffExcluded, postEvidence } from './post-evidence.js'
+import { GitHubEvidencePoster, attemptMarker, loadPlannerDiffExcluded, postEvidence } from './post-evidence.js'
 import { deliverIngest, IngestDeliveryError } from './ingest-deliver.js'
 import { loadQuestions, postQuestions } from './post-questions.js'
 import { parseSweepPayload, publishSweep } from './sweep-report.js'
@@ -59,6 +59,7 @@ export async function main(argv: string[], out: Writer = process.stdout, err: Wr
     if (command === 'post-questions') return await postQuestionsCommand(rest, out)
     if (command === 'sweep-report') return await sweepReportCommand(rest, out)
     if (command === 'report-failure') return await reportFailureCommand(rest, out)
+    if (command === 'report-skip') return await reportSkipCommand(rest, out)
     if (command === 'advisory-context') return await advisoryContextCommand(rest, out)
     if (command === 'advisory-replies') return await advisoryRepliesCommand(rest, out)
     if (command === 'main-findings') return await mainFindingsCommand(rest, out)
@@ -69,7 +70,7 @@ export async function main(argv: string[], out: Writer = process.stdout, err: Wr
   }
   entry(out)
   if (command !== undefined) {
-    err.write(`unknown command ${JSON.stringify(command)}: qare-action understands "stub-issues", "requeue", "post-evidence", "ingest-deliver", "post-questions", "sweep-report", "report-failure", "advisory-context", "advisory-replies", "main-findings" and "fleet-report"\n`)
+    err.write(`unknown command ${JSON.stringify(command)}: qare-action understands "stub-issues", "requeue", "post-evidence", "ingest-deliver", "post-questions", "sweep-report", "report-failure", "report-skip", "advisory-context", "advisory-replies", "main-findings" and "fleet-report"\n`)
     return 1
   }
   return 0
@@ -171,6 +172,17 @@ async function postEvidenceCommand(argv: string[], out: Writer): Promise<number>
     apiRoot: flags.string('api-root'),
     tokenEnv: flags.string('token-env'),
   })
+  // A replay can carry an old body even when its head is still current.
+  // Standalone callers without a GitHub event retain the original interface.
+  const body = process.env.QARE_PR_BODY
+  const summaryPath = flags.string('report-summary') || undefined
+  if (body !== undefined && !(await client.pullMatches(pr, headSha, body))) {
+    const message = 'The pull request changed or closed. No verdict published.\n'
+    out.write(message)
+    if (summaryPath) await writeFile(summaryPath, `## QARE run superseded\n\n${message}`, 'utf8')
+    return 0
+  }
+  const marker = body === undefined ? undefined : attemptMarker(Number(process.env.GITHUB_RUN_ID), Number(process.env.GITHUB_RUN_ATTEMPT))
   // The sticky comment is found by its author, so the author is whoever this
   // run posts as (#61): the App's bot, the token's user, or the Actions bot.
   const author = flags.string('author') || (await client.identity.login())
@@ -211,8 +223,7 @@ async function postEvidenceCommand(argv: string[], out: Writer): Promise<number>
     dismissed = data.dismissed as DismissedFinding[]
   }
   // The report for the run page (#472), written where the workflow step reads it.
-  const summaryPath = flags.string('report-summary') || undefined
-  await postEvidence(new GitHubEvidencePoster(client, pr, headSha, author), result, {
+  await postEvidence(new GitHubEvidencePoster(client, pr, headSha, author, marker), result, {
     artifactUrl,
     // A blocked run stays green (#476), so it says so on the run: the step
     // that runs this reads the line as a warning annotation.
@@ -239,6 +250,26 @@ async function postEvidenceCommand(argv: string[], out: Writer): Promise<number>
   out.write(`posted verdict ${result.verdict} on pull request #${pr} at ${headSha.slice(0, 12)}\n`)
   if (result.verdict === 'blocked') out.write(`blocked verdict posted as check run ${blockedFlag === 'failure' ? 'failure' : 'neutral'}\n`)
   if (riding.length > 0) out.write(`asked ${riding.length} question(s) in the evidence comment\n`)
+  return 0
+}
+
+/** Only an explicit, successful empty collection may request this notice. */
+async function reportSkipCommand(argv: string[], out: Writer): Promise<number> {
+  const flags = parseFlags(argv)
+  const pr = flags.number('pr')
+  const sha = flags.string('sha')
+  const body = process.env.QARE_PR_BODY
+  if (pr === undefined || sha === undefined || body === undefined)
+    throw new GitHubClientError('qare-action report-skip needs --pr, --sha and QARE_PR_BODY')
+  const client = new GitHubClient({ repository: flags.string('repository'), apiRoot: flags.string('api-root'), tokenEnv: flags.string('token-env') })
+  const poster = new GitHubEvidencePoster(client, pr, sha, await client.identity.login())
+  if (!(await client.pullMatches(pr, sha, body))) {
+    out.write('The pull request changed or closed. No skip notice posted.\n')
+    return 0
+  }
+  // A skip has no verdict. Never replace a failing check with a neutral one.
+  await poster.postSkip()
+  out.write('Posted the missing criteria notice on the pull request.\n')
   return 0
 }
 
@@ -273,8 +304,14 @@ async function reportFailureCommand(argv: string[], out: Writer): Promise<number
     tokenEnv: flags.string('token-env'),
   })
   const author = flags.string('author') || (await client.identity.login())
+  const body = process.env.QARE_PR_BODY
+  if (body !== undefined && !(await client.pullMatches(pr, headSha, body))) {
+    out.write('The pull request changed or closed. No failure report posted.\n')
+    return 0
+  }
   const poster = new GitHubEvidencePoster(client, pr, headSha, author)
   const outcome = await reportPipelineFailure(client, poster, {
+    matchAttempt: body !== undefined,
     id: runId,
     attempt,
     pr,

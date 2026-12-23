@@ -251,7 +251,7 @@ test('the steps that post are handed the minted token and the App\'s slug, and a
     'pipeline.yml publish: Carry out the advisory replies',
     'pipeline.yml publish: File stub issues (refused runs only)',
     'pipeline.yml publish: Post the evidence on the pull request',
-    'pipeline.yml report: Report the failure on the pull request',
+    'pipeline.yml report: Report the failure or skip on the pull request',
     'pipeline.yml advisory: Carry out the advisory replies',
     'pipeline.yml requeue: Re-queue refused PRs unblocked by the merged stubs',
     'pipeline.yml main_publish: File what the run on main found',

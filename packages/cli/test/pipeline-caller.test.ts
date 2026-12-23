@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { expect, test } from 'vitest'
 import { parse } from 'yaml'
 import { INIT_DEFAULT_MODEL, INIT_MODEL_SECRET, PIPELINE_WORKFLOW, VERSION, callerWorkflow } from '@qare/core'
+import { evaluate } from './actions-expression.js'
 
 // #145: the pipeline ships as a reusable workflow, and a repository calls it
 // in about ten lines. These tests hold the two sides together: what the
@@ -49,6 +50,27 @@ function load(path: string): Workflow {
 }
 
 const pipeline = load(PIPELINE)
+test('generated caller runs on description edits, open, reopen and synchronize but ignores title-only edits', () => {
+  const caller = parse(callerWorkflow({ model: 'test' }))
+  const dispatch = (action: string, changes?: object) => {
+    const event = { action, changes, pull_request: { number: 7, head: { sha: 'a'.repeat(40) } } }
+    const context = { github: { event, event_name: 'pull_request', run_id: 82, ref: 'refs/pull/7/merge' } }
+    expect(caller.on.pull_request.types).toContain(action)
+    const run = evaluate(caller.jobs.qare.if, context)
+    const group = caller.concurrency.group.replace(/\$\{\{.*\}\}/, (expr: string) => evaluate(expr, context))
+    return { run, group }
+  }
+  const opened = dispatch('opened')
+  expect(opened.run).toBe('true')
+  expect(dispatch('reopened')).toEqual(opened)
+  expect(dispatch('synchronize')).toEqual(opened)
+  expect(dispatch('edited', { body: { from: null } })).toEqual(opened)
+  expect(dispatch('edited', { body: { from: 'Draft' }, title: { from: 'Old title' } })).toEqual(opened)
+  const title = dispatch('edited', { title: { from: 'Draft' } })
+  expect(title.run).toBe('false')
+  expect(title.group).not.toBe(opened.group)
+})
+
 const call = pipeline.on.workflow_call as { inputs: Record<string, Input>; secrets: Record<string, { required?: boolean }> }
 const version = (JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')) as { version: string }).version
 
@@ -413,7 +435,7 @@ test('the identity reaches the steps that post, and nothing else', () => {
     'publish: Carry out the advisory replies',
     'publish: File stub issues (refused runs only)',
     'publish: Post the evidence on the pull request',
-    'report: Report the failure on the pull request',
+    'report: Report the failure or skip on the pull request',
     'advisory: Carry out the advisory replies',
     'requeue: Re-queue refused PRs unblocked by the merged stubs',
     // #294: the one step of the main lane that writes to GitHub, or on a dry run only reads.
@@ -480,6 +502,7 @@ test("qare's own workflow calls the pipeline it ships", () => {
   // issue_comment is the reply to an advisory finding (#150): it runs the
   // advisory job alone. schedule runs the main lane alone (#363).
   expect(Object.keys(caller.on).sort()).toEqual(['issue_comment', 'pull_request', 'push', 'schedule', 'workflow_dispatch'])
+  expect(caller.on.pull_request).toEqual({ types: ['opened', 'reopened', 'synchronize', 'edited'] })
   // The pipeline's caller, and the build qare's own unit-test check runs (#523).
   expect(Object.keys(caller.jobs).sort()).toEqual(['build', 'qare'])
   const job = caller.jobs.qare as Job
@@ -513,7 +536,7 @@ test("qare's own build job builds the pull request's workspace holding no secret
   const build = caller.jobs.build as Job
   const job = caller.jobs.qare as Job
   // Pull request code: only on a pull request, reading the repository and nothing more.
-  expect(build.if).toBe("github.event_name == 'pull_request'")
+  expect(build.if).toBe("github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.body != null)")
   expect(build.permissions).toEqual({ contents: 'read' })
   expect(build['runs-on']).toBe('ubuntu-latest')
   expect(JSON.stringify(build)).not.toContain('secrets.')
@@ -538,7 +561,7 @@ test("qare's own build job builds the pull request's workspace holding no secret
   // build over only when there is one: a workspace that does not build
   // still gets its QARE run, with no build.
   expect(job.needs).toBe('build')
-  expect(job.if).toBe('${{ !cancelled() }}')
+  expect(job.if).toBe("${{ !cancelled() && (github.event.action != 'edited' || github.event.changes.body != null) }}")
   expect(job.with?.artefacts).toBe("${{ needs.build.result == 'success' && 'qare-workspace' || '' }}")
   // The planner sees the tests a change adds: they are what the check names.
   expect(String(job.with?.['planner-diff-exclude']).split(/\s+/)).not.toContain('packages/*/test/*')
@@ -552,12 +575,12 @@ test('the documented caller fits the interface and pins the current release', ()
   for (const block of callers) {
     const caller = parse(block) as Workflow
     const [id, job] = Object.entries(caller.jobs)[0] as [string, Job]
-    // A release tag, never a commit or a branch: upgrading is this one line.
+    // A release tag, never a commit or a branch.
     expect(job.uses).toBe(`ViviDynamics/qare/${PIPELINE}@${version}`)
     expectCallFits(job, 'the documented caller')
     expectCeilingCovers(job.permissions, 'the documented caller')
-    // The release is pinned once, in `uses:`.
-    expect(Object.keys(job.with ?? {})).not.toContain('qare-ref')
+    // A computed tag cannot change the workflow's stamped default.
+    expect(job.with?.['qare-ref']).toBe(version)
     expect(Object.keys(caller.on)).toContain('pull_request')
     expect(id).toBe('qare')
   }
@@ -609,7 +632,7 @@ test('the caller qare init writes fits the interface, pins the current release, 
     expect(job.uses, where).toBe(`${PIPELINE_WORKFLOW}@${VERSION}`)
     expectCallFits(job, `the caller init writes ${where}`)
     expectCeilingCovers(job.permissions, `the caller init writes ${where}`)
-    expect(Object.keys(job.with ?? {}), where).not.toContain('qare-ref')
+    expect(job.with?.['qare-ref'], where).toBe(VERSION)
     expect(Object.keys(caller.on), where).toContain('pull_request')
     // The secret init tells the person to add is the one the workflow reads,
     // and the variable the pipeline hands it to the provider in by default.

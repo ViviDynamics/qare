@@ -2,7 +2,7 @@ import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
-import { FLEET_LABEL, FLEET_SUMMARY_MARKER, LEDGER_FILE, METRICS_SCHEMA_VERSION, appendChange, fleetAttentionKeyOf, parseFleetConfig, serializeLedgerDocument } from '@qare/core'
+import { FLEET_LABEL, FLEET_SUMMARY_MARKER, LEDGER_FILE, METRICS_SCHEMA_VERSION, appendChange, fleetAttentionKeyOf, mainPassEntryDigest, parseFleetConfig, serializeLedgerDocument } from '@qare/core'
 import type { LedgerChange, LedgerEntry } from '@qare/core'
 import { GitHubClient } from '../src/github.js'
 import { buildFleetReport, publishFleetReport } from '../src/fleet-report.js'
@@ -98,6 +98,40 @@ async function fleet(): Promise<{ repos: Record<string, FakeGithub>; web: FakeGi
 }
 
 const CONFIG = parseFleetConfig({ repositories: ['acme/web', { repository: 'acme/api', branch: 'trunk', ledger: 'qa' }, 'acme/private'] })
+
+test('fleet coverage includes matching main passes, expires old ones and ignores changed criteria', async () => {
+  const web = await fakeRepo()
+  const fresh = '2026-10-07T09:00:00Z'
+  const pass = (id: string, at = fresh) => ({ sha: 'a'.repeat(40), at, recordedAt: at, run: 'run-1', entry: mainPassEntryDigest(entry(id)) })
+  commitFiles(web, 'main', {
+    '.qa/ledger.json': serializeLedgerDocument([entry('current'), entry('expired'), { ...entry('edited'), text: 'new requirement' }], []),
+    '.qa/sweep.json': JSON.stringify({ default: { staleAfter: '7d' } }),
+  })
+  commitFiles(web, 'qa-assets', {
+    'passes/main.json': JSON.stringify({ schemaVersion: '1', passes: { current: pass('current'), expired: pass('expired', '2026-09-28T09:00:00Z'), edited: pass('edited') } }),
+  })
+  const report = await buildFleetReport(parseFleetConfig({ repositories: ['acme/web'] }), clients({ 'acme/web': web }), { now: NOW })
+  expect(report.states[0]?.ledger).toEqual({ size: 3, proven: 1, stale: ['expired'], unverified: 1 })
+  expect(report.page).toContain('33%')
+})
+
+test('main passes are scoped to the ledger directory and invalid records never count as no passes', async () => {
+  const api = await fakeRepo()
+  commitFiles(api, 'main', { 'apps/api/ledger.json': ledgerText([], ['one']) })
+  const config = parseFleetConfig({ repositories: [{ repository: 'acme/api', ledger: 'apps/api' }] })
+  const read = () => buildFleetReport(config, clients({ 'acme/api': api }), { now: NOW })
+  const valid = JSON.stringify({ schemaVersion: '1', passes: { one: { sha: 'b'.repeat(40), at: NOW.toISOString(), recordedAt: NOW.toISOString(), run: 'run', entry: mainPassEntryDigest(entry('one')) } } })
+  commitFiles(api, 'qa-assets', { 'passes/main.json': valid })
+  expect((await read()).states[0]?.ledger).toMatchObject({ proven: 0, unverified: 1 })
+  const path = 'passes/profiles/apps/api/main.json'
+  commitFiles(api, 'qa-assets', { [path]: valid })
+  expect((await read()).states[0]?.ledger).toMatchObject({ proven: 1 })
+  commitFiles(api, 'qa-assets', { [path]: 'invalid private contents' })
+  const report = await read()
+  expect(report.states[0]?.ledger).toEqual({ unread: expect.stringContaining(path) })
+  expect(report.page).not.toContain('private contents')
+  expect(report.states[0]?.runs).toEqual([])
+})
 
 test("one page shows every listed repository's state, read from its ledger, its run records and the issues qare filed", async () => {
   const { repos } = await fleet()

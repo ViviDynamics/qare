@@ -1,10 +1,14 @@
-import { spawnSync } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+import { RESULT_SCHEMA_VERSION } from '@qare/core'
 import { afterEach, expect, test } from 'vitest'
 import { parse } from 'yaml'
+import { FAKE_TOKEN, startFakeGithub } from '../../action/test/fake-github.js'
+import { evaluate } from './actions-expression.js'
 
 // #472: what a reader finds on the run page. Each job's summary says what it
 // read, planned, ran or decided in words: the issue by number, each criterion
@@ -13,7 +17,7 @@ import { parse } from 'yaml'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 interface Step { name?: string; id?: string; if?: string; run?: string; env?: Record<string, string> }
-interface Job { steps: Step[] }
+interface Job { steps: Step[]; if?: string; outputs?: Record<string, string> }
 const pipeline = parse(readFileSync(join(root, '.github/workflows/pipeline.yml'), 'utf8')) as { jobs: Record<string, Job> }
 const stepOf = (job: string, name: string): Step => {
   const found = pipeline.jobs[job]!.steps.find((candidate) => candidate.name === name)
@@ -121,8 +125,8 @@ test('collect names several linked issues in words (#472)', () => {
 
 // Run the workflow's shell and the real CLI on a local PR. Only Docker
 // and the GitHub issue API are stand-ins (#560).
-function collectBody(body: string, issues: Record<number, string> = {}, legacy = false) {
-  const { dir, base, head } = pullRequest()
+function collectBody(body: string, issues: Record<number, string> = {}, legacy = false, request = pullRequest()) {
+  const { dir, base, head } = request
   const docker = `while [[ "$#" -gt 0 && "$1" != qare ]]; do shift; done
     shift || exit 90
     if [[ "$LEGACY" == yes && "$*" == *--pr-body* ]]; then
@@ -155,13 +159,82 @@ function collectBody(body: string, issues: Record<number, string> = {}, legacy =
 
 const PR_CRITERIA = '## Acceptance criteria\n- [ ] The export includes taxes'
 
+test('empty collect reaches report and posts a skip notice, then a description edit replaces it with a verdict on the same commit', async () => {
+  const request = pullRequest()
+  const body = 'Fix the tax export'
+  const empty = collectBody(body, {}, false, request)
+  expect(empty.status, empty.stderr).toBe(0)
+  const repository = 'octocat/app'
+  const head = { sha: request.head, repo: { full_name: repository } }
+  const github = { event_name: 'pull_request', repository, actor: 'octocat', event: { pull_request: { number: 7, body, head } } }
+  const skipped = { result: 'skipped', outputs: {} }
+  const collection = (output: string) => {
+    const step = stepOf('collect', 'Read the linked issue and the diff')
+    const outputs = Object.fromEntries(output.trim().split('\n').map((line) => line.split('=')))
+    const criteria = evaluate(pipeline.jobs.collect!.outputs!.criteria!, { steps: { [step.id!]: { outputs } } })
+    return { result: 'success', outputs: { criteria } }
+  }
+  const needs = { collect: collection(empty.output), plan: skipped, execute: skipped, judge: skipped, publish: skipped }
+  const context = { github, needs, secrets: { GITHUB_TOKEN: FAKE_TOKEN } }
+  const gate = pipeline.jobs.report!.if!
+  expect(evaluate(gate, context)).toBe('true')
+  expect(evaluate(gate, context, true)).toBe('false')
+  expect(evaluate(gate, { ...context, github: { ...github, actor: 'dependabot[bot]' } })).toBe('false')
+  expect(evaluate(gate, { ...context, github: { ...github, repository: 'elsewhere/app' } })).toBe('false')
+
+  const report = stepOf('report', 'Report the failure or skip on the pull request')
+  const input = (key: string) => evaluate(report.env![key]!, context)
+  const fake = await startFakeGithub()
+  try {
+    const pull = { title: 'Export', body, headSha: request.head, merged: false, files: [], reviews: [] }
+    fake.issues.set(7, { number: 7, title: pull.title, body, comments: [] })
+    fake.pullRecords.set(7, pull)
+    // Run the real report shell and CLI. Redirect only GitHub to the local server.
+    const env = {
+      PATH: fakeBin(temporary(), { node: 'exec "$REAL_NODE" "$@" --api-root "$API_ROOT"' }),
+      REAL_NODE: process.execPath, API_ROOT: fake.url, GITHUB_REPOSITORY: repository,
+      GITHUB_STEP_SUMMARY: join(request.dir, 'report.md'), GITHUB_TOKEN: input('GITHUB_TOKEN'),
+      PR_NUMBER: input('PR_NUMBER'), HEAD_SHA: input('HEAD_SHA'), REPORT_SKIP: input('REPORT_SKIP'),
+      QARE_PR_BODY: input('QARE_PR_BODY'),
+    }
+    await promisify(execFile)('bash', ['-c', report.run!], { cwd: root, env })
+    expect(fake.commentRecords).toHaveLength(1)
+    const notice = fake.commentRecords[0]!
+    expect(notice.body).toContain('QARE skipped verification')
+    expect(notice.body).toContain('## Acceptance criteria')
+    expect(notice.body).not.toMatch(/passed|qare checked/)
+    expect(fake.checkRuns).toHaveLength(0)
+
+    const edited = collectBody(PR_CRITERIA, {}, false, request)
+    expect(edited.status, edited.stderr).toBe(0)
+    expect(edited.criteria).toHaveLength(1)
+    expect(evaluate(gate, { ...context, needs: { ...needs, collect: collection(edited.output) } })).toBe('false')
+    fake.pullRecords.set(7, { ...pull, body: PR_CRITERIA })
+    const result = join(request.dir, 'judged-result.json')
+    writeFileSync(result, JSON.stringify({
+      schemaVersion: RESULT_SCHEMA_VERSION, verdict: 'passed',
+      criteria: [{ id: edited.criteria[0].id, outcome: 'proven', evidence: ['checks/export/0/stdout.txt'] }],
+    }))
+    await promisify(execFile)(process.execPath, [
+      'packages/action/dist/index.js', 'post-evidence', '--result', result, '--pr', '7',
+      '--sha', request.head, '--api-root', fake.url,
+    ], { cwd: root, env: { ...env, QARE_PR_BODY: PR_CRITERIA, GITHUB_RUN_ID: '82', GITHUB_RUN_ATTEMPT: '1' } })
+    expect(fake.commentRecords).toHaveLength(1)
+    expect(fake.commentRecords[0]).toMatchObject({ id: notice.id, body: expect.stringContaining('QARE run: passed') })
+    expect(fake.commentRecords[0]!.body).not.toContain('skipped verification')
+  } finally {
+    await fake.close()
+  }
+})
+
 test('a pinned image predating PR criteria explains the skip and how to get a check (#560)', () => {
   const result = collectBody(PR_CRITERIA, undefined, true)
   expect(result.status, result.stderr).toBe(0)
   expect(result.stdout).toContain('::warning::')
   expect(result.summary).toContain('only reads linked issues')
   expect(result.summary).toContain('Closes #123')
-  expect(result.output).toContain('criteria=none')
+  expect(result.output).toContain('criteria=unsupported')
+  expect(result.output).not.toContain('criteria=none')
   expect(result.diff).toBe(false)
 })
 
@@ -205,6 +278,7 @@ test('the copyable quickstart example collects a PR criterion, names the source 
   expect(result.status, result.stderr).toBe(0)
   expect(result.criteria).toEqual([{ id: expect.any(String), text: 'The sign-in page shows "Wrong password" after a wrong password is submitted' }])
   expect(result.summary).toContain('1 acceptance criterion read from the pull request description.')
+  expect(doc).toContain('Saving an edit to the PR description starts a fresh run')
   expect(doc).toContain('push a commit to start a fresh run')
 })
 
