@@ -210,6 +210,25 @@ try {
   assert.deepEqual(verified.usage, { inputTokens: 30, outputTokens: 15 })
   console.log('PASS: a verifier batch cut off at max_tokens is asked again once as two halves through real nare')
 
+  // A repetition can end a turn before the output cap. Only nare's
+  // completed answer counts, even if the first reply looks like JSON.
+  const looping = answer('{"findings":[]}' + 'again '.repeat(500))
+  const singleton = {
+    instructions: 'Judge the evidence.', criteria: [proven('c1')],
+    claims: [{ criterionId: 'c1', text: 'the check ran', evidence: [] }], diff: '',
+  }
+  for (const again of [false, true]) {
+    reset(looping, again ? looping : findings([{ criterionId: 'c1', problem: 'the test was skipped' }]))
+    const lines = []
+    const result = await runVerifier(runner, singleton, { toolPolicy: 'none' }, line => lines.push(line))
+    assert.equal(requests.length, 2)
+    assert.equal(result.verdicts[0].outcome, 'unverified')
+    assert.match(result.verdicts[0].reason, again ? /verifier did not answer.*repetition/ : /test was skipped/)
+    assert.deepEqual(result.usage, { inputTokens: 20, outputTokens: 10 })
+    assert.match(lines[0], /nare.*repetition/)
+  }
+  console.log('PASS: one nare correction for a looping verifier and no pass for an exhausted correction')
+
   await writeFile(join(root, 'evidence.txt'), 'fixture evidence')
   reset({
     message: { role: 'assistant', content: null, tool_calls: [{

@@ -103,6 +103,8 @@ export interface AgentRunRequest {
   toolPolicy: ToolPolicy
   outputSchema: string
   budget: AgentBudget
+  /** Permit one nare correction for a repeated or truncated reply. */
+  correctCutoff?: boolean
   tools?: AgentToolChannel
   /** The host's registered MCP servers (#93), each its own alias in nare's MCP config. */
   mcp?: AgentMcpChannel
@@ -115,7 +117,7 @@ export interface AgentRunRequest {
 
 export type AgentRunStatus = 'completed' | 'failed'
 
-export type AgentStopReason = 'end_turn' | 'max_tokens' | 'context' | 'schema_violation' | 'cancelled' | 'error'
+export type AgentStopReason = 'end_turn' | 'max_tokens' | 'repetition' | 'context' | 'schema_violation' | 'cancelled' | 'error'
 
 export interface AgentUsage {
   inputTokens: number
@@ -149,6 +151,7 @@ export interface AgentRunResult {
  * caller only reports them.
  */
 export type ModelRetry =
+  | { kind: 'cutoff'; reason: 'repetition' | 'max_tokens' }
   | {
       kind: 'transport'
       /** nare's class: status, timeout, connection, stream or overloaded. */
@@ -307,6 +310,7 @@ export function failureClass(failure: ModelRequestFailure): string | undefined {
  */
 export function modelRetryLines(result: Pick<AgentRunResult, 'retries'>): string[] {
   return (result.retries ?? []).map((retry) => {
+    if (retry.kind === 'cutoff') return `nare asked again after a cut-off reply (${retry.reason})`
     if (retry.kind === 'schema')
       return `nare asked again for an answer that did not satisfy the schema (correction ${retry.number}: ${retry.codes.join(', ') || 'no code given'})`
     const what = retry.status !== undefined ? `HTTP ${retry.status}` : retry.reason
@@ -333,7 +337,11 @@ function count(value: unknown): number | undefined {
 function retryOf(event: { detail?: unknown }): ModelRetry | undefined {
   const detail = event.detail
   if (typeof detail !== 'object' || detail === null) return undefined
-  const { retry, schema_correction: correction, errors } = detail as Record<string, unknown>
+  const { retry, schema_correction: correction, errors, cutoff } = detail as Record<string, unknown>
+  if (typeof cutoff === 'object' && cutoff !== null) {
+    const { corrected, kind } = cutoff as Record<string, unknown>
+    if (corrected === true && (kind === 'max_tokens' || kind === 'repetition')) return { kind: 'cutoff', reason: kind }
+  }
   if (typeof retry === 'object' && retry !== null) {
     const r = retry as Record<string, unknown>
     const attempt = count(r.attempt)
@@ -389,6 +397,7 @@ const STOP_REASONS: Record<string, AgentStopReason> = {
   tool_use: 'end_turn',
   stop_sequence: 'end_turn',
   max_tokens: 'max_tokens',
+  repetition: 'repetition',
   // An answer that still failed its schema after nare asked again once (#545).
   schema_violation: 'schema_violation',
   // The context estimate reached the window after elision (#391): a limit the
@@ -519,11 +528,9 @@ export class NareAgentRunner implements AgentRunner {
       // a default coding-agent prompt when read tools are enabled.
       argv.push('--system', request.system)
       if (request.budget.maxOutputTokens > 0) argv.push('--max-tokens', String(request.budget.maxOutputTokens))
-      // A turn cut off at its budget ends the run, as it did before nare's
-      // cut-off corrections (nare defaults to two on the command line): the
-      // planner recovers a cut-off turn itself (#358), and the verifier reports
-      // one as unavailable with the batch size that avoids it.
-      argv.push('--max-cutoffs', '0')
+      // The planner owns its compact retry. Only the verifier's original
+      // single-criterion turn opts into a correction inside nare (#565).
+      argv.push('--max-cutoffs', request.correctCutoff ? '1' : '0')
       // An answer that does not satisfy the schema (two JSON documents, a
       // missing field) is asked for again once, naming the error, and then
       // ends the run as schema_violation (#545). nare's own default today,

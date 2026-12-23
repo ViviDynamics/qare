@@ -499,8 +499,9 @@ function verifierUnavailable(criteria: CriterionVerdict[], why: string): Criteri
  * asked about is dropped, as a finding naming an unknown criterion always
  * was. The usage is the sum over every batch.
  *
- * A batch of more than one criterion whose turn is cut off at its output
- * budget is asked again once, as two smaller batches (#545), and each half
+ * A batch cut off by repetition or its output budget gets one recovery
+ * (#545, #565). For one criterion nare can correct the answer once.
+ * A larger batch is asked again as two smaller batches, and each half
  * stands or fails on its own answer; a half is never split again. Every other
  * passing failure (a busy provider, a gateway, a dropped connection, a
  * timeout, an answer that broke its schema) is tried again inside the call by
@@ -591,6 +592,8 @@ export async function runVerifier(
         toolPolicy: request.toolPolicy ?? 'read-only',
         outputSchema: request.outputSchema ?? JSON.stringify(VERIFIER_OUTPUT_SCHEMA),
         budget,
+        // Use one recovery strategy per batch. A split is already a retry.
+        correctCutoff: batch.groups.length === 1 && !batch.half,
         prompt: `${inputs.instructions}\n\n${JSON.stringify({ criteria: claims, diff: inputs.diff })}`,
       })
     } catch (error) {
@@ -607,7 +610,8 @@ export async function runVerifier(
     // verifier cost tokens the same as a decisive one, in every batch (#275),
     // and a turn cut off before it was asked again in halves (#545).
     usage = sumUsage(usage, result.usage)
-    if (result.status !== 'completed' && result.stopReason === 'max_tokens' && batch.groups.length > 1 && !batch.half) {
+    const cutOff = result.stopReason === 'max_tokens' || result.stopReason === 'repetition'
+    if (result.status !== 'completed' && cutOff && batch.groups.length > 1 && !batch.half) {
       // A turn asked about less also fits its budget (#545): the batch is
       // asked again once, as two smaller batches, before anything is left
       // unverified. Only the answers that arrive decide anything.
@@ -615,7 +619,7 @@ export async function runVerifier(
       const first = batch.groups.slice(0, middle)
       const second = batch.groups.slice(middle)
       const idsOf = (part: VerifierClaim[][]): string => part.map((group) => group[0]?.criterionId ?? '').join(', ')
-      log?.(`verifier: ${named}: the turn was cut off at max_tokens, so it is asked again once as two batches (${idsOf(first)}) and (${idsOf(second)})`)
+      log?.(`verifier: ${named}: the turn was cut off at ${result.stopReason}, so it is asked again once as two batches (${idsOf(first)}) and (${idsOf(second)})`)
       queue.unshift({ groups: first, half: true }, { groups: second, half: true })
       continue
     }
@@ -623,7 +627,7 @@ export async function runVerifier(
       const stopped = stoppedRunFailure(result)
       const reason =
         `the run stopped (${stopDetail(result.stopReason, budget)})` +
-        (result.stopReason === 'max_tokens' && batch.half
+        (cutOff && batch.half
           ? '; this turn was already the second try, as half of a batch cut off the same way'
           : '') +
         // A turn asked about less also fits its budget, when there is less to ask about.
