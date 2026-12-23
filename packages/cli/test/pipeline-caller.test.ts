@@ -480,6 +480,7 @@ test("qare's own workflow calls the pipeline it ships", () => {
   // issue_comment is the reply to an advisory finding (#150): it runs the
   // advisory job alone. schedule runs the main lane alone (#363).
   expect(Object.keys(caller.on).sort()).toEqual(['issue_comment', 'pull_request', 'push', 'schedule', 'workflow_dispatch'])
+  expect(caller.on.pull_request).toEqual({ types: ['opened', 'reopened', 'synchronize', 'edited'] })
   // The pipeline's caller, and the build qare's own unit-test check runs (#523).
   expect(Object.keys(caller.jobs).sort()).toEqual(['build', 'qare'])
   const job = caller.jobs.qare as Job
@@ -513,7 +514,7 @@ test("qare's own build job builds the pull request's workspace holding no secret
   const build = caller.jobs.build as Job
   const job = caller.jobs.qare as Job
   // Pull request code: only on a pull request, reading the repository and nothing more.
-  expect(build.if).toBe("github.event_name == 'pull_request'")
+  expect(build.if).toBe("github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.body != null)")
   expect(build.permissions).toEqual({ contents: 'read' })
   expect(build['runs-on']).toBe('ubuntu-latest')
   expect(JSON.stringify(build)).not.toContain('secrets.')
@@ -538,7 +539,7 @@ test("qare's own build job builds the pull request's workspace holding no secret
   // build over only when there is one: a workspace that does not build
   // still gets its QARE run, with no build.
   expect(job.needs).toBe('build')
-  expect(job.if).toBe('${{ !cancelled() }}')
+  expect(job.if).toBe("${{ !cancelled() && (github.event.action != 'edited' || github.event.changes.body != null) }}")
   expect(job.with?.artefacts).toBe("${{ needs.build.result == 'success' && 'qare-workspace' || '' }}")
   // The planner sees the tests a change adds: they are what the check names.
   expect(String(job.with?.['planner-diff-exclude']).split(/\s+/)).not.toContain('packages/*/test/*')

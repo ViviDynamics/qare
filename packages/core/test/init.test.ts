@@ -248,15 +248,17 @@ test('the caller workflow pins this release, and re-queues refused pull requests
   expect(app.workflow.path).toBe(INIT_WORKFLOW_PATH)
   const workflow = parse(app.workflow.content) as {
     on: Record<string, { branches?: string[]; paths?: string[] } | null>
-    jobs: { qare: { uses: string; with: Record<string, string>; secrets: Record<string, string> } }
+    jobs: { qare: { if: string; uses: string; with: Record<string, string>; secrets: Record<string, string> } }
   }
+  expect(workflow.on.pull_request).toEqual({ types: ['opened', 'reopened', 'synchronize', 'edited'] })
+  expect(workflow.jobs.qare.if).toBe("github.event.action != 'edited' || github.event.changes.body != null")
   expect(workflow.jobs.qare.uses).toBe(`ViviDynamics/qare/.github/workflows/pipeline.yml@${VERSION}`)
   expect(workflow.jobs.qare.with).toEqual({ 'nare-model': 'some-model' })
   expect(workflow.jobs.qare.secrets).toEqual({ 'model-key': '${{ secrets.OPENAI_API_KEY }}' })
   expect(workflow.on.push).toEqual({ branches: ['trunk'], paths: ['.qa/**'] })
   // A newer push to a pull request supersedes the run of the older one (#374).
   expect((parse(app.workflow.content) as { concurrency: unknown }).concurrency).toEqual({
-    group: 'qare-${{ github.event.pull_request.number || github.ref }}',
+    group: "qare-${{ github.event.action == 'edited' && github.event.changes.body == null && format('metadata-{0}', github.run_id) || github.event.pull_request.number || github.ref }}",
     'cancel-in-progress': true,
   })
   expect(app.secret).toBe('OPENAI_API_KEY')

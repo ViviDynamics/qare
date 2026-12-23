@@ -19,7 +19,8 @@ docker run --pull=always --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" ghcr.io
 
 QAre checks acceptance criteria from the issues a pull request closes. When
 those issues supply none, you can put a list under `## Acceptance criteria`
-in the pull request description itself. No issue is required.
+in the pull request description itself. With the generated workflow, saving
+an edit to the description starts verification without another commit.
 
 For a change to an app it can start, qare boots the
 app before and after the change against stubbed services, checks every

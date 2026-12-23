@@ -147,7 +147,7 @@ test("qare's own caller listens for replies, and a comment's run never cancels a
   // On a comment github.ref is the default branch: sharing its group would
   // let a comment cancel the requeue of a push to main, and the next comment
   // cancel this one.
-  expect(caller.concurrency?.group).toBe('qare-${{ github.event.comment.id || github.ref }}')
+  expect(caller.concurrency?.group).toBe("qare-${{ github.event.action == 'edited' && github.event.changes.body == null && format('metadata-{0}', github.run_id) || github.event.comment.id || github.ref }}")
 })
 
 test('the guide says how a finding is dismissed and promoted, and which trigger acts on a reply at once', () => {

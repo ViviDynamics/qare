@@ -205,6 +205,7 @@ test('the copyable quickstart example collects a PR criterion, names the source 
   expect(result.status, result.stderr).toBe(0)
   expect(result.criteria).toEqual([{ id: expect.any(String), text: 'The sign-in page shows "Wrong password" after a wrong password is submitted' }])
   expect(result.summary).toContain('1 acceptance criterion read from the pull request description.')
+  expect(doc).toContain('Saving an edit to the PR description starts a fresh run')
   expect(doc).toContain('push a commit to start a fresh run')
 })
 
