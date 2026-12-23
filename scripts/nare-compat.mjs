@@ -9,18 +9,21 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-// In a PR command cell, import the build's checked wheel directly from
-// the read-only checkout. No install or network is needed. The images job
-// pipes this script over stdin and always tests the image's installation.
-const staged = process.argv[1] && existsSync(new URL('../qare-artefacts/', import.meta.url))
+// The PR command runs this file in a released image. Test the checkout's
+// runner and its verified wheel together, even when the image is older.
+// Only the images job's stdin invocation tests both installed components.
+const staged = process.argv[1] !== undefined && process.argv[1] !== '-'
 if (staged) {
   const { checkedWheel } = await import('../.qa/checks/nare-wheel.mjs')
   process.env.PYTHONPATH = checkedWheel()
   const loaded = execFileSync('python3', ['-P', '-c', 'import nare; print(nare.__file__)'], { encoding: 'utf8' }).trim()
   assert.equal(loaded, join(process.env.PYTHONPATH, 'nare/__init__.py'))
+  await import('../.qa/checks/source.mjs')
 }
 
-const { NareAgentRunner, connectMcpServer, modelRetryLines, runVerifier, startMcpToolServer, stoppedRunFailure } = await import('/opt/qare/lib/packages/core/dist/index.js')
+const { NareAgentRunner, connectMcpServer, modelRetryLines, runVerifier, startMcpToolServer, stoppedRunFailure } = staged
+  ? await import('../packages/core/src/index.ts')
+  : await import('/opt/qare/lib/packages/core/dist/index.js')
 const versions = JSON.parse(execFileSync('python3', ['-c',
   'import json, importlib.metadata as m; print(json.dumps({p: m.version(p) for p in ["nare", "pillow", "opentelemetry-api"]}))',
 ], { encoding: 'utf8' }))
@@ -33,7 +36,7 @@ assert.equal(contract.contract, 4)
 // declares its model takes images (#439): the shipped nare must offer it.
 assert.equal(contract.image_input?.flag, '--image-input')
 assert.deepEqual(contract.image_input?.media_types, ['image/png', 'image/jpeg'])
-console.log(staged ? 'PR wheel with image dependencies:' : 'installed versions:', JSON.stringify(versions))
+console.log(staged ? 'Checkout QARE and verified PR wheel with image dependencies:' : 'installed versions:', JSON.stringify(versions))
 
 let replies = []
 let requests = []
