@@ -47,6 +47,7 @@ jobs:
     permissions: { actions: read, checks: write, contents: write, issues: write, pull-requests: write }
     uses: ViviDynamics/qare/.github/workflows/pipeline.yml@2026.10.53
     with:
+      qare-ref: '2026.10.53'
       nare-model: gpt-4.1-mini
     secrets:
       model-key: ${{ secrets.OPENAI_API_KEY }}
@@ -90,6 +91,7 @@ jobs:
       pull-requests: write
     uses: ViviDynamics/qare/.github/workflows/pipeline.yml@2026.10.53
     with:
+      qare-ref: '2026.10.53'
       runs-on: '["self-hosted", "linux", "x64"]'
       profile: services/web/qa
       nare-base-url: https://llm.example.com/v1
@@ -217,7 +219,7 @@ so use the separate base and head check evidence for revision-specific claims.
 | `main-lane` | empty | `true` runs the main lane: on a push to your default branch, on a schedule or on a manual run, the pipeline boots the app, runs the suites the ledger records for its active criteria, judges them, and hands the result to `main-findings`. Empty, none of it runs. See "Findings on main". |
 | `main-lane-dry-run` | `true` | Whether the main lane only says what it would file. Anything but `false` is a dry run: it reads, prints the issues it would open and whom it would mention, and writes nothing. |
 | `main-lane-record-passes` | empty | `true` has the main lane record what each run proved, in `passes/main.json` on the `qa-assets` branch, so that a later failure is a `qa-regression` traced to the changes since. Anything else records nothing, and so does a dry run. See "Regressions" under "Findings on main". |
-| `qare-ref` | the release | The qare revision the pipeline runs. It defaults to the release the workflow file ships in. Leave it alone and pin the release in `uses:`. |
+| `qare-ref` | last stamped release | Pass the same release tag as in `uses:` to select the matching runtime. |
 
 ## Defaults for real repositories
 
@@ -1632,6 +1634,7 @@ jobs:
       pull-requests: write
     uses: ViviDynamics/qare/.github/workflows/pipeline.yml@2026.10.53
     with:
+      qare-ref: '2026.10.53'
       nare-model: gpt-4.1-mini
       artefacts: qare-artefacts
     secrets:
@@ -2028,6 +2031,7 @@ jobs:
       pull-requests: write
     uses: ViviDynamics/qare/.github/workflows/pipeline.yml@2026.10.53
     with:
+      qare-ref: '2026.10.53'
       nare-model: gpt-4.1-mini
       main-lane: 'true'
     secrets:
@@ -2484,24 +2488,11 @@ two calls in one run would overwrite each other.
 
 ## Upgrading
 
-Change the tag in `uses:`. That one line moves the pipeline, the qare the
-token-only jobs build, and the images plan, execute and judge pull, to the
-same release, because each release's `pipeline.yml` pins that release.
-
-Pin a release tag, never `main` and never a commit: `main` carries a
-pipeline that is ahead of the qare its pin names.
-
-Not every release tag can pin itself. qare tags every green merge to its
-default branch, and when a merge did not bump the version the tag is
-computed: its `pipeline.yml` still names the last stamped release as the
-default of `qare-ref`. The release notes of a stamped release match the
-version in its `package.json`; a computed one's do not. To run a computed
-release, name it twice: pin it in `uses:`, and pass the same tag as the
-`qare-ref` input.
-
-With `qare-ref` a release tag, the pipeline builds that release's source and
-pulls the images published under that tag. Left out on a computed release,
-the pipeline runs the stamped release before it.
+Use the same release tag in `uses:` and `with.qare-ref`. The first selects
+the workflow. The second selects the source for token-only jobs and the
+images for planning, execution and judging. Tags computed after a merge
+retain the last stamped default in `pipeline.yml`, which can be much older
+than the release. The generated caller sets both pins.
 
 With `qare-ref` a commit, as qare's own workflow passes its base revision
 (#360), the images are those of the newest published release that commit

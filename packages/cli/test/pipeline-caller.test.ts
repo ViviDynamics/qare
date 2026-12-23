@@ -553,12 +553,12 @@ test('the documented caller fits the interface and pins the current release', ()
   for (const block of callers) {
     const caller = parse(block) as Workflow
     const [id, job] = Object.entries(caller.jobs)[0] as [string, Job]
-    // A release tag, never a commit or a branch: upgrading is this one line.
+    // A release tag, never a commit or a branch.
     expect(job.uses).toBe(`ViviDynamics/qare/${PIPELINE}@${version}`)
     expectCallFits(job, 'the documented caller')
     expectCeilingCovers(job.permissions, 'the documented caller')
-    // The release is pinned once, in `uses:`.
-    expect(Object.keys(job.with ?? {})).not.toContain('qare-ref')
+    // A computed tag cannot change the workflow's stamped default.
+    expect(job.with?.['qare-ref']).toBe(version)
     expect(Object.keys(caller.on)).toContain('pull_request')
     expect(id).toBe('qare')
   }
@@ -610,7 +610,7 @@ test('the caller qare init writes fits the interface, pins the current release, 
     expect(job.uses, where).toBe(`${PIPELINE_WORKFLOW}@${VERSION}`)
     expectCallFits(job, `the caller init writes ${where}`)
     expectCeilingCovers(job.permissions, `the caller init writes ${where}`)
-    expect(Object.keys(job.with ?? {}), where).not.toContain('qare-ref')
+    expect(job.with?.['qare-ref'], where).toBe(VERSION)
     expect(Object.keys(caller.on), where).toContain('pull_request')
     // The secret init tells the person to add is the one the workflow reads,
     // and the variable the pipeline hands it to the provider in by default.

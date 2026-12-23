@@ -1,5 +1,5 @@
 import { generateKeyPairSync } from 'node:crypto'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -93,6 +93,9 @@ test('missing criteria leave one actionable skip notice and the later verdict re
   expect(notice).toContain('edit')
   expect(notice).not.toMatch(/qare checked|passed/)
   expect(fake.checkRuns).toHaveLength(0)
+  const edited = '## Acceptance criteria\n- The export includes taxes.'
+  fake.pullRecords.set(12, { title: 'test', body: edited, headSha: SHA, merged: false, files: [], reviews: [] })
+  configure({ QARE_PR_BODY: edited, GITHUB_RUN_ID: '78', GITHUB_RUN_ATTEMPT: '1' })
   expect(await postEvidence()).toBe(0)
   expect(evidenceComments()).toHaveLength(1)
   expect(evidenceComments()[0]?.body).toContain('QARE run: passed')
@@ -103,12 +106,47 @@ test('a superseded skip cannot replace a result after a push or a description ed
   configure({ ...ACTIONS, QARE_PR_BODY: 'old' })
   const pull = { title: 'new', body: 'new', headSha: SHA, merged: false, files: [], reviews: [] }
   fake.pullRecords.set(12, pull)
-  expect(await postEvidence()).toBe(0)
+  fake.commentRecords.push({ id: 1, issue: 12, body: `${EVIDENCE_MARKER}\n## QARE run: passed`, author: 'github-actions[bot]' })
   expect(await skip()).toBe(0)
   fake.pullRecords.set(12, { ...pull, body: 'old', headSha: 'a'.repeat(40) })
   expect(await skip()).toBe(0)
   expect(evidenceComments()[0]?.body).toContain('QARE run: passed')
-  expect(fake.checkRuns).toHaveLength(1)
+  expect(fake.checkRuns).toHaveLength(0)
+})
+
+test('a failed edit on the same commit replaces an old success, but preserves this attempt’s published verdict', async () => {
+  const pull = { title: 'PR', body: 'first', headSha: SHA, merged: false, files: [], reviews: [] }
+  fake.pullRecords.set(12, pull)
+  configure({ ...ACTIONS, QARE_PR_BODY: 'first', GITHUB_RUN_ID: '76', GITHUB_RUN_ATTEMPT: '1' })
+  expect(await postEvidence()).toBe(0)
+  const report = (id: string, attempt: string) => run(['report-failure', '--run-id', id, '--attempt', attempt, '--pr', '12', '--sha', SHA])
+  const failed = [{ name: 'collect', conclusion: 'failure', steps: [{ name: 'Read criteria', conclusion: 'failure' }] }]
+  fake.runJobs.set('76/1', failed)
+  expect(await report('76', '1')).toBe(0)
+  expect(evidenceComments()[0]?.body).toContain('QARE run: passed')
+  fake.pullRecords.set(12, { ...pull, body: 'edited' })
+  configure({ QARE_PR_BODY: 'edited', GITHUB_RUN_ID: '77' })
+  fake.runJobs.set('77/1', failed)
+  expect(await report('77', '1')).toBe(0)
+  expect(evidenceComments()[0]?.body).toContain('QARE run: not evaluated')
+  expect(fake.checkRuns.at(-1)?.conclusion).toBe('failure')
+  expect(await postEvidence()).toBe(0)
+  fake.runJobs.set('77/2', failed)
+  expect(await report('77', '2')).toBe(0)
+  expect(evidenceComments()[0]?.body).toContain('QARE run: not evaluated')
+})
+
+test('replaying a previous description writes neither verdict nor failure for the current PR', async () => {
+  configure({ ...ACTIONS, QARE_PR_BODY: 'superseded', GITHUB_RUN_ID: '76', GITHUB_RUN_ATTEMPT: '1' })
+  fake.pullRecords.set(12, { title: 'PR', body: 'edited', headSha: SHA, merged: false, files: [], reviews: [] })
+  fake.runJobs.set('76/1', [{ name: 'plan', conclusion: 'failure', steps: [] }])
+  const path = await resultFile()
+  const summary = path + '.md'
+  expect(await run(['post-evidence', '--result', path, '--pr', '12', '--sha', SHA, '--report-summary', summary])).toBe(0)
+  expect(await readFile(summary, 'utf8')).toMatch(/^## QARE run superseded\n\n.*No verdict published\./)
+  expect(await run(['report-failure', '--run-id', '76', '--pr', '12', '--sha', SHA])).toBe(0)
+  expect(evidenceComments()).toEqual([])
+  expect(fake.calls.filter((call) => call.method !== 'GET')).toEqual([])
 })
 
 for (const [name, env, login, checksAuthor] of [

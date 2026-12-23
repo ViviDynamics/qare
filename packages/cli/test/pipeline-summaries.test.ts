@@ -161,7 +161,8 @@ test('a pinned image predating PR criteria explains the skip and how to get a ch
   expect(result.stdout).toContain('::warning::')
   expect(result.summary).toContain('only reads linked issues')
   expect(result.summary).toContain('Closes #123')
-  expect(result.output).toContain('criteria=none')
+  expect(result.output).toContain('criteria=unsupported')
+  expect(result.output).not.toContain('criteria=none')
   expect(result.diff).toBe(false)
 })
 

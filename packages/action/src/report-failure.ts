@@ -6,7 +6,7 @@ import {
   type PipelineFailure,
 } from '@qare/core'
 import type { GitHubClient } from './github.js'
-import { DEFAULT_AUTHOR, EVIDENCE_MARKER } from './post-evidence.js'
+import { DEFAULT_AUTHOR, EVIDENCE_MARKER, attemptMarker } from './post-evidence.js'
 
 export type PipelineFailureOutcome =
   | { kind: 'nothing-failed' }
@@ -24,12 +24,13 @@ const REPORT_HEADINGS = ['## QARE run: not evaluated', '## QARE run: verdict not
  * unpublished; a report must never replace it. The comment is found the way
  * the evidence poster finds it: by the marker and by its author.
  */
-async function verdictPostedFor(client: GitHubClient, pr: number, headSha: string, author: string): Promise<boolean> {
+async function verdictPostedFor(client: GitHubClient, pr: number, headSha: string, author: string, marker?: string): Promise<boolean> {
   const sticky = (await client.listIssueComments(pr))
     .filter((comment) => comment.user?.login === author && comment.body?.startsWith(EVIDENCE_MARKER))
     .pop()
   const body = sticky?.body
   if (body === undefined || !body.includes(`qare checked ${headSha}`)) return false
+  if (marker !== undefined && !body.trimEnd().endsWith(marker)) return false
   const heading = body.slice(EVIDENCE_MARKER.length + 1).split('\n')[0] ?? ''
   return heading.startsWith('## QARE run: ') && !REPORT_HEADINGS.some((report) => heading.startsWith(report))
 }
@@ -51,6 +52,7 @@ export async function reportPipelineFailure(
     attempt: number
     pr: number
     headSha: string
+    matchAttempt?: boolean
     author?: string | undefined
     url?: string | undefined
     recordedVerdict?: string | undefined
@@ -69,7 +71,8 @@ export async function reportPipelineFailure(
     },
   )
   if (failure === undefined) return { kind: 'nothing-failed' }
-  if (await verdictPostedFor(client, run.pr, run.headSha, run.author ?? DEFAULT_AUTHOR)) return { kind: 'verdict-kept' }
+  const marker = run.matchAttempt ? attemptMarker(run.id, run.attempt) : undefined
+  if (await verdictPostedFor(client, run.pr, run.headSha, run.author ?? DEFAULT_AUTHOR, marker)) return { kind: 'verdict-kept' }
   const report = { runUrl: run.url, recordedVerdict }
   await poster.postComment(renderPipelineFailureComment(failure, report))
   await poster.createCheckRun(renderPipelineFailureCheckRun(failure, report))

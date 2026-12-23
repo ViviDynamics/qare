@@ -75,10 +75,9 @@ name: QARE pipeline
 # from the pinned revision hold a token, and install by the lockfile from
 # the registry, never from a cache another job could have written.
 #
-# Which qare runs: the revision `qare-ref` names. It defaults to the release
-# this file ships in (a called workflow cannot learn its own ref, so the
-# release is written here and stamped by scripts/sync-version.mjs), which is
-# what lets a caller pin one tag and upgrade by changing it. qare's own
+# Which qare runs: the revision `qare-ref` names. A computed tag cannot
+# change the default written by scripts/sync-version.mjs. Callers should
+# pass the same release in qare-ref and uses. qare's own
 # caller passes the base commit instead, a revision the pull request cannot
 # change.
 #
@@ -354,9 +353,8 @@ on:
       qare-ref:
         description: >-
           The qare revision the pipeline runs: its source for the token-only
-          jobs, its version for the images. It defaults to the release this
-          workflow ships in, so pin the release in `uses:` and leave this
-          alone.
+          jobs, its version for the images. Pass the release tag in `uses:`
+          here too. The default is the last version stamped in source.
         type: string
         default: '2026.10.53'
     secrets:
@@ -617,7 +615,7 @@ jobs:
               # During rollout the base revision can pin an older core.
               # Preserve its issue-only behaviour for this exact diagnostic.
               if [ "$source" = description ] && [ "$(cat issue-criteria.err)" = "Error: qare issue-criteria does not take --pr-body" ]; then
-                echo "criteria=none" >> "$GITHUB_OUTPUT"
+                echo "criteria=unsupported" >> "$GITHUB_OUTPUT"
                 msg="QARE skipped verification. This image only reads linked issues. Add acceptance criteria to an issue and use Closes #123 with its number, or update the pinned qare release."
                 echo "::warning::$msg"
                 echo "$msg" >> "$GITHUB_STEP_SUMMARY"
@@ -2701,6 +2699,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           EVIDENCE_URL: ${{ needs.execute.outputs.evidence-url }}
+          QARE_PR_BODY: ${{ github.event.pull_request.body }}
           BLOCKED_CHECK: ${{ inputs.blocked-check }}
         run: |
           set -euo pipefail
@@ -2746,6 +2745,7 @@ jobs:
             -e GITHUB_REPOSITORY \
             -e GITHUB_RUN_ID \
             -e GITHUB_RUN_ATTEMPT \
+            -e QARE_PR_BODY \
             -v "$PWD:$PWD" -w "$PWD" \
             --entrypoint node \
             "$IMAGE_REF" /opt/qare/lib/packages/action/dist/index.js post-evidence \
@@ -2757,6 +2757,10 @@ jobs:
           # comment (#476), because a blocked run stays green. No other step
           # prints a verdict annotation, and no verdict changes how the job
           # ends.
+          # A replay for an earlier description only wrote a run summary.
+          if [ -s report-summary.md ] && [ "$(head -n 1 report-summary.md)" = "## QARE run superseded" ]; then
+            exit 0
+          fi
           # The verdict is on the pull request: the report job must not
           # replace it, whatever fails after this (#203).
           echo "posted=true" >> "$GITHUB_OUTPUT"

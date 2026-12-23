@@ -195,6 +195,7 @@ export function callerWorkflow(opts: { model: string; requeue?: { branch: string
     '    permissions: { actions: read, checks: write, contents: write, issues: write, pull-requests: write }',
     `    uses: ${PIPELINE_WORKFLOW}@${VERSION}`,
     '    with:',
+    `      qare-ref: '${VERSION}'`,
     `      nare-model: ${yamlString(opts.model)}`,
     '    secrets:',
     `      model-key: \${{ secrets.${INIT_MODEL_SECRET} }}`,

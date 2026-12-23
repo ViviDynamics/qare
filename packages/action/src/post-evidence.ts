@@ -7,6 +7,12 @@ import type { ScreenshotPusher } from './qa-assets.js'
 /** Marks qare's evidence comment, so a later run updates it instead of adding another. */
 export const EVIDENCE_MARKER = '<!-- qare:evidence -->'
 
+/** Only a verdict published by this attempt can suppress its failure report. */
+export function attemptMarker(id: number, attempt: number): string {
+  if (![id, attempt].every((n) => Number.isSafeInteger(n) && n > 0)) throw new GitHubClientError('invalid workflow run or attempt')
+  return `<!-- qare:attempt ${id}/${attempt} -->`
+}
+
 /** The check run's name on the commit. */
 export const CHECK_RUN_NAME = 'QARE verdict'
 
@@ -27,6 +33,7 @@ export class GitHubEvidencePoster implements EvidencePoster {
     private readonly pr: number,
     private readonly headSha: string,
     private readonly author: string = DEFAULT_AUTHOR,
+    private readonly attempt?: string,
   ) {
     if (!Number.isInteger(pr) || pr <= 0) throw new GitHubClientError(`a pull request number is a positive integer (got ${pr})`)
     if (!/^[0-9a-f]{40}$/.test(headSha))
@@ -58,7 +65,8 @@ export class GitHubEvidencePoster implements EvidencePoster {
   private async upsert(body: string, action: 'checked' | 'skipped'): Promise<string | undefined> {
     // The comment is updated in place as the pull request moves, so it says
     // which commit it describes.
-    const marked = `${EVIDENCE_MARKER}\n${body}\n\n<sub>qare ${action} ${this.headSha}</sub>`
+    const suffix = this.attempt === undefined ? '' : `\n${this.attempt}`
+    const marked = `${EVIDENCE_MARKER}\n${body}\n\n<sub>qare ${action} ${this.headSha}</sub>${suffix}`
     const existing = (await this.client.listIssueComments(this.pr))
       .filter((comment) => comment.user?.login === this.author && comment.body?.startsWith(EVIDENCE_MARKER))
       .pop()

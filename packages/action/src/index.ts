@@ -8,7 +8,7 @@ import { GitHubClient, GitHubClientError } from './github.js'
 import { GitHubQaAssetsPusher, QA_ASSETS_BRANCH } from './qa-assets.js'
 import { fileRefusalStubs, GitHubStubIssuePoster } from './stub-issues.js'
 import { requeueUnblocked, stubDiffArgs, stubKeysFromDiffText } from './requeue.js'
-import { GitHubEvidencePoster, loadPlannerDiffExcluded, postEvidence } from './post-evidence.js'
+import { GitHubEvidencePoster, attemptMarker, loadPlannerDiffExcluded, postEvidence } from './post-evidence.js'
 import { deliverIngest, IngestDeliveryError } from './ingest-deliver.js'
 import { loadQuestions, postQuestions } from './post-questions.js'
 import { parseSweepPayload, publishSweep } from './sweep-report.js'
@@ -172,6 +172,17 @@ async function postEvidenceCommand(argv: string[], out: Writer): Promise<number>
     apiRoot: flags.string('api-root'),
     tokenEnv: flags.string('token-env'),
   })
+  // A replay can carry an old body even when its head is still current.
+  // Standalone callers without a GitHub event retain the original interface.
+  const body = process.env.QARE_PR_BODY
+  const summaryPath = flags.string('report-summary') || undefined
+  if (body !== undefined && !(await client.pullMatches(pr, headSha, body))) {
+    const message = 'The pull request changed or closed. No verdict published.\n'
+    out.write(message)
+    if (summaryPath) await writeFile(summaryPath, `## QARE run superseded\n\n${message}`, 'utf8')
+    return 0
+  }
+  const marker = body === undefined ? undefined : attemptMarker(Number(process.env.GITHUB_RUN_ID), Number(process.env.GITHUB_RUN_ATTEMPT))
   // The sticky comment is found by its author, so the author is whoever this
   // run posts as (#61): the App's bot, the token's user, or the Actions bot.
   const author = flags.string('author') || (await client.identity.login())
@@ -212,8 +223,7 @@ async function postEvidenceCommand(argv: string[], out: Writer): Promise<number>
     dismissed = data.dismissed as DismissedFinding[]
   }
   // The report for the run page (#472), written where the workflow step reads it.
-  const summaryPath = flags.string('report-summary') || undefined
-  await postEvidence(new GitHubEvidencePoster(client, pr, headSha, author), result, {
+  await postEvidence(new GitHubEvidencePoster(client, pr, headSha, author, marker), result, {
     artifactUrl,
     // A blocked run stays green (#476), so it says so on the run: the step
     // that runs this reads the line as a warning annotation.
@@ -294,8 +304,14 @@ async function reportFailureCommand(argv: string[], out: Writer): Promise<number
     tokenEnv: flags.string('token-env'),
   })
   const author = flags.string('author') || (await client.identity.login())
+  const body = process.env.QARE_PR_BODY
+  if (body !== undefined && !(await client.pullMatches(pr, headSha, body))) {
+    out.write('The pull request changed or closed. No failure report posted.\n')
+    return 0
+  }
   const poster = new GitHubEvidencePoster(client, pr, headSha, author)
   const outcome = await reportPipelineFailure(client, poster, {
+    matchAttempt: body !== undefined,
     id: runId,
     attempt,
     pr,
