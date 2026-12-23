@@ -1,0 +1,81 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-23T19:04:35.261Z",
+  "runId": "pr-568",
+  "startedAt": "2026-12-23T19:02:33.639Z",
+  "finishedAt": "2026-12-23T19:03:24.871Z",
+  "wallMs": 51232,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-306200e5bae55453",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-507c5c69de8caeca",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-cb8282ad6cbcfb8a",
+        "outcome": "unverified",
+        "reason": "verifier: The notice text and its replacement by a later verdict are shown by the identity-commands test, which calls the report-skip and post-evidence commands directly with fake GitHub inputs. The path from a real collect run with no criteria to the report job is not exercised. The only check of that path is the workflow test in check 1, which matches YAML strings: the report job's gating condition, REPORT_SKIP and the report-skip call. No action log or run shows the workflow reaching the notice. The criterion's 'gets a notice' part therefore rests on string-level workflow assertions plus a direct command call, not an end-to-end run."
+      },
+      {
+        "id": "c-47d440db5675c9e3",
+        "outcome": "unverified",
+        "reason": "verifier: The selected test checks the generated caller's YAML by literal string equality. It asserts that pull_request types are exactly [opened, reopened, synchronize, edited] and that the job if is the expected expression. No check evaluates that expression against a title-only edit (changes.body == null) to confirm the job is skipped, and no workflow was run. So the claim that a title-only edit does not start verification rests on the text of the expression, not on observed behaviour. The trigger retention is shown; the title-only skip is not shown beyond the literal."
+      }
+    ],
+    "counts": {
+      "proven": 2,
+      "unverified": 2
+    }
+  },
+  "qareVersion": "2026.12.55",
+  "model": {
+    "plan": {
+      "inputTokens": 223816,
+      "outputTokens": 5495
+    },
+    "judge": {
+      "inputTokens": 313543,
+      "outputTokens": 5176
+    }
+  },
+  "context": {
+    "pr": 568
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-23T18:57:37Z",
+      "completedAt": "2026-12-23T18:59:11Z",
+      "wallMs": 94000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-23T18:59:18Z",
+      "completedAt": "2026-12-23T18:59:44Z",
+      "wallMs": 26000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-23T18:59:52Z",
+      "completedAt": "2026-12-23T19:01:05Z",
+      "wallMs": 73000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-23T19:01:22Z",
+      "completedAt": "2026-12-23T19:03:34Z",
+      "wallMs": 132000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-23T19:03:42Z",
+      "completedAt": "2026-12-23T19:04:39Z",
+      "wallMs": 57000
+    }
+  ]
+}
