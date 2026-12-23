@@ -388,5 +388,7 @@ The PR workflow runs inside the last published image, so it can have an older
 nare. Its build job downloads the pure Python wheel pinned in the checkout's
 core Dockerfile and verifies the SHA-256 before handing it to the offline
 check. When run from the checkout, `scripts/nare-compat.mjs` rechecks the hash
-and loads the wheel directly with the image's dependencies. The CI images job
-uses the stdin command above to test the installation in the newly built image.
+and pairs the wheel with the checkout's QARE source. This lets the check
+exercise changes to the verifier even when the published image predates them.
+A missing or altered wheel stops the check. The CI images job uses the stdin
+command above to test both installed components in the newly built image.

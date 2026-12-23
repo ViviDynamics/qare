@@ -233,3 +233,22 @@ test('the verifier is pointed at the bounded end of a suite stream when the run 
   // A command check's streams are not a suite's: nothing is dropped without its bounded stand-in.
   expect(verifierEvidence(['checks/c2/0/stdout.txt', 'checks/c2/0/stderr.txt', 'checks/c2/0/command.json'])).toEqual(['checks/c2/0/stdout.txt', 'checks/c2/0/stderr.txt', 'checks/c2/0/command.json'])
 })
+
+test('a single verifier criterion gets one nare correction, even with a base claim', async () => {
+  const runner = new AnsweringRunner(() => answered([]))
+  const both = inputs()
+  both.claims.push({ ...both.claims[0]!, side: 'base' })
+  await runVerifier(runner, both)
+  expect(runner.requests.map((r) => r.correctCutoff)).toEqual([true, true, true, true])
+})
+
+test('a repeating batch splits once without stacking more corrections or trusting partial output', async () => {
+  const runner = new AnsweringRunner((ids) => ids.includes('c1')
+    ? { ...CUT_OFF, stopReason: 'repetition', output: '{"findings":[]}' }
+    : answered([]))
+  const { verdicts } = await runVerifier(runner, inputs({ batchSize: 2 }))
+  expect(runner.requests.map(asked)).toEqual([['c1', 'c2'], ['c1'], ['c2'], ['c3', 'c4']])
+  expect(runner.requests.some((r) => r.correctCutoff)).toBe(false)
+  expect(outcomes(verdicts)).toEqual({ c1: 'unverified', c2: 'proven', c3: 'proven', c4: 'proven' })
+  expect(verdicts[0]?.reason).toContain('repetition')
+})

@@ -82,10 +82,22 @@ test('the self-run verifies the checkout wheel before upload and again before us
   rmSync(join(cwd, 'bin/curl'))
   const offline = spawnSync(process.execPath, [helper], { cwd, encoding: 'utf8', env })
   expect(offline.status, offline.stderr).toBe(0)
+  // Exercise the script as the offline command invokes it. A marker in a
+  // TypeScript module is visible only when the script loads this checkout.
+  const source = '.qa/checks/source.mjs'
+  copyFileSync(join(root, source), join(cwd, source))
+  mkdirSync(join(cwd, 'packages/core/src'), { recursive: true })
+  writeFileSync(join(cwd, 'packages/core/src/index.ts'), 'const marker: string = "checkout core loaded"\nthrow new Error(marker)\n')
+  writeFileSync(join(cwd, 'bin/python3'), '#!/bin/sh\nprintf "%s/nare/__init__.py\\n" "$PYTHONPATH"\n', { mode: 0o755 })
+  const invoke = () => spawnSync(process.execPath, ['--', compat], { cwd, encoding: 'utf8', env })
+  expect(invoke().stderr).toContain('Error: checkout core loaded')
   writeFileSync(wheel, 'changed in transit')
-  const rejected = spawnSync(process.execPath, ['--', compat], { cwd, encoding: 'utf8', env })
+  const rejected = invoke()
   expect(rejected.status).not.toBe(0)
   expect(rejected.stderr).toContain('SHA-256')
+  expect(rejected.stderr).not.toContain('checkout core loaded')
+  rmSync(join(cwd, 'qare-artefacts'), { recursive: true })
+  expect(invoke().stderr).toContain('nare.whl')
 })
 
 test('release flavours use the digest returned by their own core build', () => {

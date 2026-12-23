@@ -3,7 +3,7 @@ import { lstat, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { RunResult } from './result.js'
 import type { BoundaryPolicy } from './vm-policy.js'
-import { applyBoundaryOutcome, boundaryRecordOf, type FirewallRecord } from './vm-record.js'
+import { applyBoundaryOutcome, boundaryRecordOf, networkObservations, type NetworkObservations, type FirewallRecord } from './vm-record.js'
 import type { ResolverRecord } from './vm-resolver.js'
 
 /**
@@ -28,6 +28,8 @@ export interface RunBoundary {
    * connection asks for on ports 80 and 443 (phase 5).
    */
   network?: 'none' | 'allow-list'
+  /** The host adds this bounded view to result.json after discarding any guest boundary. */
+  observations?: NetworkObservations
   /** Each destination the VM tried that the allow list does not name, as the refusal names it (phase 4). */
   refused?: string[]
   /** Why the runner's record of what left the VM is not whole (phase 4). */
@@ -468,7 +470,7 @@ export async function collectEvidence(opts: CollectOpts): Promise<CollectOutcome
       if (!Array.isArray(record.criteria)) return { ok: false, reason: 'the result.json the run in the VM wrote has no criteria to hold to the boundary\'s record', guestExit: header.exit }
       record = applyBoundaryOutcome(record as unknown as RunResult, network) as unknown as typeof record
     }
-    if (record.environment !== undefined) record.environment.boundary = boundary
+    if (record.environment !== undefined) record.environment.boundary = network === undefined ? boundary : { ...boundary, observations: networkObservations(network) }
     await writeFile(resultPath, `${JSON.stringify(record, null, 2)}\n`)
     return { ok: true, verdict: record.verdict, guestExit: header.exit, written, dropped }
   } finally {

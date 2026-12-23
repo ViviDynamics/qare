@@ -648,3 +648,11 @@ test("qare's own caller leaves execute-vm to the pipeline's default, which is bl
   expect(callers[0]?.with).not.toHaveProperty('runs-on')
   expect(callers[0]?.with).not.toHaveProperty('execute-runs-on')
 })
+
+test('each judge names only its own completed execute job (#565)', () => {
+  for (const [job, name, source] of [['judge', 'Judge the result', 'execute'], ['main_judge', 'Judge the result on main', 'main_execute']] as const) {
+    const step = pipeline.jobs[job]?.steps?.find((candidate) => candidate.name === name)
+    expect(step?.env?.EXECUTE_RESULT).toBe('${{ needs.' + source + '.result }}')
+    expect(step?.run).toContain('--execute-result "$EXECUTE_RESULT"')
+  }
+})

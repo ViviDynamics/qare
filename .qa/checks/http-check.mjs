@@ -139,7 +139,7 @@ try {
     })
     const [request] = runner.requests
     const kinds = JSON.parse(request.outputSchema).properties.criteria.items.properties.checks.items.properties.kind.enum
-    assert.deepEqual(kinds, ['command', 'mail', 'http'])
+    assert.deepEqual(kinds, ['command', 'mail', 'pr-template', 'http'])
     assert.equal(runner.requests.length, 1, 'the http check was corrected on a browserless profile')
     assert.equal(plan.criteria[0].checks[0].kind, 'http')
     const lines = request.prompt.split('\n').filter((line) => /http|ships no browser/i.test(line))

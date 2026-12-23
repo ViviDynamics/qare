@@ -13,9 +13,15 @@ import { UNPLANNABLE_CLASSES, isUnplannableClass, type UnplannableClass } from '
 
 export const PLAN_SCHEMA_VERSION = '1'
 
-export type CheckKind = 'command' | 'flow' | 'visual' | 'mail' | 'tool' | 'a11y' | 'http'
+export type CheckKind = 'pr-template' | 'command' | 'flow' | 'visual' | 'mail' | 'tool' | 'a11y' | 'http'
 
 export type FlowActionStep = FlowAction
+
+export interface PrTemplateCheck {
+  kind: 'pr-template'
+  name: string
+  inferred?: boolean
+}
 
 export interface CommandCheck {
   kind: 'command'
@@ -128,7 +134,7 @@ export interface HttpCheck extends HttpCheckFields {
   inferred?: boolean
 }
 
-export type PlanCheck = CommandCheck | FlowCheck | VisualCheck | MailCheck | ToolCheck | A11yCheck | HttpCheck
+export type PlanCheck = PrTemplateCheck | CommandCheck | FlowCheck | VisualCheck | MailCheck | ToolCheck | A11yCheck | HttpCheck
 
 export interface PlannedCriterion {
   id: string
@@ -253,7 +259,7 @@ function parseTiming(value: unknown): PlanBatchTiming[] | undefined {
 
 export const PLAN_PROFILE_SOURCES: readonly PlanProfileSource[] = ['checkout', 'pull-request', 'none']
 
-const CHECK_KINDS: CheckKind[] = ['command', 'flow', 'visual', 'mail', 'tool', 'a11y', 'http']
+const CHECK_KINDS: CheckKind[] = ['pr-template', 'command', 'flow', 'visual', 'mail', 'tool', 'a11y', 'http']
 
 /** The widest viewport a visual check captures at (#143): wider is a typo, not a screen. */
 export const MAX_VISUAL_WIDTH = 10000
@@ -501,11 +507,17 @@ function parseCheck(value: unknown, base: string, extraFlowActions: readonly str
 
   const kind = value.kind
   if (typeof kind !== 'string' || !CHECK_KINDS.includes(kind as CheckKind))
-    fail(`${base}.kind`, `unknown check kind ${JSON.stringify(kind)} (expected "command", "flow", "visual", "mail", "tool", "a11y" or "http")`)
+    fail(`${base}.kind`, `unknown check kind ${JSON.stringify(kind)} (expected "pr-template", "command", "flow", "visual", "mail", "tool", "a11y" or "http")`)
   const name = nonEmptyString(value.name, `${base}.name`, 'name')
   const inferred = parseInferred(value.inferred, `${base}.inferred`)
 
   switch (kind as CheckKind) {
+    case 'pr-template': {
+      for (const key of Object.keys(value)) {
+        if (!['kind', 'name', 'inferred'].includes(key)) fail(base + '.' + key, 'pr-template takes only a name and optional inferred flag')
+      }
+      return finish({ kind: 'pr-template', name }, inferred)
+    }
     case 'command': {
       const command = nonEmptyString(value.command, `${base}.command`, 'command')
       return finish({ kind: 'command', name, command }, inferred)

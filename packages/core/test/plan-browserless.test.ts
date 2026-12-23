@@ -85,7 +85,7 @@ test('without a browser the planner is offered suites, commands and mail, and no
   expect(plan.criteria[0]).toMatchObject({ checks: [{ kind: 'flow', suite: 'sign-in' }] })
   const [request] = runner.requests
   const check = (JSON.parse(request.outputSchema) as ReturnType<typeof planOutputSchema>).properties.criteria.items.properties.checks.items
-  expect(check.properties.kind.enum).toEqual(['command', 'flow', 'mail'])
+  expect(check.properties.kind.enum).toEqual(['command', 'flow', 'mail', 'pr-template'])
   for (const property of ['actions', 'screenshot', 'widths', 'themes', 'url'])
     expect(check.properties, `${property} belongs to a browser check`).not.toHaveProperty(property)
   expect(check.properties).toHaveProperty('suite')
@@ -109,7 +109,7 @@ test('with no suites declared and no browser, a flow is not offered at all', asy
   await planRun(runner, { ...INPUTS, suites: [] })
 
   const check = (JSON.parse(runner.requests[0].outputSchema) as ReturnType<typeof planOutputSchema>).properties.criteria.items.properties.checks.items
-  expect(check.properties.kind.enum).toEqual(['command', 'mail'])
+  expect(check.properties.kind.enum).toEqual(['command', 'mail', 'pr-template'])
   expect(runner.requests[0].prompt).not.toContain('"kind":"flow"')
 })
 

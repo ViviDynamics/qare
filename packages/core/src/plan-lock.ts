@@ -214,6 +214,7 @@ function formatValue(value: unknown): string {
 }
 
 function describeCheck(check: PlanCheck): string {
+  if (check.kind === 'pr-template') return `pr-template "${check.name}"`
   if (check.kind === 'command') return `command "${check.name}" (${check.command})`
   if (check.kind === 'flow') {
     return check.suite !== undefined

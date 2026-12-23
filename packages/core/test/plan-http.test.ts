@@ -67,7 +67,7 @@ test('a profile with no browser flavour keeps the http check, and the plan step 
 
   expect(runner.requests).toHaveLength(1)
   expect(plan.criteria[0]).toMatchObject({ checks: [{ kind: 'http' }] })
-  expect(checkSchema(runner).properties.kind.enum).toEqual(['command', 'mail', 'http'])
+  expect(checkSchema(runner).properties.kind.enum).toEqual(['command', 'mail', 'pr-template', 'http'])
   expect(runner.requests[0]?.prompt).toContain('- http: {"kind":"http"')
 })
 

@@ -202,7 +202,7 @@ for (const job of ['judge', 'main_judge']) {
 }
 
 for (const job of ['judge', 'main_judge']) {
-  test(`${job} reads the downloaded plan and diff from their isolated directories`, () => {
+  test(`${job} reads the isolated plan and diff and passes the execute result without forwarding GitHub credentials`, () => {
     const dir = fixture()
     const plan = job === 'judge' ? 'qa-plan/plan.json' : 'qa-inputs/plan.json'
     mkdirSync(join(dir, dirname(plan)), { recursive: true })
@@ -217,6 +217,9 @@ set -euo pipefail
 printf '%s\\0' "$@" > "$QARE_ARGS_FILE"
 previous=''
 for argument in "$@"; do
+  if [[ "$previous" == --env-file ]]; then
+    [[ "$(cat "$argument")" == 'MODEL_TEST_KEY=test-only' ]] || exit 67
+  fi
   if [[ "$previous" == --plan || "$previous" == --diff ]]; then
     [[ -f "$argument" ]] || exit 66
   fi
@@ -228,11 +231,15 @@ done
       PATH: `${bin}:${process.env.PATH ?? ''}`, RUNNER_TEMP: dir, IMAGE_REF: 'fixture-image',
       MODEL_KEY: 'test-only', MODEL_KEY_ENV: 'MODEL_TEST_KEY', NARE_PROVIDER: '', NARE_MODEL: '',
       NARE_STREAM: '', NARE_BASE_URL: '', NARE_CONTEXT_WINDOW: '', QARE_MAX_OUTPUT_TOKENS: '', QARE_VERIFY_BATCH_SIZE: '', QARE_VERIFIER_IMAGE_INPUT: '',
-      PROFILE: '.qa', QARE_ARGS_FILE: argsFile, JUDGE_OUTPUT: temporary('qare-judge-output-'),
+      GITHUB_TOKEN: 'fixture-identity', GH_TOKEN: 'fixture-identity', EXECUTE_RESULT: 'failure', PROFILE: '.qa', QARE_ARGS_FILE: argsFile, JUDGE_OUTPUT: temporary('qare-judge-output-'),
     })
     expect(result.status).toBe(0)
     const args = readFileSync(argsFile, 'utf8').split('\0')
     expect(args[args.indexOf('--plan') + 1]).toBe(plan)
+    expect(args[args.indexOf('--execute-result') + 1]).toBe('failure')
+    expect(args.join(' ')).not.toMatch(/GITHUB_TOKEN|GH_TOKEN|fixture-identity|test-only/)
+    expect(args).toContain('--env-file')
+    expect(existsSync(args[args.indexOf('--env-file') + 1]!)).toBe(false)
     if (job === 'judge') expect(args[args.indexOf('--diff') + 1]).toBe('qa-inputs/change-planner.diff')
     expect(readFileSync(join(dir, plan), 'utf8')).toBe('{}')
   })
@@ -254,7 +261,7 @@ function modelStepEnv(dir: string, window: string): Record<string, string> {
     MODEL_KEY: 'test-only', MODEL_KEY_ENV: 'MODEL_TEST_KEY', NARE_PROVIDER: '', NARE_MODEL: '',
     NARE_STREAM: '', NARE_BASE_URL: '', NARE_CONTEXT_WINDOW: window, QARE_MAX_OUTPUT_TOKENS: '',
     QARE_VERIFY_BATCH_SIZE: '', QARE_VERIFIER_IMAGE_INPUT: '', QARE_PLAN_BATCH_SIZE: '', QARE_PLAN_CONCURRENCY: '',
-    PROFILE: '.qa', QARE_ARGS_FILE: join(dir, 'docker-args'), JUDGE_OUTPUT: temporary('qare-judge-output-'),
+    EXECUTE_RESULT: 'success', PROFILE: '.qa', QARE_ARGS_FILE: join(dir, 'docker-args'), JUDGE_OUTPUT: temporary('qare-judge-output-'),
   }
 }
 for (const [job, name] of MODEL_STEPS) {

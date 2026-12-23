@@ -178,7 +178,7 @@ test('flow checks are carried to the job, with suites and typed actions', () => 
 test('the drop note names every kind the runner executes, visual, a11y and http among them (#143, #149, #378)', () => {
   const { notes } = jobFromPlan(planWith([{ id: 'c1', text: 'x', checks: [UNKNOWN_KIND] }]), CONTEXT)
 
-  expect(notes.join(' ')).toMatch(/command, mail, flow, tool, visual, a11y and http checks only \(telepathy\)/)
+  expect(notes.join(' ')).toMatch(/command, mail, flow, tool, visual, a11y, http and pr-template checks only \(telepathy\)/)
   expect(notes.join(' ')).not.toMatch(/yet/)
 })
 

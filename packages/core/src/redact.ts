@@ -420,6 +420,16 @@ function redactArtefact(artefact: RunClientArtefact, rules: readonly RedactionRu
 export function redactResult(result: RunResult, rules: readonly RedactionRule[] = BUILTIN_REDACTION_RULES): RunResult {
   return {
     ...result,
+    ...(result.environment?.boundary === undefined ? {} : {
+      environment: {
+        ...result.environment,
+        boundary: {
+          ...result.environment.boundary,
+          ...(result.environment.boundary.observations === undefined ? {} : { observations: redactValue(result.environment.boundary.observations, rules) }),
+          ...(result.environment.boundary.refused === undefined ? {} : { refused: redactValue(result.environment.boundary.refused, rules) }),
+        },
+      },
+    }),
     // The client build, both sides' egress and each app's survive judging into
     // the public comment (#487), so their free text is swept like the rest.
     ...(result.client === undefined

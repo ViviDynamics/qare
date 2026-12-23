@@ -224,8 +224,9 @@ static git and jq), and the checkout's pinned nare wheel for two scripts.
   built images. Only that job observes the built images themselves.
 - To exercise nare's contract and retry behaviour, use the script command
   `node -- scripts/nare-compat.mjs` with timeoutMs 180000. It verifies the
-  wheel against the checkout and exercises it offline against a local model
-  fixture. This checks runtime behaviour independently of installation.
+  wheel against the checkout and runs the checkout's QARE verifier with
+  that wheel and a local model fixture. This checks runtime behaviour
+  independently of the older QARE build installed in the runner image.
 - A criterion shown only by a test suite is shown by the unit-test command
   when a vitest file covers it. One shown only by a test that cannot run
   here (above), or by no test at all, is unplannable: name what is missing

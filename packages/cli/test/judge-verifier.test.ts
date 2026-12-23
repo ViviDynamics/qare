@@ -151,6 +151,15 @@ test('judge --no-diff tells the verifier there is no change under review', async
   expect(prompt).toContain('The ledger exports every row to CSV.')
 })
 
+test('judge passes a typed execute job result only (#565)', async () => {
+  const { dir, resultPath, planPath } = await provenRun()
+  const nare = await fakeNare({ findings: [] })
+  const args = ['--result', resultPath, '--plan', planPath, '--no-diff', '--nare', nare.binary, '--outDir', dir, '--execute-result']
+  expect((await judge([...args, 'arbitrary text'])).err).toContain('--execute-result')
+  expect((await judge([...args, 'failure'])).code).toBe(0)
+  expect(await nare.prompt()).toContain('"executeJob":"failure"')
+})
+
 test('judge refuses --diff and --no-diff together, and neither of them, by name', async () => {
   const { dir, resultPath, planPath, diffPath } = await provenRun()
   const nare = await fakeNare({ findings: [] })
