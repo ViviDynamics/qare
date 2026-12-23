@@ -2263,7 +2263,8 @@ What it reads from each listed repository, and writes nothing there:
 
 | Read | From | Becomes |
 | --- | --- | --- |
-| The ledger | `<ledger>/ledger.json` on the branch the config names, with `<ledger>/sweep.json` for the repository's own stale thresholds | ledger size, how many criteria the ledger records as verified and current (coverage), which are stale, how many were never verified |
+| The ledger | `<ledger>/ledger.json` on the branch the config names, with `<ledger>/sweep.json` for the repository's own stale thresholds | ledger size, coverage, stale criteria and unverified criteria |
+| Main passes | `passes/main.json` on `qa-assets`, or `passes/profiles/<ledger>/main.json` for a custom profile | current evidence for matching entries |
 | Run records | `metrics/**.json` on the `qa-assets` branch (#51) | the latest runs, newest first: verdict, pull request, how the criteria came out; with a window, the proven-or-failed rate over it (#465) |
 | Issues qare filed | open issues labelled `qa-regression`, `qa-environment`, `qa-failure` (#154), read from the issue listing so one filed a moment ago is there | open regressions and the rest, by number and title |
 
@@ -2424,12 +2425,14 @@ does not parse, a run record among the newest that is not one (it may be the
 latest run, so no older run stands in for it), a listing GitHub cut short,
 and a day with more run records than the report reads.
 
-**Coverage is the ledger's record, not the last run's word.** The report
-reads the ledger and nothing of a repository's last held result, so it does
-not know which criteria are quarantined or refused right now and reports
-neither. A criterion the ledger records as verified counts as such even when
-its last run refused it; the repository's own standing report (#49) shows
-those.
+**Coverage** uses the same verification history and recorded main passes
+as the standing report. A pass must still match the wording, proof and checks
+of an active criterion. The repository's stale thresholds apply. A missing
+pass file leaves the ledger history in effect. An invalid file makes coverage
+unreadable. The report pins each branch to a commit during the read.
+
+Only the repository's standing report reads the last held result. Check it
+for quarantined or refused criteria that may still have a current pass.
 
 Two things are published:
 

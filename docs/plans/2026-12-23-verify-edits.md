@@ -19,6 +19,6 @@ to pass recording, model choice or verdict policy.
 ## Tasks
 
 - [x] Pin the released nare wheel and run the offline contract tests.
-- [ ] Count current main passes. Test expiration, edits and missing or unreadable records.
+- [x] Count current main passes. Test expiration, edits and missing or unreadable records.
 - [ ] Report a skip on the PR. Test replacement, failure handling and identity boundaries.
 - [ ] Enable description edits in generated and local callers. Test trigger and concurrency behavior.
