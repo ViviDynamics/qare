@@ -1,0 +1,82 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-23T03:49:34.133Z",
+  "runId": "pr-566",
+  "startedAt": "2026-12-23T03:47:15.405Z",
+  "finishedAt": "2026-12-23T03:48:34.447Z",
+  "wallMs": 79042,
+  "verdict": "failed",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-8e8a53cc8a01a82f",
+        "outcome": "unverified",
+        "reason": "verifier: The three checks are unit-test runs over fixtures (judge-observations.test.ts and vm-boundary.test.ts). They show the code builds the verifier's runEvidence and bounds, redacts and flags incomplete VM and refusal records. They do not show run-specific execution or VM observations from an actual run, such as observed names or refusals from a real result.json, so the 'run-specific' part is unverified. The unit tests also do not show the head and base revisions kept distinct in a real run's observations, since the prompt only asserts the phrase 'both revisions'."
+      },
+      {
+        "id": "c-aaa94082ea75089c",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-da6ca94f5a8ecab4",
+        "outcome": "failed"
+      },
+      {
+        "id": "c-d6b46b169374b6c8",
+        "outcome": "unverified",
+        "reason": "verifier: The evidence does not show the criterion's credential-boundary clause. The three filtered unit-test runs cover the verifier's verdict gate (an execute-job context test, a bounded-observations test, and a repeating-batch split test). None of the saved files checks that the model or judge receives no credential, that the planner's key is kept from the verifier, or that the existing boundary is unchanged. The outbound.json files show only containment 'cell' with nothing reached, which is not a credential check. The 'cannot promote a verdict' and 'no prediction of a future check' parts are shown only for the single 'future' criterion in the first test."
+      }
+    ],
+    "counts": {
+      "unverified": 2,
+      "proven": 1,
+      "failed": 1
+    }
+  },
+  "qareVersion": "2026.12.54",
+  "model": {
+    "plan": {
+      "inputTokens": 238145,
+      "outputTokens": 8798
+    },
+    "judge": {
+      "inputTokens": 257035,
+      "outputTokens": 6158
+    }
+  },
+  "context": {
+    "pr": 566
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-23T03:41:56Z",
+      "completedAt": "2026-12-23T03:43:27Z",
+      "wallMs": 91000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-23T03:43:34Z",
+      "completedAt": "2026-12-23T03:43:53Z",
+      "wallMs": 19000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-23T03:44:14Z",
+      "completedAt": "2026-12-23T03:45:49Z",
+      "wallMs": 95000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-23T03:45:55Z",
+      "completedAt": "2026-12-23T03:48:46Z",
+      "wallMs": 171000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-23T03:48:53Z",
+      "completedAt": "2026-12-23T03:49:36Z",
+      "wallMs": 43000
+    }
+  ]
+}
