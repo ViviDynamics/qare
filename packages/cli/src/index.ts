@@ -1614,6 +1614,9 @@ async function profilesCommand(argv: string[], out: Writer, err: Writer): Promis
 
 async function judgeCommand(argv: string[], out: Writer, err: Writer): Promise<number> {
   try {
+    const executeJob = flag(argv, '--execute-result')
+    if (executeJob !== undefined && executeJob !== 'success' && executeJob !== 'failure' && executeJob !== 'cancelled' && executeJob !== 'skipped')
+      throw new Error('--execute-result must be success, failure, cancelled or skipped')
     const resultFlag = argv.indexOf('--result')
     const resultSpec = resultFlag === -1 ? undefined : argv[resultFlag + 1]
     if (resultSpec === undefined)
@@ -1672,6 +1675,7 @@ async function judgeCommand(argv: string[], out: Writer, err: Writer): Promise<n
     const qaMd = verify ? (await uxContextFor(flag(argv, '--profile'), loaded.profiles)).qaMd : undefined
     const { result: judged, changed, baseChanged } = await judgeExecuted(loaded, {
       texts,
+      ...(executeJob === undefined ? {} : { executeJob }),
       ...(qaMd === undefined ? {} : { pages: qaMdPages(redactText(qaMd, rules)) }),
       // The verifier reads the diff, and the diff can carry the seeded values
       // the profile rules exist for: the model-facing text is swept like any

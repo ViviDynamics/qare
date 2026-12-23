@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
+import { networkObservations } from '../src/vm-record.js'
 import { boundaryPolicyOf, bufferSource, CACHE_ROOT, CACHE_STREAM_BOUNDS, checkEvidenceStream, collectCacheStream, collectEvidence, extractEvidenceStream, loadResult, OUTPUT_HEADER_BYTES, parseFirewallRecord, readOutputHeader, validateProfileConfig } from '../src/index.js'
 
 // Test files carry no network literals (the offline scanner), so URLs are joined at runtime.
@@ -333,7 +334,26 @@ test('collect writes the policy and the network record beside the evidence, and 
   expect(boundary.refused).toBeUndefined()
   const result = loadResult(readFileSync(join(dir, 'evidence/result.json'), 'utf8'))
   expect(result.verdict).toBe('passed')
-  expect(result.environment?.boundary).toMatchObject({ boundary: 'vm', network: 'allow-list' })
+  const observations = { allowed: boundary.allowed, lookups: ['A registry.example.org'], proxied: [], truncated: false }
+  expect(result.environment?.boundary).toMatchObject({ boundary: 'vm', network: 'allow-list', observations })
+  const altered = (changes: object) => JSON.stringify({
+    ...result,
+    environment: { ...result.environment, boundary: { ...result.environment?.boundary, observations: { ...observations, ...changes } } },
+  })
+  expect(() => loadResult(altered({ lookups: [123] }))).toThrow(/observations/)
+  expect(() => loadResult(altered({ allowed: Array(25).fill('one') }))).toThrow(/observations/)
+  expect(() => loadResult(altered({ truncated: 'false' }))).toThrow(/observations/)
+})
+
+test('network observations separate allowed queries and carried connections and cap unique values (#565)', () => {
+  const proxied = { address: '192.0.2.1', port: 443, protocol: 'https' as const, allowed: true, count: 1 }
+  const summary = networkObservations({
+    allowed: Array.from({ length: 25 }, (_, i) => 'cdn' + i),
+    lookups: [...LOOKUPS, ...LOOKUPS, { ...LOOKUPS[0]!, name: '_http._tcp.registry.example.org', type: 'SRV' }, { ...LOOKUPS[0]!, name: 'denied', allowed: false }],
+    proxied: [proxied, { ...proxied, name: 'registry.example.org' }, { ...proxied, name: 'denied', allowed: false }],
+  })
+  expect(summary).toMatchObject({ lookups: ['A registry.example.org', 'SRV _http._tcp.registry.example.org'], proxied: ['192.0.2.1', 'registry.example.org'], truncated: true })
+  expect(summary.allowed).toHaveLength(24)
 })
 
 test('collect refuses the whole run for an undeclared destination, naming each in boundary.json and result.json (#314)', async () => {

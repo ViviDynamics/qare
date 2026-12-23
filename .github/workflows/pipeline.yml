@@ -2326,6 +2326,7 @@ jobs:
       - name: Judge the result
         shell: bash
         env:
+          EXECUTE_RESULT: ${{ needs.execute.result }}
           IMAGE_REF: ${{ steps.image.outputs.digest }}
           JUDGE_OUTPUT: ${{ steps.workspace.outputs.path }}
           # The planner's key and model: the verifier's prompt is planning
@@ -2409,7 +2410,7 @@ jobs:
             "$IMAGE_REF" qare judge \
             --result evidence/result.json --outDir "$JUDGE_OUTPUT" \
             --plan qa-plan/plan.json --diff qa-inputs/change-planner.diff \
-            --nare /usr/local/bin/nare --profile profile "${flow_actions[@]}" "${dismissed[@]}"
+            --nare /usr/local/bin/nare --profile profile "${flow_actions[@]}" "${dismissed[@]}" --execute-result "$EXECUTE_RESULT"
       - name: Read the judged verdict
         id: recorded
         if: always()
@@ -4092,6 +4093,7 @@ jobs:
       - name: Judge the result on main
         shell: bash
         env:
+          EXECUTE_RESULT: ${{ needs.main_execute.result }}
           IMAGE_REF: ${{ steps.image.outputs.digest }}
           JUDGE_OUTPUT: ${{ steps.workspace.outputs.path }}
           MODEL_KEY: ${{ secrets.model-key }}
@@ -4158,7 +4160,7 @@ jobs:
             "$IMAGE_REF" qare judge \
             --result evidence/result.json --outDir "$JUDGE_OUTPUT" \
             --plan qa-inputs/plan.json --no-diff --no-advisory \
-            --nare /usr/local/bin/nare --profile "$PROFILE"
+            --nare /usr/local/bin/nare --profile "$PROFILE" --execute-result "$EXECUTE_RESULT"
       - name: Read the judged verdict
         id: recorded
         if: always()

@@ -7,6 +7,7 @@ import { PLAN_PROFILE_SOURCES, type PlanProfileSource } from './plan.js'
 import type { ModelUsage } from './metrics.js'
 import { RUNNER_KINDS, type HostKind, type Requirements, type RunnerKind } from './placement.js'
 import { RUNNER_CHECKLIST_ITEMS, type RunnerSafetyFinding } from './runner-safety.js'
+import { MAX_OBSERVATIONS, MAX_OBSERVATION_LENGTH } from './vm-record.js'
 import { BOUNDARY_KINDS, BOUNDARY_MODES, BOUNDARY_NETWORKS, type RunBoundary } from './vm-boundary.js'
 import { DEVICE_KINDS, HOST_OPERATING_SYSTEMS, isUnsafeProfileName, type DeviceKind, type HostOperatingSystem } from './profile.js'
 
@@ -665,6 +666,19 @@ function parseBoundary(value: unknown): RunBoundary {
   }
   const refused = names('refused')
   const incomplete = names('incomplete')
+  let observations: RunBoundary['observations']
+  if (value.observations !== undefined) {
+    const data = value.observations
+    if (value.boundary !== 'vm' || value.network !== 'allow-list' || !isRecord(data) || typeof data.truncated !== 'boolean')
+      fail(field + '.observations', 'observations require a VM allow-list and a boolean truncated flag')
+    const read = (key: string): string[] => {
+      const items = data[key]
+      if (!Array.isArray(items) || items.length > MAX_OBSERVATIONS || !items.every((item) => typeof item === 'string' && item.length > 0 && item.length <= MAX_OBSERVATION_LENGTH))
+        fail(field + '.observations.' + key, 'observations must be bounded lists of names')
+      return items as string[]
+    }
+    observations = { allowed: read('allowed'), lookups: read('lookups'), proxied: read('proxied'), truncated: data.truncated }
+  }
   let monitor: RunBoundary['monitor']
   if (value.monitor !== undefined) {
     if (!isRecord(value.monitor)) fail(`${field}.monitor`, `${field}.monitor must be a JSON object with name and version`)
@@ -677,6 +691,7 @@ function parseBoundary(value: unknown): RunBoundary {
     mode: value.mode as RunBoundary['mode'],
     boundary: value.boundary as RunBoundary['boundary'],
     ...(value.network === undefined ? {} : { network: value.network as NonNullable<RunBoundary['network']> }),
+    ...(observations === undefined ? {} : { observations }),
     ...(monitor === undefined ? {} : { monitor }),
     ...(value.image === undefined ? {} : { image: nonEmptyString(value.image, `${field}.image`, 'guest image') }),
     ...(refused === undefined ? {} : { refused }),

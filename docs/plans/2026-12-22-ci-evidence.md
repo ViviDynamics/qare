@@ -22,6 +22,6 @@ already asks about a single criterion.
 ## Tasks
 
 - [x] Exercise interrupted answers and accounting with the pinned nare.
-- [ ] Test CI and VM observations with missing, partial and refused records.
+- [x] Test CI and VM observations with missing, partial and refused records.
 - [ ] Run blank and filled templates through the collector's parser on disk.
 - [ ] Verify the planner, executor and judge together and document the limits.

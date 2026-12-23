@@ -156,6 +156,21 @@ image the run pulled (`qare job-summary`, and `post-evidence
 writes what it did before: the planning time table by criterion id, the
 outcome counts, and the verdict line with where to find each criterion.
 
+### What the verifier sees from CI
+
+Each judge receives the result of its own completed execute job through
+`--execute-result`. A successful job can still contain a blocked or failed
+QA run. It says nothing about later jobs or the status of the whole PR.
+
+With VM networking enabled the runner records a summary in
+`environment.boundary.observations` in `result.json`. It separates policy
+entries, permitted DNS questions and connections the proxy carried. A DNS
+question alone cannot show that a download happened. The verifier gets
+up to 24 distinct entries per list plus up to 24 refusals and their total.
+An unavailable or partial summary cannot establish an absence. The full
+runner record stays in `boundary.json`. It covers both revisions together,
+so use the separate base and head check evidence for revision-specific claims.
+
 ## Inputs
 
 | Input | Default | What it is |

@@ -90,6 +90,39 @@ export interface BoundaryConnection extends FirewallEntry {
   allowed: boolean
 }
 
+export const MAX_OBSERVATIONS = 24
+export const MAX_OBSERVATION_LENGTH = 280
+
+/** Policy, allowed questions and connections the proxy carried are different facts. */
+export interface NetworkObservations {
+  allowed: string[]
+  lookups: string[]
+  proxied: string[]
+  truncated: boolean
+}
+
+export function networkObservations(record: Pick<BoundaryNetworkRecord, 'allowed' | 'lookups' | 'proxied'>): NetworkObservations {
+  let truncated = false
+  function unique(values: string[]): string[] {
+    const names = new Set<string>()
+    for (const value of values) {
+      if (names.has(value)) continue
+      if (!value || value.length > MAX_OBSERVATION_LENGTH || names.size >= MAX_OBSERVATIONS) {
+        truncated = true
+        continue
+      }
+      names.add(value)
+    }
+    return [...names]
+  }
+  return {
+    allowed: unique(record.allowed),
+    lookups: unique(record.lookups.filter((entry) => entry.allowed).map((entry) => entry.type + ' ' + entry.name)),
+    proxied: unique(record.proxied.filter((entry) => entry.allowed).map((entry) => entry.name ?? entry.address)),
+    truncated,
+  }
+}
+
 export interface BoundaryNetworkRecord {
   /** The allow list as the run held to it: names, wildcards and declared addresses. */
   allowed: string[]
