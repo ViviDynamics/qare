@@ -24,6 +24,8 @@ export interface RunContext {
 /** The job check a planned check becomes; undefined for a kind the runner does not execute. */
 function runnable(check: PlanCheck): JobCheck | undefined {
   switch (check.kind) {
+    case 'pr-template':
+      return { kind: 'pr-template' }
     case 'command':
       return { kind: 'command', run: check.command }
     case 'flow':
@@ -129,7 +131,7 @@ export function jobFromPlan(plan: Plan, context: RunContext): { job: Job; notes:
     const skipped = criterion.checks.filter((check) => runnable(check) === undefined)
     if (skipped.length > 0)
       notes.push(
-        `${criterion.id}: ${skipped.length} check(s) not run, because the runner executes command, mail, flow, tool, visual, a11y and http checks only` +
+        `${criterion.id}: ${skipped.length} check(s) not run, because the runner executes command, mail, flow, tool, visual, a11y, http and pr-template checks only` +
           ` (${[...new Set(skipped.map((check) => check.kind))].join(', ')})`,
       )
     const kinds = [...new Set(skipped.map((check) => check.kind))].join(', ')

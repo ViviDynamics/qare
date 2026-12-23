@@ -74,9 +74,9 @@ test('a plan with a check kind the driver does not serve is refused when it load
 
 test('the planner is not offered a check kind the driver does not serve (#72)', async () => {
   const kindsOf = (schema: ReturnType<typeof planOutputSchema>): string[] => schema.properties.criteria.items.properties.checks.items.properties.kind.enum
-  expect(kindsOf(planOutputSchema([], ELECTRON_FLOW_DRIVER))).toEqual(['command', 'flow', 'mail'])
-  expect(kindsOf(planOutputSchema([], BROWSER_FLOW_DRIVER))).toEqual(['command', 'flow', 'visual', 'mail', 'a11y'])
-  expect(kindsOf(planOutputSchema())).toEqual(['command', 'flow', 'visual', 'mail', 'a11y'])
+  expect(kindsOf(planOutputSchema([], ELECTRON_FLOW_DRIVER))).toEqual(['command', 'flow', 'mail', 'pr-template'])
+  expect(kindsOf(planOutputSchema([], BROWSER_FLOW_DRIVER))).toEqual(['command', 'flow', 'visual', 'mail', 'a11y', 'pr-template'])
+  expect(kindsOf(planOutputSchema())).toEqual(['command', 'flow', 'visual', 'mail', 'a11y', 'pr-template'])
 
   const answer = JSON.stringify(planWith({ kind: 'command', name: 'unit', command: 'node --version' }))
   const runner = new FakeAgentRunner([completed(answer)])

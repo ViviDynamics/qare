@@ -926,6 +926,7 @@ export function planOutputSchema(
     browserless === undefined
       ? ['command', 'flow', 'visual', 'mail', 'a11y'].filter((kind) => !unserved.includes(kind))
       : ['command', ...(browserless.suites ? ['flow'] : []), 'mail']
+  checkKinds.push('pr-template')
   const schema = planSchemaOver(http ? [...checkKinds, 'http'] : checkKinds, kinds)
   if (!http) for (const field of HTTP_CHECK_FIELDS) delete (schema.properties.criteria.items.properties.checks.items.properties as Record<string, unknown>)[field]
   if (browserless === undefined) return schema
@@ -1155,6 +1156,9 @@ function prompt(inputs: PlanInputs, correction?: string): string {
           '',
         ]),
     'A check is one of:',
+    '- pr-template: {"kind":"pr-template","name":"blank and filled PR template"}. Use for local parsing of .github/pull_request_template.md.',
+    '  It runs the criteria reader on the blank template and replaces a single commented ## Acceptance criteria or ## Done when heading',
+    '  with that heading and one sample bullet. It cannot show GitHub rendering, author behaviour or linked issue selection.',
     '- command: {"kind":"command","name":...,"command":"an executable followed by its arguments"}',
     ...(noBrowser === undefined
       ? ['- flow: {"kind":"flow","name":...,"suite":"an existing suite"} or {"kind":"flow","name":...,"actions":[{"action":"open","url":"the url to open first"},{"action":"type","element":{"role":"searchbox","name":"Search"},"value":"Ada Lovelace"},{"action":"click","element":{"role":"button","name":"Search"}},{"action":"assertText","text":"the text that must be visible"}]}']
@@ -1514,6 +1518,8 @@ function aboutOrder(text: string): boolean {
  */
 function reachGuidance(): string[] {
   return [
+    'The local pr-template parser check is executable here. The verifier can also compare a configuration check with this execution job and',
+    'the combined VM network record when available. Neither shows that all CI jobs pass, that a future run passes or which step made a request.',
     'Some criteria no check a pull request run makes can show. An unplannable criterion carries an unplannableClass saying why:',
     ...REACH_CLASSES.map((reachClass) => `- "${reachClass}": ${REACH_CLASS_MEANING[reachClass]}.`),
     `- "gap": ${REACH_CLASS_MEANING.gap}.`,
@@ -2024,7 +2030,7 @@ function browserGap(plan: Plan, inputs: PlanInputs): string | undefined {
     if (!('checks' in criterion)) continue
     for (const check of criterion.checks) {
       // An http check sends a request and opens no page (#378).
-      if (check.kind === 'command' || check.kind === 'mail' || check.kind === 'http') continue
+      if (check.kind === 'command' || check.kind === 'mail' || check.kind === 'http' || check.kind === 'pr-template') continue
       if (check.kind === 'flow' && check.suite !== undefined) continue
       return (
         `criterion ${criterion.id} ${check.kind} check "${check.name}" drives a browser, and the checks run in the qare-${flavour} image ` +
@@ -2875,6 +2881,7 @@ export async function planRun(runner: AgentRunner, inputs: PlanInputs): Promise<
  */
 function checkIdentity(check: Extract<Plan['criteria'][number], { checks: unknown }>['checks'][number]): string | undefined {
   if (check.kind === 'flow' && check.suite !== undefined) return `suite ${check.suite}${check.filter === undefined ? '' : ` with filter ${check.filter}`}`
+  if (check.kind === 'pr-template') return 'pr-template'
   if (check.kind === 'command') return `command ${check.command.trim().split(/\s+/).join(' ')}`
   if (check.kind === 'http') return `request ${check.method} ${check.path}`
   return undefined

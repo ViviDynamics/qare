@@ -835,6 +835,15 @@ runs the sweep in judge before the model is asked, and again the moment a
 reply is made when the caller listens for `issue_comment`
 ([pipeline.md](./pipeline.md)).
 
+### Pull request template checks
+
+A plan may request `{"kind":"pr-template","name":"Blank and filled template"}`.
+The job accepts just `{"kind":"pr-template"}`. It reads a fixed regular file
+in the checkout without a shell or browser. The PR criteria reader must
+return no criteria on the original and exactly the injected criterion on
+the filled example. A parser error or an ambiguous placeholder fails the
+check. See [Testing a pull request template](pipeline.md#testing-a-pull-request-template).
+
 ### HTTP checks
 
 An API criterion ("POST /orders with no items returns 422") is about what the

@@ -15,6 +15,7 @@ export type {
   PlannedCriterion,
   UnplannableCriterion,
   CommandCheck,
+  PrTemplateCheck,
   FlowCheck,
   VisualCheck,
   HttpCheck,

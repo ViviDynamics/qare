@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { checkPrTemplate } from './pr-template.js'
 import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { a11yConfigOf, asksForAccessibility, type A11yCounts, type ProfileA11y } from './a11y.js'
@@ -2747,6 +2748,7 @@ function validatePlanValues(criteria: JobCriterion[], profile: QaProfile, values
         validateHttpCheck(check, profile, values, base)
         continue
       }
+      if (check.kind === 'pr-template') continue
       const allow = (field: string) => (name: string): boolean => {
         if (!name.startsWith('mail.')) return false
         validateMailArtefactName(name, mailChecks, field)
@@ -3038,6 +3040,18 @@ async function runCriterion(
         quarantinedHere = true
         if (unverifiedReason === undefined) unverifiedReason = quarantinedReason(fold)
       } else if (fold.kind === 'unverified' && unverifiedReason === undefined) unverifiedReason = fold.reason
+    }
+    if (substituted.kind === 'pr-template') {
+      foldCriterion(await settleCheck(async (attempt) => {
+        const dir = dirFor(index, attempt)
+        const record = await checkPrTemplate(job.repoPath)
+        await mkdir(join(job.evidenceDir, dir), { recursive: true })
+        const path = join(dir, 'pr-template.json')
+        await writeFile(join(job.evidenceDir, path), JSON.stringify(redactValue(record, sweepRules), null, 2) + '\n')
+        evidence.push(path)
+        return record
+      }, policy.attempts))
+      continue
     }
     if (substituted.kind === 'mail') {
       mail.waited.add(substituted.address)
@@ -3579,6 +3593,7 @@ function validateHttpCheck(check: JobHttpCheck, profile: QaProfile, values: RunV
  * walk already refused the run.
  */
 function substituteCheck(check: JobCheck, values: RunValues): JobCheck {
+  if (check.kind === 'pr-template') return check
   // A flow's vocabulary is fixed and closed, but the strings it carries (a
   // URL, a typed value, a text to assert) may name run values (#122).
   if (check.kind === 'flow') {

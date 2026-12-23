@@ -156,6 +156,21 @@ image the run pulled (`qare job-summary`, and `post-evidence
 writes what it did before: the planning time table by criterion id, the
 outcome counts, and the verdict line with where to find each criterion.
 
+### Testing a pull request template
+
+A criterion such as “The untouched PR template supplies no criteria and a
+filled template supplies one” can use a `pr-template` check. QARE reads
+`.github/pull_request_template.md` in each checkout that runs. It uses the
+same criteria reader as collection, first on the blank document and then on
+a copy with the commented heading replaced by that heading and one example
+bullet. The template must have one HTML comment containing a standalone
+`## Acceptance criteria` or `## Done when` heading.
+
+The check records counts and the sample in `pr-template.json` without
+copying the template into evidence. Missing, linked, unreadable or oversized
+files (over 64 KiB) are unverified. GitHub's template selection and the
+author's actual edits remain outside this check.
+
 ### What the verifier sees from CI
 
 Each judge receives the result of its own completed execute job through

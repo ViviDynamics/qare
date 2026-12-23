@@ -106,7 +106,7 @@ export interface JobHttpCheck extends HttpCheckFields {
   name?: string
 }
 
-export type JobCheck = JobCommandCheck | JobMailCheck | JobFlowCheck | JobToolCheck | JobVisualCheck | JobA11yCheck | JobHttpCheck
+export type JobCheck = { kind: 'pr-template' } | JobCommandCheck | JobMailCheck | JobFlowCheck | JobToolCheck | JobVisualCheck | JobA11yCheck | JobHttpCheck
 
 export interface JobCriterion {
   id: string
@@ -424,6 +424,10 @@ function parseFlowCheck(value: Record<string, unknown>, base: string): JobFlowCh
 
 function parseCheck(value: unknown, base: string): JobCheck {
   if (!isRecord(value)) fail(base, 'check must be a YAML object with a kind and the fields of that kind')
+  if (value.kind === 'pr-template') {
+    for (const key of Object.keys(value)) if (key !== 'kind') fail(base + '.' + key, 'pr-template takes no arguments')
+    return { kind: 'pr-template' }
+  }
   if (value.kind === 'mail') return parseMailCheck(value, base)
   if (value.kind === 'flow') return parseFlowCheck(value, base)
   if (value.kind === 'tool') return parseToolCheck(value, base)
@@ -434,7 +438,7 @@ function parseCheck(value: unknown, base: string): JobCheck {
     return { kind: 'http', ...(name === undefined ? {} : { name }), ...parseHttpFields(value, base, fail) }
   }
   if (value.kind !== 'command')
-    fail(`${base}.kind`, `unknown check kind ${JSON.stringify(value.kind)} (job checks are command, mail, flow, tool, visual, a11y or http checks, expected "command", "mail", "flow", "tool", "visual", "a11y" or "http")`)
+    fail(`${base}.kind`, `unknown check kind ${JSON.stringify(value.kind)} (job checks are pr-template, command, mail, flow, tool, visual, a11y or http checks, expected "pr-template", "command", "mail", "flow", "tool", "visual", "a11y" or "http")`)
   const run = nonEmptyString(value.run, `${base}.run`, 'run command')
   const cwd = value.cwd === undefined ? undefined : nonEmptyString(value.cwd, `${base}.cwd`, 'working directory')
   const timeoutMs = parseTimeoutMs(value.timeoutMs, `${base}.timeoutMs`)
