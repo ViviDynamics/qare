@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
 import { networkObservations } from '../src/vm-record.js'
-import { boundaryPolicyOf, bufferSource, CACHE_ROOT, CACHE_STREAM_BOUNDS, checkEvidenceStream, collectCacheStream, collectEvidence, extractEvidenceStream, loadResult, OUTPUT_HEADER_BYTES, parseFirewallRecord, readOutputHeader, validateProfileConfig } from '../src/index.js'
+import { FakeAgentRunner, judgeExecuted, runJob, boundaryPolicyOf, bufferSource, CACHE_ROOT, CACHE_STREAM_BOUNDS, checkEvidenceStream, collectCacheStream, collectEvidence, extractEvidenceStream, loadResult, OUTPUT_HEADER_BYTES, parseFirewallRecord, readOutputHeader, validateProfileConfig } from '../src/index.js'
 
 // Test files carry no network literals (the offline scanner), so URLs are joined at runtime.
 const url = (scheme: string, rest: string): string => `${scheme}://${rest}`
@@ -182,12 +182,16 @@ test('a real tar of an evidence directory, as the guest agent makes it, passes',
   mkdirSync(join(dir, 'evidence/checks/c1'), { recursive: true })
   writeFileSync(join(dir, 'evidence/result.json'), '{}')
   writeFileSync(join(dir, `evidence/checks/c1/${'n'.repeat(150)}.txt`), 'long name')
+  const checked = check(guestArchive(dir))
+  expect(checked.ok, checked.ok ? '' : checked.rule).toBe(true)
+})
+
+function guestArchive(dir: string): Buffer {
   // GNU tar in the guest; on macOS bsdtar, told to leave out the AppleDouble entries it would add (the rules refuse them).
   const made = spawnSync('tar', ['--format=pax', '--no-xattrs', '-C', dir, '-cf', '-', 'evidence'], { maxBuffer: 1 << 24, env: { ...process.env, COPYFILE_DISABLE: '1' } })
   expect(made.status, made.stderr?.toString()).toBe(0)
-  const checked = check(made.stdout)
-  expect(checked.ok, checked.ok ? '' : checked.rule).toBe(true)
-})
+  return made.stdout
+}
 
 function disk(stream: Buffer, exit = 0): Buffer {
   const head = Buffer.alloc(OUTPUT_HEADER_BYTES)
@@ -343,6 +347,70 @@ test('collect writes the policy and the network record beside the evidence, and 
   expect(() => loadResult(altered({ lookups: [123] }))).toThrow(/observations/)
   expect(() => loadResult(altered({ allowed: Array(25).fill('one') }))).toThrow(/observations/)
   expect(() => loadResult(altered({ truncated: 'false' }))).toThrow(/observations/)
+})
+
+// Replay the public resolver and proxy observation from Actions run
+// 51240032209 in #566. Keep the two checkouts local. The extra denied
+// question exercises a refusal, which that hosted run did not have.
+test('the verifier sees the hosted VM observation and refusal alongside distinct base and head run evidence (#565)', async () => {
+  const guest = scratch()
+  const host = scratch()
+  const base = scratch()
+  for (const [root, heading] of [[guest, 'Acceptance criteria'], [base, 'Done when']] as const) {
+    mkdirSync(join(root, '.github'))
+    writeFileSync(join(root, '.github/pull_request_template.md'), '<!--\n## ' + heading + '\n-->\n')
+  }
+  const text = 'The template collects exactly one supplied bullet'
+  await runJob({
+    id: 'compare', repoPath: guest, baseRef: 'before', headRef: 'after', post: 'none',
+    evidenceDir: join(guest, 'evidence'), criteria: [{ id: 'template', text, checks: [{ kind: 'pr-template' }] }],
+    profile: { inline: {
+      app: {
+        boot: { compose: 'compose.qa.yaml', service: 'web' }, health: { http: url('http', 'localhost:3000/up'), timeout: '30s' },
+        seed: { command: 'true' }, login: { fixture: 'fixtures/users.yml', role: 'admin' },
+      },
+      stubs: [], visual: { widths: [], themes: [] }, suites: [], base: { criteria: 'all' },
+    } },
+  }, { runCompose: async () => ({ code: 0, stdout: '', stderr: '' }), probe: async () => ({ ok: true }), base: { repoPath: base } })
+  const output = join(host, 'output.img')
+  writeFileSync(output, disk(guestArchive(guest)))
+  const name = 'en.wikipedia.org'
+  const address = '208.80.153.224'
+  const policy = boundaryPolicyOf([{ label: '.qa', profile: validateProfileConfig({ target: { url: url('https', name), health: { http: '/', timeout: '30s' } } }) }])
+  const evidenceDir = join(host, 'evidence')
+  const outcome = await collectEvidence({
+    output, evidenceDir, boundary: BOUNDARY,
+    network: {
+      policy,
+      resolver: {
+        schemaVersion: '1', malformed: 0, complete: true,
+        lookups: [
+          { name, type: 'A', allowed: true, entry: name, addresses: [address], count: 1 },
+          { name: 'denied.example', type: 'A', allowed: false, count: 1 },
+        ],
+        proxy: { connections: [{ name, address, port: 443, protocol: 'https', allowed: true, count: 1 }], silent: 0, capped: false },
+      },
+      firewall: { passed: [{ address, protocol: 'tcp', port: 443, packets: 1 }], refused: [], ipv6Packets: 0, otherFrames: 0, full: [] },
+    },
+  })
+  expect(outcome).toMatchObject({ ok: true, verdict: 'refused' })
+  const executed = loadResult(readFileSync(join(evidenceDir, 'result.json'), 'utf8'))
+  const verifier = new FakeAgentRunner([{ status: 'completed', stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1 }, output: JSON.stringify({ findings: [] }) }])
+  const { result } = await judgeExecuted(executed, { verifier, texts: { template: text }, diff: 'd', executeJob: 'failure' })
+  expect(result.verdict).toBe('refused')
+  expect(verifier.requests).toHaveLength(1)
+  const input = JSON.parse(verifier.requests[0]!.prompt.split('\n').at(-1)!)
+  expect(input.runEvidence).toMatchObject({
+    executeJob: 'failure',
+    vm: { complete: true, refused: ['denied.example (dns)'], observations: { allowed: [name], lookups: ['A ' + name], proxied: [name] } },
+  })
+  expect(input.criteria).toHaveLength(2)
+  for (const [i, side, heading] of [[0, 'head', '## Acceptance criteria'], [1, 'base', '## Done when']] as const) {
+    const path = side + '/checks/template/0/pr-template.json'
+    expect(input.criteria[i].side ?? 'head').toBe(side)
+    expect(input.criteria[i].evidence).toEqual([path])
+    expect(JSON.parse(readFileSync(join(evidenceDir, path), 'utf8')).heading).toBe(heading)
+  }
 })
 
 test('network observations separate allowed queries and carried connections and cap unique values (#565)', () => {
