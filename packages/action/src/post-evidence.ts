@@ -34,10 +34,31 @@ export class GitHubEvidencePoster implements EvidencePoster {
     if (author.trim() === '') throw new GitHubClientError('the comment author is a GitHub login')
   }
 
+  async postSkip(): Promise<string | undefined> {
+    return this.upsert([
+      '## QARE skipped verification',
+      '',
+      'No acceptance criteria were found in the linked issues or PR description. No checks ran and there is no verdict for this run.',
+      '',
+      'To request verification, edit the PR description and add an observable outcome under this heading.',
+      '',
+      '```markdown',
+      '## Acceptance criteria',
+      '- The export includes taxes.',
+      '```',
+      '',
+      'Save the description to start a run if this workflow listens for edits. If only a linked issue changed or this workflow does not listen for edits, push a commit.',
+    ].join('\n'), 'skipped')
+  }
+
   async postComment(body: string): Promise<string | undefined> {
+    return this.upsert(body, 'checked')
+  }
+
+  private async upsert(body: string, action: 'checked' | 'skipped'): Promise<string | undefined> {
     // The comment is updated in place as the pull request moves, so it says
     // which commit it describes.
-    const marked = `${EVIDENCE_MARKER}\n${body}\n\n<sub>qare checked ${this.headSha}</sub>`
+    const marked = `${EVIDENCE_MARKER}\n${body}\n\n<sub>qare ${action} ${this.headSha}</sub>`
     const existing = (await this.client.listIssueComments(this.pr))
       .filter((comment) => comment.user?.login === this.author && comment.body?.startsWith(EVIDENCE_MARKER))
       .pop()

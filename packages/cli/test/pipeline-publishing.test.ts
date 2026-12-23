@@ -105,6 +105,6 @@ test('advisory context is GET only in collect and new replies run in publishing 
 test('report waits for publishing and prefers the judged verdict over executed input', () => {
   expect(jobs.report?.needs).toContain('publish')
   expect(jobs.report?.if).toContain("needs.publish.outputs.posted != 'true'")
-  const report = jobs.report?.steps.find((step) => step.name === 'Report the failure on the pull request')
+  const report = jobs.report?.steps.find((step) => step.name === 'Report the failure or skip on the pull request')
   expect(report?.env?.RECORDED_VERDICT).toBe('${{ needs.judge.outputs.verdict || needs.execute.outputs.verdict }}')
 })

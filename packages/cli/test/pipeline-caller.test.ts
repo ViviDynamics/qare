@@ -413,7 +413,7 @@ test('the identity reaches the steps that post, and nothing else', () => {
     'publish: Carry out the advisory replies',
     'publish: File stub issues (refused runs only)',
     'publish: Post the evidence on the pull request',
-    'report: Report the failure on the pull request',
+    'report: Report the failure or skip on the pull request',
     'advisory: Carry out the advisory replies',
     'requeue: Re-queue refused PRs unblocked by the merged stubs',
     // #294: the one step of the main lane that writes to GitHub, or on a dry run only reads.

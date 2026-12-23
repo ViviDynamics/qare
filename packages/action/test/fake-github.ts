@@ -24,6 +24,8 @@ export interface FakeAccount {
 
 /** A pull request as the fake serves it to blame (#154). */
 export interface FakePullRecord {
+  headSha?: string
+  body?: string | null
   title: string
   author?: FakeAccount
   mergedBy?: FakeAccount
@@ -545,7 +547,7 @@ export function startFakeGithub(): Promise<FakeGithub> {
       const record = pullRecords.get(Number(parts[4]))
       if (record === undefined) return respond(response, 404, { message: 'pull request not found' })
       if (parts.length === 5) {
-        respond(response, 200, { number: Number(parts[4]), title: record.title, user: record.author ?? null, merged_by: record.mergedBy ?? null, merged_at: record.merged ? '2026-09-29T00:00:00Z' : null })
+        respond(response, 200, { number: Number(parts[4]), title: record.title, user: record.author ?? null, merged_by: record.mergedBy ?? null, merged_at: record.merged ? '2026-09-29T00:00:00Z' : null, head: { sha: record.headSha }, body: record.body, state: record.merged ? 'closed' : 'open' })
         return
       }
       const perPage = Number(url.searchParams.get('per_page') ?? '30')

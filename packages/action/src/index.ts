@@ -59,6 +59,7 @@ export async function main(argv: string[], out: Writer = process.stdout, err: Wr
     if (command === 'post-questions') return await postQuestionsCommand(rest, out)
     if (command === 'sweep-report') return await sweepReportCommand(rest, out)
     if (command === 'report-failure') return await reportFailureCommand(rest, out)
+    if (command === 'report-skip') return await reportSkipCommand(rest, out)
     if (command === 'advisory-context') return await advisoryContextCommand(rest, out)
     if (command === 'advisory-replies') return await advisoryRepliesCommand(rest, out)
     if (command === 'main-findings') return await mainFindingsCommand(rest, out)
@@ -69,7 +70,7 @@ export async function main(argv: string[], out: Writer = process.stdout, err: Wr
   }
   entry(out)
   if (command !== undefined) {
-    err.write(`unknown command ${JSON.stringify(command)}: qare-action understands "stub-issues", "requeue", "post-evidence", "ingest-deliver", "post-questions", "sweep-report", "report-failure", "advisory-context", "advisory-replies", "main-findings" and "fleet-report"\n`)
+    err.write(`unknown command ${JSON.stringify(command)}: qare-action understands "stub-issues", "requeue", "post-evidence", "ingest-deliver", "post-questions", "sweep-report", "report-failure", "report-skip", "advisory-context", "advisory-replies", "main-findings" and "fleet-report"\n`)
     return 1
   }
   return 0
@@ -239,6 +240,26 @@ async function postEvidenceCommand(argv: string[], out: Writer): Promise<number>
   out.write(`posted verdict ${result.verdict} on pull request #${pr} at ${headSha.slice(0, 12)}\n`)
   if (result.verdict === 'blocked') out.write(`blocked verdict posted as check run ${blockedFlag === 'failure' ? 'failure' : 'neutral'}\n`)
   if (riding.length > 0) out.write(`asked ${riding.length} question(s) in the evidence comment\n`)
+  return 0
+}
+
+/** Only an explicit, successful empty collection may request this notice. */
+async function reportSkipCommand(argv: string[], out: Writer): Promise<number> {
+  const flags = parseFlags(argv)
+  const pr = flags.number('pr')
+  const sha = flags.string('sha')
+  const body = process.env.QARE_PR_BODY
+  if (pr === undefined || sha === undefined || body === undefined)
+    throw new GitHubClientError('qare-action report-skip needs --pr, --sha and QARE_PR_BODY')
+  const client = new GitHubClient({ repository: flags.string('repository'), apiRoot: flags.string('api-root'), tokenEnv: flags.string('token-env') })
+  const poster = new GitHubEvidencePoster(client, pr, sha, await client.identity.login())
+  if (!(await client.pullMatches(pr, sha, body))) {
+    out.write('The pull request changed or closed. No skip notice posted.\n')
+    return 0
+  }
+  // A skip has no verdict. Never replace a failing check with a neutral one.
+  await poster.postSkip()
+  out.write('Posted the missing criteria notice on the pull request.\n')
   return 0
 }
 

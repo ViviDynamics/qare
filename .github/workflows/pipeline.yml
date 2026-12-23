@@ -109,7 +109,7 @@ name: QARE pipeline
 #
 # Read all issues the pull request closes (#98) before considering criteria
 # in its description (#560). When neither states any, collect explains the
-# skip and later jobs stay idle.
+# skip. The report job can post the notice without running the model.
 #
 # collect reads the issue so the model-key job never needs a GitHub token,
 # which keeps the secret-hygiene map above true rather than approximately true.
@@ -634,10 +634,10 @@ jobs:
           if [ ! -f criteria.json ]; then
             cat issue-criteria.out >> "$GITHUB_STEP_SUMMARY"
             echo "criteria=none" >> "$GITHUB_OUTPUT"
-            echo "::notice::QARE skipped verification. Add an Acceptance criteria list to the PR description or a linked issue, then push a commit."
+            echo "::notice::QARE skipped verification. Add an Acceptance criteria list to the PR description. Push a commit if the caller does not listen for edits."
             {
               echo ""
-              echo "Add one observable behaviour per bullet to the PR description or an issue it closes, then push a commit. For example"
+              echo "Add one observable behaviour per bullet. Save the PR description to trigger an edit run. Push a commit for issue-only changes or callers without edit events."
               echo ""
               echo '```markdown'
               echo '## Acceptance criteria'
@@ -2800,6 +2800,8 @@ jobs:
   # sticky comment and a failing check run saying no criterion was evaluated
   # and the failure is qare's side or the runner's, not the project's.
 
+  # A successful empty collection can also update the PR comment, without
+  # a verdict. Dependabot's read-only token can only show the job summary.
   report:
     name: report (GitHub token only)
     needs: [collect, plan, execute, judge, publish]
@@ -2808,7 +2810,9 @@ jobs:
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       needs.publish.outputs.posted != 'true' &&
-      contains(needs.*.result, 'failure')
+      (contains(needs.*.result, 'failure') ||
+       (!cancelled() && github.actor != 'dependabot[bot]' &&
+        needs.collect.result == 'success' && needs.collect.outputs.criteria == 'none'))
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     permissions:
       # actions: read is for listing this run's jobs and steps.
@@ -2882,7 +2886,7 @@ jobs:
           fi
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - name: Report the failure on the pull request
+      - name: Report the failure or skip on the pull request
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -2895,11 +2899,17 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REPORT_SKIP: ${{ needs.collect.outputs.criteria == 'none' && !contains(needs.*.result, 'failure') }}
+          QARE_PR_BODY: ${{ github.event.pull_request.body }}
           # Prefer the judged verdict; otherwise report the recorded execution
           # as unpublished, without treating it as verified.
           RECORDED_VERDICT: ${{ needs.judge.outputs.verdict || needs.execute.outputs.verdict }}
         run: |
           set -euo pipefail
+          if [ "$REPORT_SKIP" = "true" ]; then
+            node packages/action/dist/index.js report-skip --pr "$PR_NUMBER" --sha "$HEAD_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           node packages/action/dist/index.js report-failure \
             --run-id "$RUN_ID" --attempt "$RUN_ATTEMPT" \
             --pr "$PR_NUMBER" --sha "$HEAD_SHA" --run-url "$RUN_URL" \

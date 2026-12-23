@@ -79,6 +79,38 @@ async function postEvidence(): Promise<number> {
 
 const evidenceComments = () => fake.commentRecords.filter((record) => record.body.startsWith(EVIDENCE_MARKER))
 
+const skip = () => run(['report-skip', '--pr', '12', '--sha', SHA])
+
+test('missing criteria leave one actionable skip notice and the later verdict replaces it on the same commit', async () => {
+  configure({ ...APP, QARE_PR_BODY: '' })
+  fake.pullRecords.set(12, { title: 'test', body: null, headSha: SHA, merged: false, files: [], reviews: [] })
+  expect(await skip()).toBe(0)
+  expect(await skip()).toBe(0)
+  expect(evidenceComments().map((r) => r.author)).toEqual(['qare[bot]'])
+  const notice = evidenceComments()[0]?.body
+  expect(notice).toContain('QARE skipped verification')
+  expect(notice).toContain('## Acceptance criteria')
+  expect(notice).toContain('edit')
+  expect(notice).not.toMatch(/qare checked|passed/)
+  expect(fake.checkRuns).toHaveLength(0)
+  expect(await postEvidence()).toBe(0)
+  expect(evidenceComments()).toHaveLength(1)
+  expect(evidenceComments()[0]?.body).toContain('QARE run: passed')
+  expect(evidenceComments()[0]?.body).not.toContain('skipped verification')
+})
+
+test('a superseded skip cannot replace a result after a push or a description edit', async () => {
+  configure({ ...ACTIONS, QARE_PR_BODY: 'old' })
+  const pull = { title: 'new', body: 'new', headSha: SHA, merged: false, files: [], reviews: [] }
+  fake.pullRecords.set(12, pull)
+  expect(await postEvidence()).toBe(0)
+  expect(await skip()).toBe(0)
+  fake.pullRecords.set(12, { ...pull, body: 'old', headSha: 'a'.repeat(40) })
+  expect(await skip()).toBe(0)
+  expect(evidenceComments()[0]?.body).toContain('QARE run: passed')
+  expect(fake.checkRuns).toHaveLength(1)
+})
+
 for (const [name, env, login, checksAuthor] of [
   ['the App', APP, 'qare[bot]', 'Bearer ghs_fake_installation_1'],
   ['a personal access token', TOKEN, 'jason', `Bearer ${FAKE_TOKEN}`],

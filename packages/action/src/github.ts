@@ -304,6 +304,12 @@ export class GitHubClient {
     }
   }
 
+  /** An edit can supersede a workflow without changing the commit. */
+  async pullMatches(number: number, head: string, body: string): Promise<boolean> {
+    const pull = await this.request<{ state: string; head: { sha: string }; body: string | null }>('GET', `/repos/${this.repository}/pulls/${number}`)
+    return pull.state === 'open' && pull.head.sha === head && (pull.body ?? '') === body
+  }
+
   /** The paths a pull request changed, at most `limit` of them. */
   async listPullFiles(number: number, limit: number): Promise<string[]> {
     const files: string[] = []
