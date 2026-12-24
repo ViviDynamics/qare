@@ -999,7 +999,10 @@ HELO name, not always `smtp.mailfrom`).
 Whichever way it goes, `message.json` carries what was read, `authentication`
 (the server, the From domain, and each result with its domain and whether it
 aligns) and `placement`, and the comment shows them in one line beside the
-message.
+message. If a requested code is absent or delivery leaves a check
+unverified, the criterion's evidence list links to the redacted
+`message.json` for that check. A check that received no matching message
+adds no link. The outcome stays `unverified` in both cases.
 
 Where the messages come from is the profile's business, not the plan's, so the
 same check text reads from whatever source the profile declares (#65). Every

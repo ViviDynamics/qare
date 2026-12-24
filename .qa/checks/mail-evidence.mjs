@@ -56,24 +56,40 @@ if (check === 'quoted-auth') {
         placement: 'inbox',
       }],
     })
-    const criterion = result.criteria[0]
+    // Follow the result of this one synthetic job. A file left on disk
+    // without a link from its mail criterion cannot establish ownership.
+    const resultFile = 'result.json'
+    const saved = JSON.parse(await readFile(join(job.evidenceDir, resultFile), 'utf8'))
+    assert.equal(saved.job.id, job.id)
+    assert.equal(saved.criteria.length, 1)
+    const criterion = saved.criteria[0]
+    assert.deepEqual(criterion, result.criteria[0])
+    assert.equal(criterion.id, job.criteria[0].id)
     assert.equal(criterion.outcome, 'unverified')
     assert.match(criterion.reason, /carries no one-time code/)
-    // The missing code leaves the nested criterion unverified. Its file
-    // still exists on disk even though the result has no evidence list.
-    const messagePath = 'checks/mail/0/message.json'
+    const mailCheck = job.criteria[0].checks[0]
+    assert.deepEqual(criterion.evidence, [`checks/${criterion.id}/0/message.json`])
+    const [messagePath] = criterion.evidence
     const bytes = await readFile(join(job.evidenceDir, messagePath))
     const message = JSON.parse(bytes.toString('utf8'))
     assert.deepEqual(message.authentication.results, [{ method: 'dkim', result: 'pass', domain: 'example.test', aligned: true }])
     assert.equal(message.placement, 'inbox')
     const proof = criterion.mail[0]
+    assert.equal(proof.check, mailCheck.name)
+    assert.equal(proof.address, message.address)
+    assert.equal(proof.subject, message.subject)
     assert.match(proof.delivery, /dkim=pass/)
     // The stream redactor treats keys starting with "auth" as credentials.
     // Emit the observed receiver/results under neutral names so it cannot
     // consume the remaining JSON; the actual message.json stays untouched.
     const { authentication, ...record } = message
     console.log(JSON.stringify({
-      check, criterion: criterion.id, outcome: criterion.outcome, reason: criterion.reason,
+      check,
+      nestedRun: {
+        job: saved.job.id, resultFile,
+        check: { kind: mailCheck.kind, name: mailCheck.name, requestedCode: mailCheck.code !== undefined },
+        criterion: criterion.id, outcome: criterion.outcome, reason: criterion.reason, evidence: criterion.evidence,
+      },
       readBack: { path: messagePath, bytes: bytes.length },
       message: { ...record, receiver: authentication.authserv, evaluatedResults: authentication.results }, proof,
     }))
