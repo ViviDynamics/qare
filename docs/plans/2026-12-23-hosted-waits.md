@@ -21,3 +21,4 @@ nare. Keep the existing CLI defaults and workflow triggers.
 - [x] Exercise four temporary refusals followed by success, an excessive
   requested delay and a permanent refusal against the pinned wheel.
 - [x] Verify the current PR safeguards and document both limits.
+- [x] Verify the latest stable nare wheel against the release digest and run the hosted budget through that pin.
