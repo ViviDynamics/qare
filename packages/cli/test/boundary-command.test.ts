@@ -6,7 +6,7 @@ import { PassThrough } from 'node:stream'
 import { expect, test } from 'vitest'
 import { main } from '../src/index.js'
 import type { Writer } from '../src/index.js'
-import { ask, fakeUpstream, freePort, sendAndRead } from './boundary-sockets.js'
+import { ask, fakeUpstream, holdPort, sendAndRead, tcpRcode } from './boundary-sockets.js'
 
 // The runner's side of the VM boundary (#314, ADR-0014): what the execute job
 // runs outside the VM, in the flavour image, with no network.
@@ -180,7 +180,7 @@ test('qare boundary dns answers from the allow list, lets each address through w
   await main(['boundary', 'policy', ...runArgs], policyOut.writer, capture().writer)
   await writeFile(join(dir, 'policy.json'), policyOut.lines.join(''))
   const upstream = await fakeUpstream({ 'registry.example.org': ['93.184.215.14', '169.254.169.254'] })
-  const port = await freePort()
+  const err = capture()
   const stdin = new PassThrough()
   const said: string[] = []
   const proxyPorts = new Map<string, { http: number; https: number }>()
@@ -203,16 +203,25 @@ test('qare boundary dns answers from the allow list, lets each address through w
   }
   const record = join(dir, 'dns.json')
   const running = main(
-    ['boundary', 'dns', '--listen', `127.0.0.1:${port}`, '--policy', join(dir, 'policy.json'), '--record', record, '--upstream', `127.0.0.1:${upstream.port}`, '--proxy-ports', '0-0'],
+    ['boundary', 'dns', '--listen', '127.0.0.1:0', '--policy', join(dir, 'policy.json'), '--record', record, '--upstream', `127.0.0.1:${upstream.port}`, '--proxy-ports', '0-0'],
     out,
-    capture().writer,
+    err.writer,
     {},
     stdin,
   )
   try {
-    await listening
-    expect(await ask(port, 'registry.example.org')).toEqual({ rcode: 0, addresses: ['93.184.215.14'] })
-    expect(await ask(port, 'exfil.example.net')).toEqual({ rcode: 3, addresses: [] })
+    // A failed startup exits without ever sending ready.
+    const exit = await Promise.race([listening, running])
+    expect(exit, err.lines.join('')).toBeUndefined()
+    const ports = /^qare boundary dns listening on UDP (\d+) and TCP (\d+)$/m.exec(err.lines.join(''))
+    expect(ports).not.toBeNull()
+    const udp = Number(ports![1])
+    const tcp = Number(ports![2])
+    expect(udp).toBeGreaterThan(0)
+    expect(tcp).toBeGreaterThan(0)
+    expect(await ask(udp, 'registry.example.org')).toEqual({ rcode: 0, addresses: ['93.184.215.14'] })
+    expect(await ask(udp, 'exfil.example.net')).toEqual({ rcode: 3, addresses: [] })
+    expect(await tcpRcode(tcp, 'exfil.example.net')).toBe(3)
     // The declared address is let through before the resolver answers anything.
     expect(said).toEqual(['allow 93.184.216.1 <ports>', 'ready', 'allow 93.184.215.14 <ports>'])
     expect(upstream.asked).toEqual(['registry.example.org'])
@@ -222,9 +231,10 @@ test('qare boundary dns answers from the allow list, lets each address through w
     // While it runs, its record says it has not stopped.
     expect(JSON.parse(await readFile(record, 'utf8')).stopped).toBe(false)
   } finally {
-    stdin.write('stop\n')
-    expect(await running).toBe(0)
+    if (!stdin.destroyed) stdin.write('stop\n')
+    const code = await running
     await upstream.close()
+    expect(code, err.lines.join('')).toBe(0)
   }
   // Its input is let go once it stops, so nothing keeps the process up: a
   // runner stopping its container is not left waiting out docker's grace.
@@ -233,13 +243,55 @@ test('qare boundary dns answers from the allow list, lets each address through w
   expect(written).toMatchObject({ schemaVersion: '1', complete: true, stopped: true })
   expect(written.lookups).toEqual([
     { name: 'registry.example.org', type: 'A', allowed: true, entry: 'registry.example.org', addresses: ['93.184.215.14'], withheld: ['169.254.169.254'], count: 1 },
-    { name: 'exfil.example.net', type: 'A', allowed: false, count: 1 },
+    { name: 'exfil.example.net', type: 'A', allowed: false, count: 2 },
   ])
   expect(written.proxy).toEqual({
     connections: [{ address: '93.184.215.14', port: 80, protocol: 'http', name: 'other.example.net', allowed: false, reason: 'asked for other.example.net, which the allow list does not declare', count: 1 }],
     silent: 0,
     capped: false,
   })
+})
+
+test.each(['udp', 'tcp'] as const)('qare boundary dns exits cleanly when the %s port is busy (#579)', async (protocol) => {
+  const { dir, runArgs } = await repo(`${COMMAND_BOOT}outbound:\n  hosts: [93.184.216.1]\n`)
+  const policy = capture()
+  expect(await main(['boundary', 'policy', ...runArgs], policy.writer, capture().writer)).toBe(0)
+  await writeFile(join(dir, 'policy.json'), policy.lines.join(''))
+  const busy = await holdPort(protocol)
+  const stdin = new PassThrough()
+  const err = capture()
+  const lines: string[] = []
+  const out: Writer = {
+    write: (chunk) => {
+      lines.push(chunk.trim())
+      if (chunk.startsWith('allow ')) stdin.write(`ok ${chunk.split(' ')[1]}\n`)
+      if (chunk.trim() === 'ready') stdin.write('stop\n')
+      return true
+    },
+  }
+  const before = process.listenerCount('SIGTERM')
+  try {
+    const code = await main(
+      ['boundary', 'dns', '--listen', `127.0.0.1:${busy.port}`, '--policy', join(dir, 'policy.json'), '--record', join(dir, 'dns.json'), '--proxy-ports', '0-0'],
+      out, err.writer, {}, stdin,
+    )
+    expect(code).toBe(4)
+    expect(err.lines.join('')).toContain('EADDRINUSE')
+    expect(lines).toEqual([expect.stringMatching(/^allow 93\.184\.216\.1 \d+ \d+$/)])
+    expect(stdin.destroyed).toBe(true)
+    expect(process.listenerCount('SIGTERM')).toBe(before)
+    // Both proxy listeners and, on a TCP failure, the earlier UDP bind are gone.
+    for (const port of lines[0]!.split(' ').slice(2)) {
+      const probe = await holdPort('tcp', Number(port))
+      await probe.close()
+    }
+    if (protocol === 'tcp') {
+      const probe = await holdPort('udp', busy.port)
+      await probe.close()
+    }
+  } finally {
+    await busy.close()
+  }
 })
 
 test('qare boundary dns stops before it answers anything when a declared address cannot be let through (#314, phase 5)', async () => {
@@ -259,7 +311,7 @@ test('qare boundary dns stops before it answers anything when a declared address
     },
   }
   const err = capture()
-  const code = await main(['boundary', 'dns', '--listen', `127.0.0.1:${await freePort()}`, '--policy', join(dir, 'policy.json'), '--record', join(dir, 'dns.json'), '--proxy-ports', '0-0'], out, err.writer, {}, stdin)
+  const code = await main(['boundary', 'dns', '--listen', '127.0.0.1:0', '--policy', join(dir, 'policy.json'), '--record', join(dir, 'dns.json'), '--proxy-ports', '0-0'], out, err.writer, {}, stdin)
   expect(code).toBe(4)
   expect(said.includes('ready')).toBe(false)
   expect(err.lines.join('')).toContain('could not let the declared address 93.184.216.1 through: the runner did not let it through')
