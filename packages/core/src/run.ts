@@ -2998,6 +2998,9 @@ async function runCriterion(
   // The messages the criterion's mail checks read (#65), carried onto its
   // result so the comment can show the message that proved it.
   const criterionMail: MailProof[] = []
+  // Only link a delivery record that this mail check actually wrote before
+  // returning unverified. A different check may already have left evidence.
+  const unverifiedMessages: string[] = []
   const failedReasons = new Map<number, string>()
   // The values a run publishes or consumes — a mail message's link, its
   // one-time code — are secrets like any other: they join the profile's
@@ -3142,14 +3145,16 @@ async function runCriterion(
           ...(deliveryLine === undefined ? {} : { delivery: deliveryLine }),
         })
         const text = JSON.stringify({ ...swept, ...redactValue(delivery.evidence ?? {}, sweepRules) }, null, 2)
-        await writeFile(join(job.evidenceDir, checkDir, 'message.json'), `${text}\n`)
-        evidence.push(`${checkDir}/message.json`)
-        if (missingCodeReason !== undefined) return { status: 'unverified' as const, reason: missingCodeReason }
-        // A message that did not pass the provider's checks, or did not land
-        // where the check expects, is a fault in the environment (a DNS
-        // record, a relay setting): unverified with the record named, never
-        // failed, and nothing it carries is published to later checks.
-        if (delivery.status === 'unverified') return { status: 'unverified' as const, reason: redactText(delivery.reason ?? 'the delivery of the message could not be shown', sweepRules) }
+        const messagePath = `${checkDir}/message.json`
+        await writeFile(join(job.evidenceDir, messagePath), `${text}\n`)
+        evidence.push(messagePath)
+        // A missing code or a delivery shortfall leaves the redacted record
+        // available for diagnosis. Neither publishes a link or code to later checks.
+        if (missingCodeReason !== undefined || delivery.status === 'unverified') {
+          unverifiedMessages.push(messagePath)
+          const reason = missingCodeReason ?? redactText(delivery.reason ?? 'the delivery of the message could not be shown', sweepRules)
+          return { status: 'unverified' as const, reason }
+        }
         // The artefact a later `{{mail.<name>.link}}` reference reads is the first
         // link of the message this check waited for (#69).
         if (substituted.name !== undefined)
@@ -3487,6 +3492,7 @@ async function runCriterion(
       id: criterion.id,
       outcome: 'unverified',
       reason: unverifiedReason,
+      ...(unverifiedMessages.length === 0 ? {} : { evidence: unverifiedMessages }),
       ...(criterionRepairs.length === 0 ? {} : { repairs: criterionRepairs }),
       ...audited,
     }
