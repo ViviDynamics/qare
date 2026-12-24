@@ -19,8 +19,12 @@ test.each(['quoted-auth', 'missing-code'])('the raw-checkout mail self-check exe
     expect(observed.reason).toBe('policy = reject; spf = pass')
     expect(observed.selector).toBe('key = one')
   } else {
+    expect(observed.criterion).toBe('mail')
     expect(observed.outcome).toBe('unverified')
     expect(observed.reason).toContain('carries no one-time code')
+    expect(observed.readBack.path).toBe('checks/mail/0/message.json')
+    expect(observed.readBack.bytes).toBeGreaterThan(0)
+    expect(stdout).not.toContain('.qa/checks/scratch')
     expect(observed.message.evaluatedResults).toEqual([{ method: 'dkim', result: 'pass', domain: 'example.test', aligned: true }])
     expect(observed.message.placement).toBe('inbox')
     expect(observed.message.receiver).toBe('mx.receiver.example')

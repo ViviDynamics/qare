@@ -59,7 +59,11 @@ if (check === 'quoted-auth') {
     const criterion = result.criteria[0]
     assert.equal(criterion.outcome, 'unverified')
     assert.match(criterion.reason, /carries no one-time code/)
-    const message = JSON.parse(await readFile(join(job.evidenceDir, 'checks/mail/0/message.json'), 'utf8'))
+    // The missing code leaves the nested criterion unverified. Its file
+    // still exists on disk even though the result has no evidence list.
+    const messagePath = 'checks/mail/0/message.json'
+    const bytes = await readFile(join(job.evidenceDir, messagePath))
+    const message = JSON.parse(bytes.toString('utf8'))
     assert.deepEqual(message.authentication.results, [{ method: 'dkim', result: 'pass', domain: 'example.test', aligned: true }])
     assert.equal(message.placement, 'inbox')
     const proof = criterion.mail[0]
@@ -69,7 +73,8 @@ if (check === 'quoted-auth') {
     // consume the remaining JSON; the actual message.json stays untouched.
     const { authentication, ...record } = message
     console.log(JSON.stringify({
-      check, outcome: criterion.outcome, reason: criterion.reason,
+      check, criterion: criterion.id, outcome: criterion.outcome, reason: criterion.reason,
+      readBack: { path: messagePath, bytes: bytes.length },
       message: { ...record, receiver: authentication.authserv, evaluatedResults: authentication.results }, proof,
     }))
   } finally {
