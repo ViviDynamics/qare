@@ -23,8 +23,13 @@ function checkInstall(expected, target) {
   const contract = JSON.parse(execFileSync(cli, args, { env, encoding: 'utf8' }))
   assert.equal(contract.nare, installed.version)
   assert.equal(contract.contract, 4)
+  if (!target && process.argv[3] === '--json') {
+    console.log(JSON.stringify({ ...installed, flavour: process.env.QARE_FLAVOUR, cli: contract.nare, contract: contract.contract }))
+    return
+  }
   console.log('Installed nare:', installed)
   console.log(`Verified nare CLI ${contract.nare} (contract ${contract.contract})`)
+  return installed
 }
 
 if (process.argv[1] === '-') {
@@ -51,10 +56,14 @@ if (process.argv[1] === '-') {
         PIP_TARGET: target, PIP_NO_INDEX: '1', PIP_NO_DEPS: '1', PIP_DISABLE_PIP_VERSION_CHECK: '1',
       },
     })
-    checkInstall(digest, target)
+    const installed = checkInstall(digest, target)
+    assert.equal(installed.version, url.split('/').at(-2))
     const { recipeEvidence } = await import('../.qa/checks/nare-recipes.mjs')
     const evidence = recipeEvidence((path) => readFileSync(new URL('../' + path, import.meta.url), 'utf8'))
-    console.log('Derived recipe inputs (static check, CI builds and runs the images separately):')
+    const { runtimeEvidence } = await import('../.qa/checks/nare-images.mjs')
+    const report = JSON.parse(readFileSync(new URL('../qare-artefacts/nare-images.json', import.meta.url), 'utf8'))
+    console.log('Measured in the QARE build job, checked offline against this checkout and installation:')
+    console.log(runtimeEvidence(report, installed).join('\n'))
     console.log(evidence.join('\n'))
   } finally {
     rmSync(root, { recursive: true, force: true })

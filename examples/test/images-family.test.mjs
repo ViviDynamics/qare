@@ -10,6 +10,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { recipeEvidence } from '../../.qa/checks/nare-recipes.mjs'
+import { imageInputs, runtimeEvidence } from '../../.qa/checks/nare-images.mjs'
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url))
 
@@ -152,6 +153,38 @@ test('offline evidence traces each recipe to the core built by the images job', 
     assert.ok(evidence.includes(`images/${flavour}/Dockerfile --build-arg QARE_IMAGE=qare-core:ci`))
     assert.match(evidence, new RegExp(`images/${flavour}/Dockerfile:[0-9]+: FROM \\$QARE_IMAGE`))
   }
+})
+
+test('the offline install requires each measured CLI, the checkout recipes and the same core layers', () => {
+  const sha = (n) => 'sha256:' + String(n).repeat(64)
+  const pin = { version: '2026.10.1', sha256: 'a'.repeat(64) }
+  const images = {}
+  for (const [index, flavour] of ['core', 'web', 'android', 'desktop-linux'].entries()) {
+    images[flavour] = {
+      id: sha(index + 1),
+      layers: index === 0 ? [sha(5)] : [sha(5), sha(index + 5)],
+      install: { ...pin, flavour, cli: pin.version, contract: 4, module: '/usr/local/lib/python3.12/site-packages/nare/__init__.py' },
+    }
+  }
+  const report = { inputs: imageInputs(), images }
+  const output = runtimeEvidence(report, pin)
+  for (const flavour of Object.keys(images)) {
+    assert.ok(output.some((line) => line.includes(flavour) && line.includes(pin.sha256) && line.includes('contract 4')))
+  }
+  const bad = (mutate) => {
+    const copy = structuredClone(report)
+    mutate(copy)
+    assert.throws(() => runtimeEvidence(copy, pin))
+  }
+  bad((r) => { delete r.images.android })
+  bad((r) => { r.inputs['images/web/Dockerfile'] = 'old' })
+  bad((r) => { r.images.web.layers[0] = sha(9) })
+  bad((r) => { r.images.core.layers = [] })
+  bad((r) => { r.images.android.install.flavour = 'web' })
+  bad((r) => { r.images.android.install.sha256 = 'b'.repeat(64) })
+  bad((r) => { r.images.core.install.version = 'old' })
+  bad((r) => { r.images.web.install.cli = 'old' })
+  bad((r) => { r.images['desktop-linux'].install.contract = 3 })
 })
 
 test('the offline recipe check rejects a different base, a missing override or a second install', () => {
