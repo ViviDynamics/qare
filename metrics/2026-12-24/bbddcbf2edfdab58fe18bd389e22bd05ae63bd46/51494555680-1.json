@@ -1,0 +1,72 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-24T02:54:45.052Z",
+  "runId": "pr-572",
+  "startedAt": "2026-12-24T02:52:18.616Z",
+  "finishedAt": "2026-12-24T02:53:35.263Z",
+  "wallMs": 76647,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-f15d3924ad321e2e",
+        "outcome": "unverified",
+        "reason": "verifier: The criterion names `node -- scripts/nare-install.mjs` as its check of the installed distribution, hash and CLI, and of how the web, Android and desktop Linux recipes inherit the core installation. That command never ran. Check 0 ran `examples/test/images-family.test.mjs` (a recipe-text test that passes: its 14 TAP subtests include the web, android and desktop-linux flavours built FROM core), and check 1 ran `scripts/nare-compat.mjs`. Check 1 does show the wheel download verified against SHA-256 9c5c1e8651cd2d7f16efe85e9f9dcd8d5530cc76729db5c91196c3edeaec82d2 and nare 2026.12.15 installed, but the named install check was not run, so its output on the installed distribution, hash and CLI is not in the evidence."
+      },
+      {
+        "id": "c-cefc87edaff53320",
+        "outcome": "proven"
+      }
+    ],
+    "counts": {
+      "unverified": 1,
+      "proven": 1
+    }
+  },
+  "qareVersion": "2026.12.56",
+  "model": {
+    "plan": {
+      "inputTokens": 84496,
+      "outputTokens": 5562
+    },
+    "judge": {
+      "inputTokens": 86930,
+      "outputTokens": 6789
+    }
+  },
+  "context": {
+    "pr": 572
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-24T02:47:26Z",
+      "completedAt": "2026-12-24T02:49:08Z",
+      "wallMs": 102000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-24T02:49:13Z",
+      "completedAt": "2026-12-24T02:49:36Z",
+      "wallMs": 23000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-24T02:49:41Z",
+      "completedAt": "2026-12-24T02:50:48Z",
+      "wallMs": 67000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-24T02:50:55Z",
+      "completedAt": "2026-12-24T02:53:48Z",
+      "wallMs": 173000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-24T02:53:53Z",
+      "completedAt": "2026-12-24T02:54:48Z",
+      "wallMs": 55000
+    }
+  ]
+}
