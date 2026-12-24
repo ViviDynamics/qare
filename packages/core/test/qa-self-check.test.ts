@@ -19,9 +19,14 @@ test.each(['quoted-auth', 'missing-code'])('the raw-checkout mail self-check exe
     expect(observed.reason).toBe('policy = reject; spf = pass')
     expect(observed.selector).toBe('key = one')
   } else {
-    expect(observed.criterion).toBe('mail')
-    expect(observed.outcome).toBe('unverified')
-    expect(observed.reason).toContain('carries no one-time code')
+    expect(observed.nestedRun).toMatchObject({
+      job: 'mail-self-check', resultFile: 'result.json',
+      check: { kind: 'mail', name: 'welcome', requestedCode: true },
+      criterion: 'mail', outcome: 'unverified', evidence: ['checks/mail/0/message.json'],
+    })
+    expect(observed.nestedRun.reason).toContain('carries no one-time code')
+    expect(observed.nestedRun.check.name).toBe(observed.proof.check)
+    expect(observed.readBack.path).toBe(observed.nestedRun.evidence[0])
     expect(observed.readBack.path).toBe('checks/mail/0/message.json')
     expect(observed.readBack.bytes).toBeGreaterThan(0)
     expect(stdout).not.toContain('.qa/checks/scratch')

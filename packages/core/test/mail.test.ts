@@ -222,6 +222,7 @@ test('a message from before the check started is ignored, so a rerun waits for a
   expect(criterion?.outcome).toBe('unverified')
   expect(criterion?.outcome === 'unverified' ? criterion.reason : '').toContain('qa@localhost')
   expect(criterion?.outcome === 'unverified' ? criterion.reason : '').toContain('no message arrived')
+  expect(criterion?.evidence).toBeUndefined()
 })
 
 test('a message that never matches is unverified naming the mailbox and the wait', async () => {
@@ -235,6 +236,7 @@ test('a message that never matches is unverified naming the mailbox and the wait
   const criterion = result.criteria[0]
   expect(criterion?.outcome).toBe('unverified')
   expect(criterion?.outcome === 'unverified' ? criterion.reason : '').toContain('no message arrived')
+  expect(criterion?.evidence).toBeUndefined()
 })
 
 test('an unreachable mailbox is unverified naming the mailbox, never failed', async () => {
@@ -709,11 +711,36 @@ test.each([PASSING_RESULTS, DKIM_FAILING])('a missing code retains delivery evid
   })
   expect(result.criteria[0]?.outcome).toBe('unverified')
   expect(result.criteria[0]?.reason).toContain('carries no one-time code')
+  expect(result.criteria[0]?.evidence).toEqual(['checks/criterion-1/0/message.json'])
+  const saved = JSON.parse(await readFile(join(job.evidenceDir, 'result.json'), 'utf8'))
+  expect(saved.criteria[0].evidence).toEqual(result.criteria[0]?.evidence)
   expect(result.criteria[0]?.mail?.[0]?.delivery).toContain('dkim=')
   const recorded = JSON.parse(await readFile(join(job.evidenceDir, 'checks', 'criterion-1', '0', 'message.json'), 'utf8'))
   expect(recorded.authentication.authserv).toBe('mx.receiver.example')
   expect(recorded.placement).toBe('inbox')
   expect(recorded.excerpt).not.toContain('token=abc')
+})
+
+test('unverified mail links the message missing a code at its own check index (#581)', async () => {
+  const job = await makeJob([{
+    id: 'two-mails', text: 'a welcome message and a sign-in code',
+    checks: [
+      { kind: 'mail', name: 'welcome', address: 'first@localhost' },
+      { kind: 'mail', name: 'sign-in', address: 'second@localhost', code: {} },
+    ],
+  }])
+  const { result } = await runJob(job, {
+    ...HEALTHY_BOOT,
+    readMail: async (address) => [message({ subject: address === 'first@localhost' ? 'Welcome' : 'Sign in' })],
+  })
+  expect(result.verdict).toBe('blocked')
+  expect(result.criteria[0]).toMatchObject({
+    outcome: 'unverified', reason: expect.stringContaining('sign-in carries no one-time code'),
+    evidence: ['checks/two-mails/1/message.json'],
+  })
+  const record = await readFile(join(job.evidenceDir, result.criteria[0]!.evidence![0]!), 'utf8')
+  expect(JSON.parse(record).subject).toBe('Sign in')
+  expect(record).not.toContain('token=abc')
 })
 
 test('a message that passes all three is proven, with the results in the evidence and beside the message (#218)', async () => {
@@ -755,9 +782,7 @@ test('a message that arrives failing authentication is unverified with the recor
   expect(reason).toContain('dkim=fail for header.d=example.test; look at the DKIM key s1._domainkey.example.test')
   expect(reason).toContain('dmarc=fail for header.from=example.test; look at the DMARC record _dmarc.example.test')
   expect(reason).toContain("mx.receiver.example's verdict")
-  // The message and what the provider said of it are written all the same,
-  // and shown beside the message: an unverified criterion lists no evidence
-  // of its own, like every other, but the record is in the run's evidence.
+  expect(result.criteria[0]?.evidence).toEqual(['checks/criterion-1/0/message.json'])
   const recorded = JSON.parse(await readFile(join(job.evidenceDir, 'checks', 'criterion-1', '0', 'message.json'), 'utf8'))
   expect(recorded.authentication.results.map((entry: { method: string; result: string }) => `${entry.method}=${entry.result}`)).toEqual(['spf=pass', 'dkim=fail', 'dmarc=fail'])
   expect(result.criteria[0]?.mail?.[0]?.delivery).toContain('dkim=fail (example.test)')

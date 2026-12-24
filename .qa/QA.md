@@ -67,11 +67,12 @@ Node image, without a build, test runner, network, model or credentials:
   parsed values.
 - A mail check whose message carries no code: `node -- .qa/checks/mail-evidence.mjs missing-code`.
   It invokes the checkout's runJob with a controlled message and boot adapters,
-  asserts that the criterion is unverified naming the missing code, reads the
-  message.json the run wrote, and asserts its delivery and the mail proof.
-  Its `readBack` field gives the relative evidence path and byte count of
-  the file it read. The output also includes the mail criterion's outcome,
-  the saved delivery details and the delivery proof.
+  opens that job's `result.json` and follows the single evidence link from
+  the unverified mail criterion to its redacted `message.json`. It checks the
+  message and the delivery proof against the same named check. In the output,
+  `nestedRun` identifies the job, mail check, missing-code reason and linked
+  evidence. `readBack` gives the path and byte count read from that link.
+  `message` contains the saved delivery details and `proof` the mail proof.
 
 Choose the declared mail-self-check command with the matching check name for
 these behaviours. The source loader uses Node's TypeScript transformer and the
