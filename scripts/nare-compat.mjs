@@ -1,6 +1,6 @@
 // Exercise the core image's installed nare through qare's real subprocess seam.
 // No model credentials or external model service are needed:
-// docker run --rm -i qare-core:nare-2026.12.16 node --input-type=module < scripts/nare-compat.mjs
+// docker run --rm -i qare-core:nare-2026.12.17 node --input-type=module < scripts/nare-compat.mjs
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
@@ -27,7 +27,7 @@ const { NareAgentRunner, connectMcpServer, modelRetryLines, runVerifier, startMc
 const versions = JSON.parse(execFileSync('python3', ['-c',
   'import json, importlib.metadata as m; print(json.dumps({p: m.version(p) for p in ["nare", "pillow", "opentelemetry-api"]}))',
 ], { encoding: 'utf8' }))
-assert.equal(versions.nare, '2026.12.16')
+assert.equal(versions.nare, '2026.12.17')
 assert.equal(versions.pillow, '13.0.0')
 const contract = JSON.parse(execFileSync('nare', ['contract'], { encoding: 'utf8' }))
 assert.equal(contract.nare, versions.nare)
@@ -241,7 +241,11 @@ async function checkContract({ root, env, requests, reset }) {
   assert.equal(corrected.status, 'completed')
   assert.deepEqual(JSON.parse(corrected.output), { verdict: 'corrected' })
   assert.equal(requests.length, 2)
-  console.log('PASS: schema correction through real nare')
+  for (const request of requests) {
+    assert.equal(request.model, env.NARE_MODEL)
+    assert.equal(request.reasoning_effort, undefined)
+  }
+  console.log('PASS: schema correction through real nare keeps the configured model without overriding reasoning effort')
 
   // An answer carrying two JSON documents is asked for again once, naming
   // the error, and both turns' tokens are the call's cost (#51).
