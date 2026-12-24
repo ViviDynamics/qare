@@ -359,11 +359,13 @@ One argument is capped at 128 KiB on Linux, and a pull request's diff often
 passes that. The file sits in a directory private to the run (0700, the file
 itself 0600) and is removed with it however the run ends.
 
-The model's context window still limits the prompt (#391). With nare 2026.12.15,
-an explicit `NARE_CONTEXT_WINDOW` (`nare-context-window` in the pipeline)
-covers the input and the requested reply together. The compatibility check
-sends the same prompt with two reply budgets. Only the smaller one fits,
-so nare stops the other turn with `context` before calling the model (#571).
+No argument size bounds a prompt now; the model's context window bounds it
+(`NARE_CONTEXT_WINDOW`, `nare-context-window` in the pipeline, #391).
+
+With nare 2026.12.15, an explicit window covers the input and the requested
+reply together. The compatibility check tries the same prompt with two
+reply budgets. Only the smaller one fits, so nare stops the other turn
+with `context` before calling the model (#571).
 
 Schema-constrained backend output is opt-in in nare and remains off here:
 qare keeps nare's schema validation and correction without requiring a backend
