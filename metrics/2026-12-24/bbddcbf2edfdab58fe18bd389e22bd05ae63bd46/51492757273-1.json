@@ -1,0 +1,72 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-24T02:42:03.387Z",
+  "runId": "pr-572",
+  "startedAt": "2026-12-24T02:39:52.406Z",
+  "finishedAt": "2026-12-24T02:41:08.901Z",
+  "wallMs": 76495,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-3a09ae7856bf5015",
+        "outcome": "unverified",
+        "reason": "verifier: The evidence shows the core image's pinned nare 2026.12.15 wheel and its SHA-256 (check 0 verifies the wheel against 9c5c1e86…, and the compat run reports nare 2026.12.15; check 1 greps the Dockerfile ARG line). Nothing in the evidence shows the derived images inheriting that installation: no derived-image build or install check is recorded, so the second sentence of the criterion is not shown.}"
+      },
+      {
+        "id": "c-cefc87edaff53320",
+        "outcome": "proven"
+      }
+    ],
+    "counts": {
+      "unverified": 1,
+      "proven": 1
+    }
+  },
+  "qareVersion": "2026.12.56",
+  "model": {
+    "plan": {
+      "inputTokens": 84371,
+      "outputTokens": 5244
+    },
+    "judge": {
+      "inputTokens": 39322,
+      "outputTokens": 3622
+    }
+  },
+  "context": {
+    "pr": 572
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-24T02:35:17Z",
+      "completedAt": "2026-12-24T02:36:41Z",
+      "wallMs": 84000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-24T02:36:49Z",
+      "completedAt": "2026-12-24T02:37:11Z",
+      "wallMs": 22000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-24T02:37:17Z",
+      "completedAt": "2026-12-24T02:38:32Z",
+      "wallMs": 75000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-24T02:38:39Z",
+      "completedAt": "2026-12-24T02:41:19Z",
+      "wallMs": 160000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-24T02:41:26Z",
+      "completedAt": "2026-12-24T02:42:06Z",
+      "wallMs": 40000
+    }
+  ]
+}
