@@ -1,0 +1,77 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-24T01:37:18.947Z",
+  "runId": "pr-570",
+  "startedAt": "2026-12-24T01:33:44.818Z",
+  "finishedAt": "2026-12-24T01:35:55.613Z",
+  "wallMs": 130795,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-aedb6e8dbd00ca17",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-656abf323271b7ed",
+        "outcome": "unverified",
+        "reason": "quarantined (2026-12-24T01:35:44.390Z): unstable: the check failed and passed across 2 attempts of this run"
+      },
+      {
+        "id": "c-85262a006f348cb0",
+        "outcome": "unverified",
+        "reason": "verifier: The supersede half of the criterion is shown only by a config assertion. The selected caller test checks that `concurrency['cancel-in-progress']` is true and that the caller fires on description edits but not title-only edits. Nothing in the evidence shows the concurrency group is keyed per PR, so a replacement run for the same PR is what cancels the old one. The stale-publication half is covered by the replay tests, which use fake GitHub state and not a live run. The evidence does not show a replacement run cancelling an older run."
+      }
+    ],
+    "counts": {
+      "proven": 1,
+      "unverified": 2
+    }
+  },
+  "qareVersion": "2026.12.56",
+  "model": {
+    "plan": {
+      "inputTokens": 619158,
+      "outputTokens": 16469
+    },
+    "judge": {
+      "inputTokens": 209943,
+      "outputTokens": 9337
+    }
+  },
+  "context": {
+    "pr": 570
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-24T01:27:41Z",
+      "completedAt": "2026-12-24T01:29:25Z",
+      "wallMs": 104000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-24T01:29:46Z",
+      "completedAt": "2026-12-24T01:30:18Z",
+      "wallMs": 32000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-24T01:30:24Z",
+      "completedAt": "2026-12-24T01:32:24Z",
+      "wallMs": 120000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-24T01:32:31Z",
+      "completedAt": "2026-12-24T01:36:07Z",
+      "wallMs": 216000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-24T01:36:14Z",
+      "completedAt": "2026-12-24T01:37:22Z",
+      "wallMs": 68000
+    }
+  ]
+}
