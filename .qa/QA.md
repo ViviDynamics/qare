@@ -69,7 +69,9 @@ Node image, without a build, test runner, network, model or credentials:
   It invokes the checkout's runJob with a controlled message and boot adapters,
   asserts that the criterion is unverified naming the missing code, reads the
   message.json the run wrote, and asserts its delivery and the mail proof.
-  Its output contains the observed outcome, message record and proof.
+  Its `readBack` field gives the relative evidence path and byte count of
+  the file it read. The output also includes the mail criterion's outcome,
+  the saved delivery details and the delivery proof.
 
 Choose the declared mail-self-check command with the matching check name for
 these behaviours. The source loader uses Node's TypeScript transformer and the
