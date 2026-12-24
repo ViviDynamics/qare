@@ -17,12 +17,14 @@ function checkInstall(expected, target) {
     'if str(dist.locate_file("nare/__init__.py")) != nare.__file__: raise RuntimeError("another module shadows the installed nare")',
     'print(json.dumps(dict(version=dist.version, module=nare.__file__, sha256=source["archive_info"]["hashes"]["sha256"])))',
   ].join('\n')], { env, encoding: 'utf8' }))
-  console.log('Installed nare:', installed)
   assert.equal(installed.sha256, expected)
   if (target) assert.equal(installed.module, join(target, 'nare/__init__.py'))
   const [cli, args] = target ? ['python3', [join(target, 'bin/nare'), 'contract']] : ['nare', ['contract']]
   const contract = JSON.parse(execFileSync(cli, args, { env, encoding: 'utf8' }))
   assert.equal(contract.nare, installed.version)
+  assert.equal(contract.contract, 4)
+  console.log('Installed nare:', installed)
+  console.log(`Verified nare CLI ${contract.nare} (contract ${contract.contract})`)
 }
 
 if (process.argv[1] === '-') {

@@ -226,17 +226,21 @@ nothing itself, and the image carries no package manager, no git and no jq.
 The build job supplies the workspace for the unit-test command (vitest,
 static git and jq), and the checkout's pinned nare wheel for two scripts.
 
+Use the profile commands below even on a pin-only change. A script under
+`scripts/` is a direct run input only when it appears in the diff.
+
 - For the core wheel installation and derived recipes, run
-  `node -- scripts/nare-install.mjs`. It runs the core Dockerfile's install
-  step offline with a local wheel and a temporary pip target, checks the
-  installed hash, import and CLI version, and checks how each flavour takes
-  its base. CI's images job also runs the installation check inside all four
-  built images. Only that job observes the built images themselves.
-- To exercise nare's contract and retry behaviour, use the script command
-  `node -- scripts/nare-compat.mjs` with timeoutMs 180000. It verifies the
-  wheel against the checkout and runs the checkout's QARE verifier with
-  that wheel and a local model fixture. This checks runtime behaviour
-  independently of the older QARE build installed in the runner image.
+  `node -- .qa/checks/nare.mjs install`. It runs `scripts/nare-install.mjs`,
+  which exercises the core Dockerfile's install step offline with a local
+  wheel and a temporary pip target, checks the installed hash, import and
+  CLI version, and checks how each flavour takes its base. Only the CI
+  images job observes the installation inside all four built images.
+- To exercise nare's contract and retry behaviour, run
+  `node -- .qa/checks/nare.mjs compat` with timeoutMs 180000. It runs
+  `scripts/nare-compat.mjs`, which verifies the wheel against the checkout
+  and runs the checkout's QARE verifier with that wheel and a local model
+  fixture, independently of the older QARE build in the runner image.
+
 - A criterion shown only by a test suite is shown by the unit-test command
   when a vitest file covers it. One shown only by a test that cannot run
   here (above), or by no test at all, is unplannable: name what is missing

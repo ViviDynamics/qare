@@ -65,7 +65,8 @@ test('the self-run verifies the checkout wheel before upload and again before us
   for (const path of ['images/core', '.qa/checks', 'scripts', 'qare-artefacts', 'bin']) mkdirSync(join(cwd, path), { recursive: true })
   const helper = '.qa/checks/nare-wheel.mjs'
   const compat = 'scripts/nare-compat.mjs'
-  for (const path of [helper, compat]) copyFileSync(join(root, path), join(cwd, path))
+  const entry = '.qa/checks/nare.mjs'
+  for (const path of [helper, compat, entry, 'scripts/nare-install.mjs']) copyFileSync(join(root, path), join(cwd, path))
   const pin = /^ARG NARE_WHEEL=(.+)$/m.exec(core)![1]!
   const bytes = 'wheel from the build'
   const recipe = core.replace(/^ARG NARE_SHA256=.+$/m, 'ARG NARE_SHA256=' + createHash('sha256').update(bytes).digest('hex'))
@@ -96,6 +97,13 @@ test('the self-run verifies the checkout wheel before upload and again before us
   expect(rejected.status).not.toBe(0)
   expect(rejected.stderr).toContain('SHA-256')
   expect(rejected.stderr).not.toContain('checkout core loaded')
+  const throughProfile = (check: string) => spawnSync(process.execPath, ['--', entry, check], { cwd, encoding: 'utf8', env })
+  for (const check of ['install', 'compat']) {
+    const result = throughProfile(check)
+    expect(result.status).not.toBe(0)
+    expect(result.stderr).toContain('SHA-256')
+  }
+  expect(throughProfile('other').stderr).toContain('expected install or compat')
   rmSync(join(cwd, 'qare-artefacts'), { recursive: true })
   expect(invoke().stderr).toContain('nare.whl')
 })
@@ -109,4 +117,28 @@ test('release flavours use the digest returned by their own core build', () => {
     const step = steps.find((candidate) => candidate.with?.file === `images/${image}/Dockerfile`)
     expect(step?.with?.['build-args']).toBe('QARE_IMAGE=ghcr.io/vividynamics/qare-core@${{ steps.core.outputs.digest }}\n')
   }
+})
+
+// CI pipes the same probe into core and each derived image. A matching
+// version and wheel hash cannot compensate for the wrong CLI contract.
+test('the installed nare check reports the CLI contract and rejects an older one', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'qare-installed-nare-'))
+  scratch.push(cwd)
+  const sha256 = 'a'.repeat(64)
+  const installed = JSON.stringify({ version: '2026.10.1', sha256 })
+  writeFileSync(join(cwd, 'python3'), `#!/bin/sh\necho '${installed}'\n`, { mode: 0o755 })
+  writeFileSync(join(cwd, 'nare'), `#!/bin/sh
+[ "$1" = contract ] || exit 2
+printf '{"nare":"2026.10.1","contract":%s}\\n' "$CONTRACT"
+`, { mode: 0o755 })
+  const input = readFileSync(join(root, 'scripts/nare-install.mjs'))
+  const probe = (contract: number) => spawnSync(process.execPath, ['--input-type=module', '-', sha256], {
+    cwd, input, encoding: 'utf8', env: { ...process.env, PATH: cwd, CONTRACT: String(contract) },
+  })
+  const old = probe(3)
+  expect(old.status).not.toBe(0)
+  expect(old.stdout).not.toContain('Verified nare CLI')
+  const current = probe(4)
+  expect(current.status, current.stderr).toBe(0)
+  expect(current.stdout).toContain('Verified nare CLI 2026.10.1 (contract 4)')
 })

@@ -106,3 +106,32 @@ test("qare's own unit-test pattern written as QA.md says passes the plan step's 
   expect(corrected.requests).toHaveLength(2)
   expect(corrected.requests[1]?.prompt).toContain('no.build.handed.over is not among the declared run inputs')
 })
+
+// A pin-only change declares the profile and Dockerfile as run inputs. The
+// scripts outside the profile are then unavailable as direct commands (#571).
+test.each(['install', 'compat'])('the self-run can plan the nare %s check without a change to its script', async (check) => {
+  const profile = await loadProfile(selfProfileDir)
+  const criterion = { id: 'c1', text: 'verify the pinned nare wheel' }
+  const command = `node -- .qa/checks/nare.mjs ${check}`
+  expect(profile.commands?.['nare-check']?.run.replace('{{check}}', check)).toBe(command)
+  const answer = (line: string): AgentRunResult => ({
+    status: 'completed',
+    stopReason: 'end_turn',
+    usage: { inputTokens: 1, outputTokens: 1 },
+    output: JSON.stringify({
+      schemaVersion: '1',
+      criteria: [{ ...criterion, checks: [{ kind: 'command', name: check, command: line }] }],
+    }),
+  })
+  const runner = new FakeAgentRunner([answer(`node -- scripts/nare-${check}.mjs`), answer(command)])
+  const plan = await planRun(runner, {
+    criteria: [criterion],
+    commands: profile.commands,
+    qaMd: profile.instructions,
+    runInputs: { paths: ['.qa', 'images/core/Dockerfile'] },
+    repoPath: fileURLToPath(new URL('../../../', import.meta.url)),
+  })
+  expect(runner.requests[0]?.prompt).toContain(command)
+  expect(runner.requests[1]?.prompt).toContain(`scripts/nare-${check}.mjs" is not among the declared run inputs`)
+  expect(plan.criteria[0]).toMatchObject({ checks: [{ command }] })
+})

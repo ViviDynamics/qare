@@ -1,6 +1,6 @@
 // Exercise the core image's installed nare through qare's real subprocess seam.
 // No model credentials or external model service are needed:
-// docker run --rm -i qare-core:nare-2026.12.14 node --input-type=module < scripts/nare-compat.mjs
+// docker run --rm -i qare-core:nare-2026.12.15 node --input-type=module < scripts/nare-compat.mjs
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
@@ -27,7 +27,7 @@ const { NareAgentRunner, connectMcpServer, modelRetryLines, runVerifier, startMc
 const versions = JSON.parse(execFileSync('python3', ['-c',
   'import json, importlib.metadata as m; print(json.dumps({p: m.version(p) for p in ["nare", "pillow", "opentelemetry-api"]}))',
 ], { encoding: 'utf8' }))
-assert.equal(versions.nare, '2026.12.14')
+assert.equal(versions.nare, '2026.12.15')
 assert.equal(versions.pillow, '13.0.0')
 const contract = JSON.parse(execFileSync('nare', ['contract'], { encoding: 'utf8' }))
 assert.equal(contract.nare, versions.nare)
@@ -336,6 +336,21 @@ async function checkContract({ root, env, requests, reset }) {
   assert.equal(requests.length, 0)
   reset()
   console.log('PASS: a prompt past one argument\'s limit reaches the model intact, by file, and the context window bounds it')
+
+  // An explicit window includes room for the requested reply (#571).
+  // Hold the input fixed so only the output budget decides whether it fits.
+  const sized = new NareAgentRunner({ root, env: { ...env, NARE_CONTEXT_WINDOW: '4096' } })
+  const prompt = { ...base, prompt: 'example '.repeat(600) }
+  reset(answer('{"verdict":"fits"}'))
+  assert.equal((await sized.run(prompt)).status, 'completed')
+  assert.equal(requests.length, 1)
+  reset(answer('{"verdict":"unreached"}'))
+  const reserved = await sized.run({ ...prompt, budget: { maxOutputTokens: 3500 } })
+  assert.equal(reserved.status, 'failed')
+  assert.equal(reserved.stopReason, 'context')
+  assert.equal(requests.length, 0)
+  reset()
+  console.log('PASS: an explicit context window reserves the requested output before sending')
 
   // The host MCP channel (#93) reaches real nare through --mcp-config (#399).
   // A host server publishes three tools and the profile allows two; the run
