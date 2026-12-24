@@ -226,6 +226,21 @@ so use the separate base and head check evidence for revision-specific claims.
 Four settings are on by default, because a repository with a real test suite
 and a real lockfile needs them, and each one has a value that turns it off.
 
+### Temporary model failures
+
+The planner and both verifiers let nare resend a temporarily failed request
+up to six times, with at most 120 seconds of waiting per request. The usual
+waits are 2, 4, 8, 16, 30 and 30 seconds. A longer wait requested by the
+provider must fit the remaining budget. Time spent in a request counts
+towards its own timeout separately. A permanent refusal such as HTTP 401
+or 403 stops immediately.
+
+Only the interrupted request is retried. The workflow keeps its place,
+including evidence already collected. A newer push or description edit
+can still cancel the run, and the publisher checks the PR head and body
+before posting. If the budget runs out, the failure remains visible.
+The local CLI keeps nare’s defaults.
+
 ### One retry for a failing check
 
 ```yaml

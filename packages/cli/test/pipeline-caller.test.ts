@@ -50,25 +50,34 @@ function load(path: string): Workflow {
 }
 
 const pipeline = load(PIPELINE)
-test('generated caller runs on description edits, open, reopen and synchronize but ignores title-only edits', () => {
-  const caller = parse(callerWorkflow({ model: 'test' }))
-  const dispatch = (action: string, changes?: object) => {
-    const event = { action, changes, pull_request: { number: 7, head: { sha: 'a'.repeat(40) } } }
-    const context = { github: { event, event_name: 'pull_request', run_id: 82, ref: 'refs/pull/7/merge' } }
+// Evaluate both callers with distinct Actions runs. A group keyed by run id,
+// head SHA or a constant would miss replacements or cancel a different PR.
+test.each([
+  ['generated caller', callerWorkflow({ model: 'test' }), 'qare-7', 'qare-8'],
+  ['repository caller', readFileSync(join(repoRoot, '.github/workflows/qare.yml'), 'utf8'), 'qare-refs/pull/7/merge', 'qare-refs/pull/8/merge'],
+] as const)('%s runs pushes and body edits in one cancellation group per PR and isolates title-only edits', (_name, source, group7, group8) => {
+  const caller = parse(source)
+  expect(caller.concurrency['cancel-in-progress']).toBe(true)
+  let runId = 80
+  const dispatch = (number: number, action: string, sha: string, changes?: object) => {
+    const event = { action, changes, pull_request: { number, head: { sha } } }
+    const context = { github: { event, event_name: 'pull_request', run_id: ++runId, ref: `refs/pull/${number}/merge`, sha } }
     expect(caller.on.pull_request.types).toContain(action)
     const run = evaluate(caller.jobs.qare.if, context)
     const group = caller.concurrency.group.replace(/\$\{\{.*\}\}/, (expr: string) => evaluate(expr, context))
     return { run, group }
   }
-  const opened = dispatch('opened')
-  expect(opened.run).toBe('true')
-  expect(dispatch('reopened')).toEqual(opened)
-  expect(dispatch('synchronize')).toEqual(opened)
-  expect(dispatch('edited', { body: { from: null } })).toEqual(opened)
-  expect(dispatch('edited', { body: { from: 'Draft' }, title: { from: 'Old title' } })).toEqual(opened)
-  const title = dispatch('edited', { title: { from: 'Draft' } })
-  expect(title.run).toBe('false')
-  expect(title.group).not.toBe(opened.group)
+  const before = 'a'.repeat(40)
+  const after = 'b'.repeat(40)
+  const opened = dispatch(7, 'opened', before)
+  expect(opened).toEqual({ run: 'true', group: group7 })
+  expect(dispatch(7, 'reopened', before)).toEqual(opened)
+  expect(dispatch(7, 'synchronize', after)).toEqual(opened)
+  expect(dispatch(7, 'edited', after, { body: { from: null } })).toEqual(opened)
+  expect(dispatch(7, 'edited', after, { body: { from: 'Draft' }, title: { from: 'Old title' } })).toEqual(opened)
+  expect(dispatch(8, 'opened', after)).toEqual({ run: 'true', group: group8 })
+  const title = dispatch(7, 'edited', after, { title: { from: 'Draft' } })
+  expect(title).toEqual({ run: 'false', group: `qare-metadata-${runId}` })
 })
 
 const call = pipeline.on.workflow_call as { inputs: Record<string, Input>; secrets: Record<string, { required?: boolean }> }
@@ -129,6 +138,20 @@ test('the pipeline is a reusable workflow and nothing else triggers it', () => {
   expect(Object.keys(pipeline.on)).toEqual(['workflow_call'])
   for (const job of ['collect', 'plan', 'execute', 'judge', 'publish', 'report', 'advisory', 'requeue', 'main_collect', 'main_execute', 'main_judge', 'main_publish'])
     expect(Object.keys(pipeline.jobs)).toContain(job)
+})
+
+test('only the three model steps give nare the bounded hosted wait budget', () => {
+  const steps: string[] = []
+  for (const [job, definition] of Object.entries(pipeline.jobs)) {
+    for (const step of definition.steps ?? []) {
+      const run = step.run ?? ''
+      if (!run.includes('NARE_REQUEST_RETR')) continue
+      steps.push(job)
+      expect(run).toContain('model_env+=(-e NARE_REQUEST_RETRIES=6 -e NARE_REQUEST_RETRY_SECONDS=120)')
+      expect(run.indexOf('NARE_REQUEST_RETRIES')).toBeLessThan(run.indexOf('"${model_env[@]}"'))
+    }
+  }
+  expect(steps.sort()).toEqual(['judge', 'main_judge', 'plan'])
 })
 
 // #248: the planner and the verifier run inside a container, so the input has

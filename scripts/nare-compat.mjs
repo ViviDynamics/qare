@@ -1,6 +1,6 @@
 // Exercise the core image's installed nare through qare's real subprocess seam.
 // No model credentials or external model service are needed:
-// docker run --rm -i qare-core:nare-2026.12.7 node --input-type=module < scripts/nare-compat.mjs
+// docker run --rm -i qare-core:nare-2026.12.14 node --input-type=module < scripts/nare-compat.mjs
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
@@ -27,7 +27,7 @@ const { NareAgentRunner, connectMcpServer, modelRetryLines, runVerifier, startMc
 const versions = JSON.parse(execFileSync('python3', ['-c',
   'import json, importlib.metadata as m; print(json.dumps({p: m.version(p) for p in ["nare", "pillow", "opentelemetry-api"]}))',
 ], { encoding: 'utf8' }))
-assert.equal(versions.nare, '2026.12.7')
+assert.equal(versions.nare, '2026.12.14')
 assert.equal(versions.pillow, '13.0.0')
 const contract = JSON.parse(execFileSync('nare', ['contract'], { encoding: 'utf8' }))
 assert.equal(contract.nare, versions.nare)
@@ -38,9 +38,8 @@ assert.equal(contract.image_input?.flag, '--image-input')
 assert.deepEqual(contract.image_input?.media_types, ['image/png', 'image/jpeg'])
 console.log(staged ? 'Checkout QARE and verified PR wheel with image dependencies:' : 'installed versions:', JSON.stringify(versions))
 
-let replies = []
-let requests = []
-const server = createServer(async (request, response) => {
+const READ_TIMEOUT_SECONDS = 4
+const modelServer = (requests, replies) => createServer(async (request, response) => {
   response.setHeader('content-type', 'application/json')
   if (request.method !== 'POST' || request.url !== '/v1/chat/completions') {
     response.end(JSON.stringify({ data: [] }))
@@ -63,11 +62,19 @@ const server = createServer(async (request, response) => {
     return
   }
   if (typeof reply.fail === 'number') {
+    if (reply.retryAfter) response.setHeader('retry-after', reply.retryAfter)
     response.writeHead(reply.fail)
     response.end(JSON.stringify({ error: { message: `injected ${reply.fail}` } }))
     return
   }
-  if (reply.delay) await new Promise((resolve) => setTimeout(resolve, reply.delay))
+  if (reply.fail === 'read-timeout') {
+    // Stall only the first response, after the headers. Let the client time
+    // out on the body, leaving room for a healthy retry on a busy runner.
+    // The server guard turns a missing client timeout into a disconnect.
+    response.flushHeaders()
+    response.setTimeout(2 * READ_TIMEOUT_SECONDS * 1000, () => response.destroy())
+    return
+  }
   if (reply.stream !== undefined) {
     response.writeHead(200, { 'content-type': 'text/event-stream' })
     const chunk = (body) => response.write(`data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', model: 'fixture', ...body })}\n\n`)
@@ -87,14 +94,7 @@ const server = createServer(async (request, response) => {
     usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
   }))
 })
-await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
-const root = await mkdtemp(join(tmpdir(), 'qare-nare-compat-'))
-const env = {
-  NARE_PROVIDER: 'openai', NARE_MODEL: 'fixture', NARE_STREAM: 'false',
-  NARE_BASE_URL: `http://127.0.0.1:${server.address().port}/v1`,
-  OPENAI_API_KEY: 'local-fixture',
-}
-const runner = new NareAgentRunner({ root, env })
+
 const base = {
   prompt: 'Return the fixture verdict.', system: 'Use only the supplied evidence.',
   toolPolicy: 'none', budget: { maxOutputTokens: 512 },
@@ -106,45 +106,57 @@ const base = {
 const answer = (text, finish_reason = 'stop') => ({
   message: { role: 'assistant', content: text }, finish_reason,
 })
-const reset = (...planned) => { requests = []; replies = planned }
-try {
-  reset(answer('{"verdict":"pass"}'))
-  const completed = await runner.run(base)
-  assert.equal(completed.status, 'completed')
-  assert.deepEqual(JSON.parse(completed.output), { verdict: 'pass' })
-  assert.deepEqual(completed.usage, { inputTokens: 10, outputTokens: 5 })
-  assert.equal(requests[0].messages[0].content, base.system)
-  assert.equal(requests[0].tools, undefined)
-  // The new schema-constrained mode stays opt-in, preserving backend support.
-  assert.equal(requests[0].response_format, undefined)
-  console.log('PASS: contract 4 result, schema output, usage and qare persona')
+const PROVIDER = 'injected'
+const noWords = (run) => assert.ok(!JSON.stringify({ ...run, error: undefined }).includes(PROVIDER), JSON.stringify(run))
 
-  reset(answer('not JSON'), answer('{"verdict":"corrected"}'))
-  const corrected = await runner.run(base)
-  assert.equal(corrected.status, 'completed')
-  assert.deepEqual(JSON.parse(corrected.output), { verdict: 'corrected' })
-  assert.equal(requests.length, 2)
-  console.log('PASS: schema correction through real nare')
+// The hosted recovery alone sleeps for 2 + 4 + 8 + 16 seconds. Overlap
+// independent probes so the real delays fit the default 60s command check.
+// Each group owns its loopback endpoint, response queue and scratch files.
+async function withFixture(check) {
+  const requests = []
+  const replies = []
+  const reset = (...planned) => {
+    requests.length = 0
+    replies.splice(0, replies.length, ...planned)
+  }
+  const server = modelServer(requests, replies)
+  const root = await mkdtemp(join(tmpdir(), 'qare-nare-compat-'))
+  try {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', resolve)
+    })
+    const env = {
+      NARE_PROVIDER: 'openai', NARE_MODEL: 'fixture', NARE_STREAM: 'false',
+      NARE_BASE_URL: `http://127.0.0.1:${server.address().port}/v1`,
+      OPENAI_API_KEY: 'local-fixture',
+    }
+    await check({ root, env, requests, reset })
+    assert.equal(replies.length, 0)
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+    await rm(root, { recursive: true, force: true })
+  }
+}
 
+async function checkTransport({ root, env, requests, reset }) {
+  const runner = new NareAgentRunner({ root, env })
   // #545: a model call that fails for a passing reason is tried again by
   // nare, inside the call, after a backoff, and never after a 401 or 403.
   // qare reads each retry back by class and writes it to the log, names the
-  // class when the call still fails, and splits a verifier batch cut off at
-  // its budget once. Each failure class is injected into the model endpoint
-  // the pinned nare really calls.
-  const PROVIDER = 'injected'
-  const noWords = (run) => assert.ok(!JSON.stringify({ ...run, error: undefined }).includes(PROVIDER), JSON.stringify(run))
+  // class when the call still fails, and checks each failure class against
+  // the model endpoint the pinned nare really calls.
   const passing = [
     ['HTTP 429', { fail: 429 }, runner, { reason: 'status', status: 429 }],
     ['HTTP 503', { fail: 503 }, runner, { reason: 'status', status: 503 }],
     ['HTTP 524', { fail: 524 }, runner, { reason: 'status', status: 524 }],
     ['a closed connection', { fail: 'reset' }, runner, { reason: 'connection' }],
-    ['a read timeout', { delay: 2500, ...answer('{"verdict":"late"}') }, new NareAgentRunner({ root, env: { ...env, NARE_REQUEST_TIMEOUT: '1' } }), { reason: 'timeout' }],
+    ['a read timeout', { fail: 'read-timeout' }, new NareAgentRunner({ root, env: { ...env, NARE_REQUEST_TIMEOUT: String(READ_TIMEOUT_SECONDS) } }), { reason: 'timeout' }],
   ]
   for (const [label, failure, through, retried] of passing) {
     reset(failure, answer('{"verdict":"retried"}'))
     const run = await through.run(base)
-    assert.equal(run.status, 'completed', label)
+    assert.equal(run.status, 'completed', `${label} (${requests.length} requests, ${run.failure?.reason ?? run.stopReason})`)
     assert.deepEqual(JSON.parse(run.output), { verdict: 'retried' }, label)
     assert.equal(requests.length, 2, label)
     assert.deepEqual(run.retries, [{ kind: 'transport', ...retried, attempt: 1, of: 3, waitSeconds: 2 }], label)
@@ -171,16 +183,65 @@ try {
   assert.deepEqual(outlasted.failure, { reason: 'status', status: 503, transient: true, attempts: 2 })
   assert.equal(stoppedRunFailure(outlasted).suffix, ': the model call failed (HTTP 503, after 2 attempts)')
   noWords(outlasted)
+  console.log('PASS: a second failure ends the call naming its class')
+}
+
+async function checkHosted({ root, env, requests, reset }) {
+  // Hosted model steps (#569) keep this one request alive through a longer
+  // interruption. No other turn or workflow is needed to finish it.
+  const hosted = new NareAgentRunner({ root, env: {
+    ...env, NARE_STREAM: 'true', NARE_REQUEST_RETRIES: '6', NARE_REQUEST_RETRY_SECONDS: '120',
+  } })
+  reset(...Array(4).fill({ fail: 429 }), { stream: '{"verdict":"recovered"}' })
+  const recovered = await hosted.run(base)
+  assert.equal(recovered.status, 'completed')
+  assert.deepEqual(JSON.parse(recovered.output), { verdict: 'recovered' })
+  assert.equal(requests.length, 5)
+  for (const sent of requests) assert.deepEqual(sent, requests[0])
+  assert.deepEqual(recovered.retries, [2, 4, 8, 16].map((waitSeconds, index) => ({
+    kind: 'transport', reason: 'status', status: 429, attempt: index + 1, of: 6, waitSeconds,
+  })))
+  assert.deepEqual(recovered.usage, { inputTokens: 10, outputTokens: 5 })
+  noWords(recovered)
+  reset({ fail: 429, retryAfter: '121' })
+  const overBudget = await hosted.run(base)
+  assert.equal(overBudget.status, 'failed')
+  assert.equal(requests.length, 1)
+  assert.deepEqual(overBudget.failure, { reason: 'status', status: 429, transient: true, attempts: 1 })
+  noWords(overBudget)
+  console.log('PASS: the hosted budget recovers after four HTTP 429 responses and refuses an excessive Retry-After')
+
   for (const status of [401, 403]) {
     reset({ fail: status }, answer('{"verdict":"never asked"}'))
-    const refused = await runner.run(base)
+    const refused = await hosted.run(base)
     assert.equal(refused.status, 'failed')
     assert.equal(requests.length, 1, `HTTP ${status} is never retried`)
     assert.equal(refused.retries, undefined)
     assert.equal(stoppedRunFailure(refused).suffix, `: the model call failed (HTTP ${status}, not retried)`)
-    replies = []
+    reset()
   }
-  console.log('PASS: a second failure ends the call naming its class, and HTTP 401 and 403 are never retried')
+  console.log('PASS: HTTP 401 and 403 are never retried')
+}
+
+async function checkContract({ root, env, requests, reset }) {
+  const runner = new NareAgentRunner({ root, env })
+  reset(answer('{"verdict":"pass"}'))
+  const completed = await runner.run(base)
+  assert.equal(completed.status, 'completed')
+  assert.deepEqual(JSON.parse(completed.output), { verdict: 'pass' })
+  assert.deepEqual(completed.usage, { inputTokens: 10, outputTokens: 5 })
+  assert.equal(requests[0].messages[0].content, base.system)
+  assert.equal(requests[0].tools, undefined)
+  // The new schema-constrained mode stays opt-in, preserving backend support.
+  assert.equal(requests[0].response_format, undefined)
+  console.log('PASS: contract 4 result, schema output, usage and qare persona')
+
+  reset(answer('not JSON'), answer('{"verdict":"corrected"}'))
+  const corrected = await runner.run(base)
+  assert.equal(corrected.status, 'completed')
+  assert.deepEqual(JSON.parse(corrected.output), { verdict: 'corrected' })
+  assert.equal(requests.length, 2)
+  console.log('PASS: schema correction through real nare')
 
   // An answer carrying two JSON documents is asked for again once, naming
   // the error, and both turns' tokens are the call's cost (#51).
@@ -273,7 +334,7 @@ try {
   assert.equal(narrow.status, 'failed')
   assert.equal(narrow.stopReason, 'context')
   assert.equal(requests.length, 0)
-  replies = []
+  reset()
   console.log('PASS: a prompt past one argument\'s limit reaches the model intact, by file, and the context window bounds it')
 
   // The host MCP channel (#93) reaches real nare through --mcp-config (#399).
@@ -382,8 +443,9 @@ try {
   assert.equal(truncated.stopReason, 'max_tokens')
   assert.equal(truncated.output, undefined)
   console.log('PASS: truncated result fails closed')
-  assert.equal(replies.length, 0)
-} finally {
-  await rm(root, { recursive: true, force: true })
-  await new Promise((resolve) => server.close(resolve))
 }
+
+// Finish all cleanup, including when one group fails before the others.
+const results = await Promise.allSettled([checkHosted, checkTransport, checkContract].map(withFixture))
+const failures = results.filter((result) => result.status === 'rejected').map((result) => result.reason)
+if (failures.length) throw new AggregateError(failures, 'Nare compatibility checks failed')

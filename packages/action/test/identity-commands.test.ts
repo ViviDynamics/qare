@@ -136,9 +136,12 @@ test('a failed edit on the same commit replaces an old success, but preserves th
   expect(evidenceComments()[0]?.body).toContain('QARE run: not evaluated')
 })
 
-test('replaying a previous description writes neither verdict nor failure for the current PR', async () => {
+test.each([
+  ['description', 'edited', SHA],
+  ['head', 'superseded', 'a'.repeat(40)],
+] as const)('replaying a previous %s writes neither verdict nor failure for the current PR', async (_field, body, headSha) => {
   configure({ ...ACTIONS, QARE_PR_BODY: 'superseded', GITHUB_RUN_ID: '76', GITHUB_RUN_ATTEMPT: '1' })
-  fake.pullRecords.set(12, { title: 'PR', body: 'edited', headSha: SHA, merged: false, files: [], reviews: [] })
+  fake.pullRecords.set(12, { title: 'PR', body, headSha, merged: false, files: [], reviews: [] })
   fake.runJobs.set('76/1', [{ name: 'plan', conclusion: 'failure', steps: [] }])
   const path = await resultFile()
   const summary = path + '.md'
