@@ -38,6 +38,7 @@ assert.equal(contract.image_input?.flag, '--image-input')
 assert.deepEqual(contract.image_input?.media_types, ['image/png', 'image/jpeg'])
 console.log(staged ? 'Checkout QARE and verified PR wheel with image dependencies:' : 'installed versions:', JSON.stringify(versions))
 
+const READ_TIMEOUT_SECONDS = 4
 const modelServer = (requests, replies) => createServer(async (request, response) => {
   response.setHeader('content-type', 'application/json')
   if (request.method !== 'POST' || request.url !== '/v1/chat/completions') {
@@ -66,7 +67,14 @@ const modelServer = (requests, replies) => createServer(async (request, response
     response.end(JSON.stringify({ error: { message: `injected ${reply.fail}` } }))
     return
   }
-  if (reply.delay) await new Promise((resolve) => setTimeout(resolve, reply.delay))
+  if (reply.fail === 'read-timeout') {
+    // Stall only the first response, after the headers. Let the client time
+    // out on the body, leaving room for a healthy retry on a busy runner.
+    // The server guard turns a missing client timeout into a disconnect.
+    response.flushHeaders()
+    response.setTimeout(2 * READ_TIMEOUT_SECONDS * 1000, () => response.destroy())
+    return
+  }
   if (reply.stream !== undefined) {
     response.writeHead(200, { 'content-type': 'text/event-stream' })
     const chunk = (body) => response.write(`data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', model: 'fixture', ...body })}\n\n`)
@@ -143,12 +151,12 @@ async function checkTransport({ root, env, requests, reset }) {
     ['HTTP 503', { fail: 503 }, runner, { reason: 'status', status: 503 }],
     ['HTTP 524', { fail: 524 }, runner, { reason: 'status', status: 524 }],
     ['a closed connection', { fail: 'reset' }, runner, { reason: 'connection' }],
-    ['a read timeout', { delay: 2500, ...answer('{"verdict":"late"}') }, new NareAgentRunner({ root, env: { ...env, NARE_REQUEST_TIMEOUT: '1' } }), { reason: 'timeout' }],
+    ['a read timeout', { fail: 'read-timeout' }, new NareAgentRunner({ root, env: { ...env, NARE_REQUEST_TIMEOUT: String(READ_TIMEOUT_SECONDS) } }), { reason: 'timeout' }],
   ]
   for (const [label, failure, through, retried] of passing) {
     reset(failure, answer('{"verdict":"retried"}'))
     const run = await through.run(base)
-    assert.equal(run.status, 'completed', label)
+    assert.equal(run.status, 'completed', `${label} (${requests.length} requests, ${run.failure?.reason ?? run.stopReason})`)
     assert.deepEqual(JSON.parse(run.output), { verdict: 'retried' }, label)
     assert.equal(requests.length, 2, label)
     assert.deepEqual(run.retries, [{ kind: 'transport', ...retried, attempt: 1, of: 3, waitSeconds: 2 }], label)
