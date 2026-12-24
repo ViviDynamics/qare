@@ -580,6 +580,17 @@ test("qare's own build job builds the pull request's workspace holding no secret
   const wheel = runs.indexOf('node .qa/checks/nare-wheel.mjs --stage')
   expect(wheel).toBeGreaterThan(runs.indexOf('node .qa/checks/pack-workspace.mjs qare-artefacts/workspace.tar.gz'))
   expect(wheel).toBeLessThan(steps.indexOf(upload!))
+  // Both jobs need the same merge parents and credential-free checkout.
+  // workflow.test.ts holds execute to a depth of two.
+  const executeCheckout = pipeline.jobs.execute?.steps?.find((step) => step.uses?.startsWith('actions/checkout@'))
+  expect(checkout?.with).toEqual(executeCheckout?.with)
+  const measure = runs.findIndex((run) => run.includes('node .qa/checks/nare-images.mjs --stage'))
+  expect(measure).toBeGreaterThan(wheel)
+  expect(measure).toBeLessThan(steps.indexOf(upload!))
+  expect(runs[measure]).toContain('git diff --quiet "$BASE_SHA" HEAD --')
+  expect(runs[measure]).toContain('images/*/Dockerfile')
+  expect(runs[measure]).toContain('scripts/nare-install.mjs')
+  expect(steps[measure]?.env?.BASE_SHA).toBe('${{ github.event.pull_request.base.sha }}')
   // The caller runs after the build whatever became of it, and hands the
   // build over only when there is one: a workspace that does not build
   // still gets its QARE run, with no build.

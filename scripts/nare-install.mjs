@@ -23,8 +23,13 @@ function checkInstall(expected, target) {
   const contract = JSON.parse(execFileSync(cli, args, { env, encoding: 'utf8' }))
   assert.equal(contract.nare, installed.version)
   assert.equal(contract.contract, 4)
+  if (!target && process.argv[3] === '--json') {
+    console.log(JSON.stringify({ ...installed, flavour: process.env.QARE_FLAVOUR, cli: contract.nare, contract: contract.contract }))
+    return
+  }
   console.log('Installed nare:', installed)
   console.log(`Verified nare CLI ${contract.nare} (contract ${contract.contract})`)
+  return installed
 }
 
 if (process.argv[1] === '-') {
@@ -42,20 +47,24 @@ if (process.argv[1] === '-') {
     const local = join(root, basename(url))
     const target = join(root, 'installed')
     copyFileSync(checkedWheel(), local)
+    const wheelURL = pathToFileURL(local).href
+    console.log(`Offline core install from the build artifact: NARE_WHEEL=${wheelURL}`)
     execFileSync('sh', ['-ec', install.slice(4).replaceAll('/tmp/qare-nare', './download')], {
       cwd: root, stdio: 'inherit',
       env: {
-        ...process.env, NARE_WHEEL: pathToFileURL(local).href, NARE_SHA256: digest,
+        ...process.env, NARE_WHEEL: wheelURL, NARE_SHA256: digest,
         PIP_TARGET: target, PIP_NO_INDEX: '1', PIP_NO_DEPS: '1', PIP_DISABLE_PIP_VERSION_CHECK: '1',
       },
     })
-    checkInstall(digest, target)
-    for (const flavour of ['web', 'android', 'desktop-linux']) {
-      const source = readFileSync(new URL('../images/' + flavour + '/Dockerfile', import.meta.url), 'utf8')
-      assert.deepEqual(source.match(/^FROM .+$/gm), ['FROM $QARE_IMAGE'])
-      assert.doesNotMatch(source, /^RUN .*pip .*install.*nare/im)
-      console.log(flavour + ' recipe inherits the core installation via QARE_IMAGE')
-    }
+    const installed = checkInstall(digest, target)
+    assert.equal(installed.version, url.split('/').at(-2))
+    const { recipeEvidence } = await import('../.qa/checks/nare-recipes.mjs')
+    const evidence = recipeEvidence((path) => readFileSync(new URL('../' + path, import.meta.url), 'utf8'))
+    const { runtimeEvidence } = await import('../.qa/checks/nare-images.mjs')
+    const report = JSON.parse(readFileSync(new URL('../qare-artefacts/nare-images.json', import.meta.url), 'utf8'))
+    console.log('Measured in the QARE build job, checked offline against this checkout and installation:')
+    console.log(runtimeEvidence(report, installed).join('\n'))
+    console.log(evidence.join('\n'))
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

@@ -233,8 +233,12 @@ Use the profile commands below even on a pin-only change. A script under
   `node -- .qa/checks/nare.mjs install`. It runs `scripts/nare-install.mjs`,
   which exercises the core Dockerfile's install step offline with a local
   wheel and a temporary pip target, checks the installed hash, import and
-  CLI version, and checks how each flavour takes its base. Only the CI
-  images job observes the installation inside all four built images.
+  CLI version, and checks how each flavour takes its base. For changes to
+  the image recipes, install probe or build wiring, the QARE build job
+  also runs the probe inside all four images. The offline command requires
+  its `qare-artefacts/nare-images.json` and checks the image layers, installed
+  wheel and CLI contract against the checkout. Use the compatibility check
+  alone for runner changes that have no image measurements.
 - To exercise nare's contract and retry behaviour, run
   `node -- .qa/checks/nare.mjs compat` with timeoutMs 180000. It runs
   `scripts/nare-compat.mjs`, which verifies the wheel against the checkout

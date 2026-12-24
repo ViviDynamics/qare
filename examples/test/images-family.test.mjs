@@ -5,17 +5,20 @@
 // workflows must keep saying.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { recipeEvidence } from '../../.qa/checks/nare-recipes.mjs'
+import { imageInputs, runtimeEvidence } from '../../.qa/checks/nare-images.mjs'
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url))
 
 test('the core image recipe builds the workspace, stamps the pinned versions and runs as qare', async () => {
   const dockerfile = await readFile(join(ROOT, 'images', 'core', 'Dockerfile'), 'utf8')
   assert.match(dockerfile, /pnpm install --frozen-lockfile/, 'the workspace builds with the lockfile, so a build is reproducible')
-  assert.match(dockerfile, /^ARG NARE_WHEEL=https:\/\/github\.com\/ViviDynamics\/nare\/releases\/download\/2026\.12\.15\/nare-2026\.12\.15-py3-none-any\.whl$/m, 'the shared runtime pins nare 2026.12.15')
-  assert.match(dockerfile, /^ARG NARE_SHA256=9c5c1e8651cd2d7f16efe85e9f9dcd8d5530cc76729db5c91196c3edeaec82d2$/m)
+  assert.match(dockerfile, /^ARG NARE_WHEEL=https:\/\/github\.com\/ViviDynamics\/nare\/releases\/download\/2026\.12\.16\/nare-2026\.12\.16-py3-none-any\.whl$/m, 'the shared runtime pins nare 2026.12.16')
+  assert.match(dockerfile, /^ARG NARE_SHA256=d9a9463284a92c1c7235d3960a01b706d02e7bbb88970a4060fbe52078d07383$/m)
   assert.match(dockerfile, /useradd --uid 1000/, 'the qare user is the contract user')
   assert.match(dockerfile, /QARE_CONTAINER=1/, 'the image marks its runs containerised')
   assert.match(dockerfile, /\/opt\/qare\/config\/IMAGE\.json/, 'the image stamps its own record')
@@ -142,4 +145,57 @@ test('the core and every derived image check the installed nare against the whee
   assert.match(check, /expected=.*NARE_SHA256=.*core\/Dockerfile/)
   const loop = check.split('for derived in "$@"; do')[1].split('[ "$derived" = "$base" ] && continue')[0]
   assert.match(loop, /docker run --rm -i "\$derived" node --input-type=module - "\$expected" < .*scripts\/nare-install\.mjs"/)
+})
+
+test('offline evidence traces each recipe to the core built by the images job', () => {
+  const evidence = recipeEvidence((path) => readFileSync(join(ROOT, path), 'utf8')).join('\n')
+  for (const flavour of ['web', 'android', 'desktop-linux']) {
+    assert.ok(evidence.includes(`images/${flavour}/Dockerfile --build-arg QARE_IMAGE=qare-core:ci`))
+    assert.match(evidence, new RegExp(`images/${flavour}/Dockerfile:[0-9]+: FROM \\$QARE_IMAGE`))
+  }
+})
+
+test('the offline install requires each measured CLI, the checkout recipes and the same core layers', () => {
+  const sha = (n) => 'sha256:' + String(n).repeat(64)
+  const pin = { version: '2026.10.1', sha256: 'a'.repeat(64) }
+  const images = {}
+  for (const [index, flavour] of ['core', 'web', 'android', 'desktop-linux'].entries()) {
+    images[flavour] = {
+      id: sha(index + 1),
+      layers: index === 0 ? [sha(5)] : [sha(5), sha(index + 5)],
+      install: { ...pin, flavour, cli: pin.version, contract: 4, module: '/usr/local/lib/python3.12/site-packages/nare/__init__.py' },
+    }
+  }
+  const report = { inputs: imageInputs(), images }
+  const output = runtimeEvidence(report, pin)
+  for (const flavour of Object.keys(images)) {
+    assert.ok(output.some((line) => line.includes(flavour) && line.includes(pin.sha256) && line.includes('contract 4')))
+  }
+  const bad = (mutate) => {
+    const copy = structuredClone(report)
+    mutate(copy)
+    assert.throws(() => runtimeEvidence(copy, pin))
+  }
+  bad((r) => { delete r.images.android })
+  bad((r) => { r.inputs['images/web/Dockerfile'] = 'old' })
+  bad((r) => { r.images.web.layers[0] = sha(9) })
+  bad((r) => { r.images.core.layers = [] })
+  bad((r) => { r.images.android.install.flavour = 'web' })
+  bad((r) => { r.images.android.install.sha256 = 'b'.repeat(64) })
+  bad((r) => { r.images.core.install.version = 'old' })
+  bad((r) => { r.images.web.install.cli = 'old' })
+  bad((r) => { r.images['desktop-linux'].install.contract = 3 })
+})
+
+test('the offline recipe check rejects a different base, a missing override or a second install', () => {
+  const mutate = (file, change) => () => recipeEvidence((path) => {
+    const source = readFileSync(join(ROOT, path), 'utf8')
+    return path === file ? change(source) : source
+  })
+  assert.throws(mutate('images/web/Dockerfile', (text) => text.replace('FROM $QARE_IMAGE', 'FROM other')), /web/)
+  assert.throws(mutate('.github/workflows/ci.yml', (text) =>
+    text.replace('images/android/Dockerfile --build-arg QARE_IMAGE=qare-core:ci', 'images/android/Dockerfile')), /android/)
+  assert.throws(mutate('images/desktop-linux/Dockerfile', (text) => text + '\nRUN pip3 install nare\n'), /desktop-linux/)
+  assert.throws(mutate('images/desktop-linux/Dockerfile', (text) =>
+    text + '\nRUN python3 -m pip install ' + '\\\n  nare\n'), /desktop-linux/)
 })

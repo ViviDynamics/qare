@@ -79,10 +79,13 @@ test('the self-run verifies the checkout wheel before upload and again before us
   expect(existsSync(wheel)).toBe(false)
   const built = stageWheel(bytes)
   expect(built.status, built.stderr).toBe(0)
+  expect(built.stdout).toContain(pin)
   expect(readFileSync(wheel, 'utf8')).toBe(bytes)
   rmSync(join(cwd, 'bin/curl'))
   const offline = spawnSync(process.execPath, [helper], { cwd, encoding: 'utf8', env })
   expect(offline.status, offline.stderr).toBe(0)
+  expect(offline.stdout).toContain('qare-artefacts/nare.whl')
+  expect(offline.stdout).not.toContain(pin)
   // Exercise the script as the offline command invokes it. A marker in a
   // TypeScript module is visible only when the script loads this checkout.
   const source = '.qa/checks/source.mjs'
@@ -132,8 +135,8 @@ test('the installed nare check reports the CLI contract and rejects an older one
 printf '{"nare":"2026.10.1","contract":%s}\\n' "$CONTRACT"
 `, { mode: 0o755 })
   const input = readFileSync(join(root, 'scripts/nare-install.mjs'))
-  const probe = (contract: number) => spawnSync(process.execPath, ['--input-type=module', '-', sha256], {
-    cwd, input, encoding: 'utf8', env: { ...process.env, PATH: cwd, CONTRACT: String(contract) },
+  const probe = (contract: number, ...args: string[]) => spawnSync(process.execPath, ['--input-type=module', '-', sha256, ...args], {
+    cwd, input, encoding: 'utf8', env: { ...process.env, PATH: cwd, CONTRACT: String(contract), QARE_FLAVOUR: 'web' },
   })
   const old = probe(3)
   expect(old.status).not.toBe(0)
@@ -141,4 +144,8 @@ printf '{"nare":"2026.10.1","contract":%s}\\n' "$CONTRACT"
   const current = probe(4)
   expect(current.status, current.stderr).toBe(0)
   expect(current.stdout).toContain('Verified nare CLI 2026.10.1 (contract 4)')
+  expect(probe(3, '--json').status).not.toBe(0)
+  const report = probe(4, '--json')
+  expect(report.status, report.stderr).toBe(0)
+  expect(JSON.parse(report.stdout)).toEqual({ ...JSON.parse(installed), flavour: 'web', cli: '2026.10.1', contract: 4 })
 })

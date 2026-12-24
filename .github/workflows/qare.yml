@@ -72,6 +72,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Include the PR merge commit's base parent for the image input check.
+          fetch-depth: 2
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
@@ -107,6 +109,18 @@ jobs:
       # checkout pins, alongside the workspace, for a runtime upgrade (#561).
       - name: Verify and stage nare for the offline compatibility check
         run: node .qa/checks/nare-wheel.mjs --stage
+      # Only build the family here when the install or its checks can change.
+      # The offline command has no Docker socket. Pass it the measurements.
+      - name: Measure installed nare in core and each derived image
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet "$BASE_SHA" HEAD -- 'images/*/Dockerfile' images/check-derived.sh \
+              scripts/nare-install.mjs '.qa/checks/nare*.mjs' .github/workflows/{ci,qare}.yml; then
+            exit 0
+          fi
+          node .qa/checks/nare-images.mjs --stage
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: qare-workspace
