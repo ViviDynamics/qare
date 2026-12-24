@@ -1,0 +1,72 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-24T03:43:06.914Z",
+  "runId": "pr-574",
+  "startedAt": "2026-12-24T03:41:38.031Z",
+  "finishedAt": "2026-12-24T03:42:19.790Z",
+  "wallMs": 41759,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-59c4caf7914aa951",
+        "outcome": "unverified",
+        "reason": "verifier: The stdout shows the core install verified nare 2026.12.16, the SHA-256 d9a9463284a92c1c7235d3960a01b706d02e7bbb88970a4060fbe52078d07383, and contract 4. It does not show the web, Android and desktop Linux recipes actually inheriting that installation. Those three lines are only printed statements (\"inherits the core installation via QARE_IMAGE\"), with no install, version or contract check run inside those recipes. The outbound record also has an empty `reached` list even though the wheel was downloaded from GitHub, so it cannot confirm the download went through the recorded path. The inheritance part of the criterion is therefore unverified."
+      },
+      {
+        "id": "c-9b871d876bc49889",
+        "outcome": "proven"
+      }
+    ],
+    "counts": {
+      "unverified": 1,
+      "proven": 1
+    }
+  },
+  "qareVersion": "2026.12.57",
+  "model": {
+    "plan": {
+      "inputTokens": 52835,
+      "outputTokens": 1966
+    },
+    "judge": {
+      "inputTokens": 21745,
+      "outputTokens": 1794
+    }
+  },
+  "context": {
+    "pr": 574
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-24T03:36:40Z",
+      "completedAt": "2026-12-24T03:38:18Z",
+      "wallMs": 98000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-24T03:38:25Z",
+      "completedAt": "2026-12-24T03:38:54Z",
+      "wallMs": 29000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-24T03:39:00Z",
+      "completedAt": "2026-12-24T03:39:49Z",
+      "wallMs": 49000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-24T03:39:57Z",
+      "completedAt": "2026-12-24T03:42:33Z",
+      "wallMs": 156000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-24T03:42:38Z",
+      "completedAt": "2026-12-24T03:43:09Z",
+      "wallMs": 31000
+    }
+  ]
+}
