@@ -865,9 +865,20 @@ async function boundaryDns(argv: string[], out: Writer, err: Writer, stdin: Read
       throw new Error(`qare boundary dns could not let the declared address ${address} through: ${why}`)
     }
   }
-  serving.servers = await startResolverServers(resolver, { host: at[1] as string, port: Number(at[2]) }, () => void save())
-  await save()
-  out.write('ready\n')
+  const port = Number(at[2])
+  try {
+    serving.servers = await startResolverServers(resolver, { host: at[1] as string, port }, () => void save())
+    await save()
+    // A port-zero request can bind different ports. Keep diagnostics off the runner's control stream.
+    if (port === 0) err.write(`qare boundary dns listening on UDP ${serving.servers.udpPort} and TCP ${serving.servers.tcpPort}\n`)
+    out.write('ready\n')
+  } catch (error) {
+    closed = true
+    release()
+    await serving.servers?.close()
+    await proxy.close()
+    throw error
+  }
   return await finished
 }
 
