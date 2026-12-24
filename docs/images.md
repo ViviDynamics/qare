@@ -296,9 +296,9 @@ inside it. The contract-conformant fixture stamped with the release version
 is the fallback for a release whose published base is not reachable, so the
 check stays about the example and the contract rather than the base.
 
-The shared core runtime pins nare **2026.12.15**, machine contract 4. All derived
+The shared core runtime pins nare **2026.12.16**, machine contract 4. All derived
 flavours and the pipeline planner/judge inherit that installation. Host callers
-can install the same wheel from the [nare release](https://github.com/ViviDynamics/nare/releases/tag/2026.12.15)
+can install the same wheel from the [nare release](https://github.com/ViviDynamics/nare/releases/tag/2026.12.16)
 in a separate Python 3.12+ environment.
 
 This pin includes nare's retry for HTTP 524, an origin timeout. The
@@ -368,6 +368,10 @@ reply together. The compatibility check tries the same prompt with two
 reply budgets. Only the smaller one fits, so nare stops the other turn
 with `context` before calling the model (#571).
 
+nare 2026.12.16 keeps contract 4. Its new limits on repeated tool calls and
+separate correction budgets are opt-in. qare keeps its existing tool and
+correction settings.
+
 Schema-constrained backend output is opt-in in nare and remains off here:
 qare keeps nare's schema validation and correction without requiring a backend
 to support strict JSON schemas. The new turn-cap summaries retain an error
@@ -383,11 +387,11 @@ run wrote) and fail-closed results against a local model fixture after
 building:
 
 ```sh
-docker build -f images/core/Dockerfile -t qare-core:nare-2026.12.15 .
-docker run --rm -i qare-core:nare-2026.12.15 node --input-type=module < scripts/nare-compat.mjs
+docker build -f images/core/Dockerfile -t qare-core:nare-2026.12.16 .
+docker run --rm -i qare-core:nare-2026.12.16 node --input-type=module < scripts/nare-compat.mjs
 ```
 
-This also asserts the installed nare and Pillow versions (2026.12.15 and 13.0.0).
+This also asserts the installed nare and Pillow versions (2026.12.16 and 13.0.0).
 The patched Pillow dependency addresses ViviDynamics/nare#112, part of qare #347.
 
 The PR workflow runs inside the last published image, so it can have an older
