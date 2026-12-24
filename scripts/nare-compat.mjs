@@ -63,6 +63,7 @@ const server = createServer(async (request, response) => {
     return
   }
   if (typeof reply.fail === 'number') {
+    if (reply.retryAfter) response.setHeader('retry-after', reply.retryAfter)
     response.writeHead(reply.fail)
     response.end(JSON.stringify({ error: { message: `injected ${reply.fail}` } }))
     return
@@ -161,6 +162,30 @@ try {
   assert.deepEqual(resumed.retries, [{ kind: 'transport', reason: 'stream', attempt: 1, of: 3, waitSeconds: 2 }])
   console.log('PASS: HTTP 429, HTTP 503, HTTP 524, a closed connection, a read timeout and a dropped stream are each tried once more after a backoff, and read back by class')
 
+  // Hosted model steps (#569) keep this one request alive through a longer
+  // interruption. No other turn or workflow is needed to finish it.
+  const hosted = new NareAgentRunner({ root, env: {
+    ...env, NARE_STREAM: 'true', NARE_REQUEST_RETRIES: '6', NARE_REQUEST_RETRY_SECONDS: '120',
+  } })
+  reset(...Array(4).fill({ fail: 429 }), { stream: '{"verdict":"recovered"}' })
+  const recovered = await hosted.run(base)
+  assert.equal(recovered.status, 'completed')
+  assert.deepEqual(JSON.parse(recovered.output), { verdict: 'recovered' })
+  assert.equal(requests.length, 5)
+  for (const sent of requests) assert.deepEqual(sent, requests[0])
+  assert.deepEqual(recovered.retries, [2, 4, 8, 16].map((waitSeconds, index) => ({
+    kind: 'transport', reason: 'status', status: 429, attempt: index + 1, of: 6, waitSeconds,
+  })))
+  assert.deepEqual(recovered.usage, { inputTokens: 10, outputTokens: 5 })
+  noWords(recovered)
+  reset({ fail: 429, retryAfter: '121' })
+  const overBudget = await hosted.run(base)
+  assert.equal(overBudget.status, 'failed')
+  assert.equal(requests.length, 1)
+  assert.deepEqual(overBudget.failure, { reason: 'status', status: 429, transient: true, attempts: 1 })
+  noWords(overBudget)
+  console.log('PASS: the hosted budget recovers after four HTTP 429 responses and refuses an excessive Retry-After')
+
   // A second failure ends the call, named by class: one nare retry here, so
   // the case takes one backoff and not three.
   const once = new NareAgentRunner({ root, env: { ...env, NARE_REQUEST_RETRIES: '1' } })
@@ -173,7 +198,7 @@ try {
   noWords(outlasted)
   for (const status of [401, 403]) {
     reset({ fail: status }, answer('{"verdict":"never asked"}'))
-    const refused = await runner.run(base)
+    const refused = await hosted.run(base)
     assert.equal(refused.status, 'failed')
     assert.equal(requests.length, 1, `HTTP ${status} is never retried`)
     assert.equal(refused.retries, undefined)
