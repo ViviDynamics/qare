@@ -1214,6 +1214,9 @@ jobs:
           chmod 600 "$key_file"
           printf '%s=%s\n' "$MODEL_KEY_ENV" "$MODEL_KEY" > "$key_file"
           model_env=(--env-file "$key_file" -e NARE_PROVIDER -e NARE_MODEL)
+          # Keep temporary interruptions inside this request. nare classifies
+          # failures and bounds both the resends and total backoff (#569).
+          model_env+=(-e NARE_REQUEST_RETRIES=6 -e NARE_REQUEST_RETRY_SECONDS=120)
           if [ -n "$NARE_STREAM" ]; then
             model_env+=(-e NARE_STREAM)
           fi
@@ -2362,6 +2365,9 @@ jobs:
           chmod 600 "$key_file"
           printf '%s=%s\n' "$MODEL_KEY_ENV" "$MODEL_KEY" > "$key_file"
           model_env=(--env-file "$key_file" -e NARE_PROVIDER -e NARE_MODEL)
+          # Keep temporary interruptions inside this request. nare classifies
+          # failures and bounds both the resends and total backoff (#569).
+          model_env+=(-e NARE_REQUEST_RETRIES=6 -e NARE_REQUEST_RETRY_SECONDS=120)
           if [ -n "$NARE_STREAM" ]; then
             model_env+=(-e NARE_STREAM)
           fi
@@ -4144,6 +4150,9 @@ jobs:
           chmod 600 "$key_file"
           printf '%s=%s\n' "$MODEL_KEY_ENV" "$MODEL_KEY" > "$key_file"
           model_env=(--env-file "$key_file" -e NARE_PROVIDER -e NARE_MODEL)
+          # Keep temporary interruptions inside this request. nare classifies
+          # failures and bounds both the resends and total backoff (#569).
+          model_env+=(-e NARE_REQUEST_RETRIES=6 -e NARE_REQUEST_RETRY_SECONDS=120)
           if [ -n "$NARE_STREAM" ]; then
             model_env+=(-e NARE_STREAM)
           fi
