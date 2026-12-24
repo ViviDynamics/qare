@@ -580,8 +580,10 @@ test("qare's own build job builds the pull request's workspace holding no secret
   const wheel = runs.indexOf('node .qa/checks/nare-wheel.mjs --stage')
   expect(wheel).toBeGreaterThan(runs.indexOf('node .qa/checks/pack-workspace.mjs qare-artefacts/workspace.tar.gz'))
   expect(wheel).toBeLessThan(steps.indexOf(upload!))
-  // The PR merge checkout needs its base parent for the path filter.
-  expect(checkout?.with?.['fetch-depth']).toBe(2)
+  // Both jobs need the same merge parents and credential-free checkout.
+  // workflow.test.ts holds execute to a depth of two.
+  const executeCheckout = pipeline.jobs.execute?.steps?.find((step) => step.uses?.startsWith('actions/checkout@'))
+  expect(checkout?.with).toEqual(executeCheckout?.with)
   const measure = runs.findIndex((run) => run.includes('node .qa/checks/nare-images.mjs --stage'))
   expect(measure).toBeGreaterThan(wheel)
   expect(measure).toBeLessThan(steps.indexOf(upload!))
