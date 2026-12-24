@@ -1,0 +1,72 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-24T04:30:57.096Z",
+  "runId": "pr-574",
+  "startedAt": "2026-12-24T04:29:25.116Z",
+  "finishedAt": "2026-12-24T04:30:06.364Z",
+  "wallMs": 41248,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-59c4caf7914aa951",
+        "outcome": "unverified",
+        "reason": "verifier: The install step itself is shown: stdout reports the staged wheel verified against d9a9463284a92c1c7235d3960a01b706d02e7bbb88970a4060fbe52078d07383, the install of nare-2026.12.16, and 'Verified nare CLI 2026.12.16 (contract 4)'. The inheritance half is only shown statically. stdout lists each derived Dockerfile's ARG QARE_IMAGE and FROM $QARE_IMAGE lines and '0 pip installs of nare', and the CI images command passes --build-arg QARE_IMAGE=qare-core:ci. No derived image was built or booted in this run, and nothing shows the wheel or CLI contract inside web, android or desktop-linux. The static lines do not confirm the installed version or contract in those images. The Dockerfile default for QARE_IMAGE is a published ghcr digest, not the locally built core, so the inheritance claim rests on the CI build argument."
+      },
+      {
+        "id": "c-9b871d876bc49889",
+        "outcome": "proven"
+      }
+    ],
+    "counts": {
+      "unverified": 1,
+      "proven": 1
+    }
+  },
+  "qareVersion": "2026.12.57",
+  "model": {
+    "plan": {
+      "inputTokens": 92392,
+      "outputTokens": 2049
+    },
+    "judge": {
+      "inputTokens": 40192,
+      "outputTokens": 2084
+    }
+  },
+  "context": {
+    "pr": 574
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-24T04:24:49Z",
+      "completedAt": "2026-12-24T04:26:24Z",
+      "wallMs": 95000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-24T04:26:30Z",
+      "completedAt": "2026-12-24T04:26:53Z",
+      "wallMs": 23000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-24T04:26:59Z",
+      "completedAt": "2026-12-24T04:28:05Z",
+      "wallMs": 66000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-24T04:28:12Z",
+      "completedAt": "2026-12-24T04:30:17Z",
+      "wallMs": 125000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-24T04:30:30Z",
+      "completedAt": "2026-12-24T04:30:59Z",
+      "wallMs": 29000
+    }
+  ]
+}
