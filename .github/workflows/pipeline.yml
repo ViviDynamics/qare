@@ -501,7 +501,9 @@ jobs:
             echo "::warning::could not read the published releases of qare, so whether these images are the latest is not known"
             echo "qare could not read the published releases, so whether these images are the latest is not known" >> "$GITHUB_STEP_SUMMARY"
           fi
-          latest="$(printf '%s\n' "$published" | head -n 1)"
+          # Feed head the buffered list directly. With pipefail a writer can
+          # exit 141 when head closes its pipe after the first tag (#583).
+          latest="$(head -n 1 <<< "$published")"
           version=""
           if [[ "$QARE_REF" =~ $calver ]]; then
             version="$QARE_REF"
@@ -509,6 +511,7 @@ jobs:
             pinned="$(git -C .qare-pipeline rev-parse HEAD)"
             # At most the 20 newest: a revision that contains none of them is
             # far behind, and its manifest names it as before.
+            candidates="$(head -n 20 <<< "$published")"
             while IFS= read -r tag; do
               [ -n "$tag" ] || continue
               status="$(qare_api "compare/$tag...$pinned" | jq -r .status)" || break
@@ -516,7 +519,7 @@ jobs:
                 version="$tag"
                 break
               fi
-            done < <(printf '%s\n' "$published" | head -n 20)
+            done <<< "$candidates"
             if [ -z "$version" ]; then
               if ! version="$(jq -ser 'select(length == 1) | .[0].version | select(type == "string" and test("^20[0-9]{2}\\.[0-9]+\\.[0-9]+\\z"))' .qare-pipeline/package.json)"; then
                 echo "::error::the pinned qare manifest has no readable CalVer version, so no version output or image is named" >&2
@@ -525,7 +528,7 @@ jobs:
             fi
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          if [ -n "$latest" ] && [ "$version" != "$latest" ] && [ "$(printf '%s\n%s\n' "$latest" "$version" | newest_first | head -n 1)" = "$latest" ]; then
+          if [ -n "$latest" ] && [ "$version" != "$latest" ] && [ "$(printf '%s\n%s\n' "$latest" "$version" | newest_first | sed -n '1p')" = "$latest" ]; then
             echo "::warning::this run uses the images of qare $version, older than the latest release $latest"
             echo "This run uses the images of qare $version, older than the latest release $latest." >> "$GITHUB_STEP_SUMMARY"
           else
@@ -3284,7 +3287,9 @@ jobs:
             echo "::warning::could not read the published releases of qare, so whether these images are the latest is not known"
             echo "qare could not read the published releases, so whether these images are the latest is not known" >> "$GITHUB_STEP_SUMMARY"
           fi
-          latest="$(printf '%s\n' "$published" | head -n 1)"
+          # Feed head the buffered list directly. With pipefail a writer can
+          # exit 141 when head closes its pipe after the first tag (#583).
+          latest="$(head -n 1 <<< "$published")"
           version=""
           if [[ "$QARE_REF" =~ $calver ]]; then
             version="$QARE_REF"
@@ -3292,6 +3297,7 @@ jobs:
             pinned="$(git -C .qare-pipeline rev-parse HEAD)"
             # At most the 20 newest: a revision that contains none of them is
             # far behind, and its manifest names it as before.
+            candidates="$(head -n 20 <<< "$published")"
             while IFS= read -r tag; do
               [ -n "$tag" ] || continue
               status="$(qare_api "compare/$tag...$pinned" | jq -r .status)" || break
@@ -3299,7 +3305,7 @@ jobs:
                 version="$tag"
                 break
               fi
-            done < <(printf '%s\n' "$published" | head -n 20)
+            done <<< "$candidates"
             if [ -z "$version" ]; then
               if ! version="$(jq -ser 'select(length == 1) | .[0].version | select(type == "string" and test("^20[0-9]{2}\\.[0-9]+\\.[0-9]+\\z"))' .qare-pipeline/package.json)"; then
                 echo "::error::the pinned qare manifest has no readable CalVer version, so no version output or image is named" >&2
@@ -3308,7 +3314,7 @@ jobs:
             fi
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          if [ -n "$latest" ] && [ "$version" != "$latest" ] && [ "$(printf '%s\n%s\n' "$latest" "$version" | newest_first | head -n 1)" = "$latest" ]; then
+          if [ -n "$latest" ] && [ "$version" != "$latest" ] && [ "$(printf '%s\n%s\n' "$latest" "$version" | newest_first | sed -n '1p')" = "$latest" ]; then
             echo "::warning::this run uses the images of qare $version, older than the latest release $latest"
             echo "This run uses the images of qare $version, older than the latest release $latest." >> "$GITHUB_STEP_SUMMARY"
           else

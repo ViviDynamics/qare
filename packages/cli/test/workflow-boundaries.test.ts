@@ -122,6 +122,38 @@ for (const job of ['collect', 'main_collect']) {
     expect(summary(dir)).toContain('qare 2026.11.3')
     expect(summary(dir)).not.toContain('older than')
   })
+  test(`${job} reads the latest release even when the writer outlives the first line`, () => {
+    const { dir, sha, env } = versionFixture()
+    const source = script(job, 'Read the version of the pinned qare')
+    // Blank lines leave the tags unchanged. Write more than a pipe can hold
+    // so a reader that exits after one line reliably breaks the writer (#583).
+    const writer = `
+printf() {
+  builtin printf "$@"
+  if [[ $# == 2 && "$2" == "$FAKE_RELEASES" ]]; then
+    builtin printf '%1048576s' '' | tr ' ' '\\n'
+  fi
+}
+`
+    expect(source).toContain('set -euo pipefail')
+    expect(run(dir, writer + source, {
+      ...env, QARE_REF: sha, FAKE_RELEASES: '2026.11.3\n2026.11.2', FAKE_DRAFTS: '2026.11.4', FAKE_IDENTICAL: '2026.11.3',
+    })).toEqual({ status: 0, output: 'version=2026.11.3\n' })
+    expect(summary(dir)).toContain('qare 2026.11.3')
+    expect(summary(dir)).not.toContain('older than')
+  })
+  test.each([20, 21])(`${job} compares only the newest 20 releases with a match at position %i`, (position) => {
+    const { dir, sha, env } = versionFixture()
+    writeFileSync(join(dir, '.qare-pipeline/package.json'), JSON.stringify({ version: '2026.10.53' }))
+    const source = script(job, 'Read the version of the pinned qare')
+    const releases = Array.from({ length: 100 }, (_, i) => `2026.11.${i + 1}`)
+    const expected = position === 20 ? '2026.11.81' : '2026.10.53'
+    expect(run(dir, source, { ...env, QARE_REF: sha, FAKE_RELEASES: releases.join('\n'), FAKE_CONTAINED: releases[100 - position] }))
+      .toEqual({ status: 0, output: `version=${expected}\n` })
+    const asked = readFileSync(env.FAKE_API_LOG!, 'utf8').split('\n').filter((line) => line.includes('/compare/'))
+    expect(asked).toEqual(releases.slice(-20).reverse().map((tag) => `fake-api.invalid/repos/ViviDynamics/qare/compare/${tag}...${sha}`))
+    expect(summary(dir)).toContain(`qare ${expected}, older than the latest release 2026.11.100`)
+  })
   test(`${job} names a pinned release older than the latest one`, () => {
     const { dir, env } = versionFixture()
     const source = script(job, 'Read the version of the pinned qare')
