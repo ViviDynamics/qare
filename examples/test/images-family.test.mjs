@@ -5,9 +5,11 @@
 // workflows must keep saying.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { recipeEvidence } from '../../.qa/checks/nare-recipes.mjs'
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url))
 
@@ -142,4 +144,25 @@ test('the core and every derived image check the installed nare against the whee
   assert.match(check, /expected=.*NARE_SHA256=.*core\/Dockerfile/)
   const loop = check.split('for derived in "$@"; do')[1].split('[ "$derived" = "$base" ] && continue')[0]
   assert.match(loop, /docker run --rm -i "\$derived" node --input-type=module - "\$expected" < .*scripts\/nare-install\.mjs"/)
+})
+
+test('offline evidence traces each recipe to the core built by the images job', () => {
+  const evidence = recipeEvidence((path) => readFileSync(join(ROOT, path), 'utf8')).join('\n')
+  for (const flavour of ['web', 'android', 'desktop-linux']) {
+    assert.ok(evidence.includes(`images/${flavour}/Dockerfile --build-arg QARE_IMAGE=qare-core:ci`))
+    assert.match(evidence, new RegExp(`images/${flavour}/Dockerfile:[0-9]+: FROM \\$QARE_IMAGE`))
+  }
+})
+
+test('the offline recipe check rejects a different base, a missing override or a second install', () => {
+  const mutate = (file, change) => () => recipeEvidence((path) => {
+    const source = readFileSync(join(ROOT, path), 'utf8')
+    return path === file ? change(source) : source
+  })
+  assert.throws(mutate('images/web/Dockerfile', (text) => text.replace('FROM $QARE_IMAGE', 'FROM other')), /web/)
+  assert.throws(mutate('.github/workflows/ci.yml', (text) =>
+    text.replace('images/android/Dockerfile --build-arg QARE_IMAGE=qare-core:ci', 'images/android/Dockerfile')), /android/)
+  assert.throws(mutate('images/desktop-linux/Dockerfile', (text) => text + '\nRUN pip3 install nare\n'), /desktop-linux/)
+  assert.throws(mutate('images/desktop-linux/Dockerfile', (text) =>
+    text + '\nRUN python3 -m pip install ' + '\\\n  nare\n'), /desktop-linux/)
 })

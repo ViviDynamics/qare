@@ -400,5 +400,10 @@ core Dockerfile and verifies the SHA-256 before handing it to the offline
 check. When run from the checkout, `scripts/nare-compat.mjs` rechecks the hash
 and pairs the wheel with the checkout's QARE source. This lets the check
 exercise changes to the verifier even when the published image predates them.
-A missing or altered wheel stops the check. The CI images job uses the stdin
-command above to test both installed components in the newly built image.
+A missing or altered wheel stops the check.
+
+The offline install check reports the staged file and the local URL it gives
+the core recipe. It reads the images job's build arguments and each derived
+Dockerfile's `ARG` and `FROM` lines to show which core the recipe uses.
+The separate CI images job runs the compatibility command above in core,
+then checks the installed wheel hash and CLI contract inside all four images.

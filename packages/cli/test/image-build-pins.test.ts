@@ -79,10 +79,13 @@ test('the self-run verifies the checkout wheel before upload and again before us
   expect(existsSync(wheel)).toBe(false)
   const built = stageWheel(bytes)
   expect(built.status, built.stderr).toBe(0)
+  expect(built.stdout).toContain(pin)
   expect(readFileSync(wheel, 'utf8')).toBe(bytes)
   rmSync(join(cwd, 'bin/curl'))
   const offline = spawnSync(process.execPath, [helper], { cwd, encoding: 'utf8', env })
   expect(offline.status, offline.stderr).toBe(0)
+  expect(offline.stdout).toContain('qare-artefacts/nare.whl')
+  expect(offline.stdout).not.toContain('https://')
   // Exercise the script as the offline command invokes it. A marker in a
   // TypeScript module is visible only when the script loads this checkout.
   const source = '.qa/checks/source.mjs'

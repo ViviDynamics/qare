@@ -42,20 +42,20 @@ if (process.argv[1] === '-') {
     const local = join(root, basename(url))
     const target = join(root, 'installed')
     copyFileSync(checkedWheel(), local)
+    const wheelURL = pathToFileURL(local).href
+    console.log(`Offline core install from the build artifact: NARE_WHEEL=${wheelURL}`)
     execFileSync('sh', ['-ec', install.slice(4).replaceAll('/tmp/qare-nare', './download')], {
       cwd: root, stdio: 'inherit',
       env: {
-        ...process.env, NARE_WHEEL: pathToFileURL(local).href, NARE_SHA256: digest,
+        ...process.env, NARE_WHEEL: wheelURL, NARE_SHA256: digest,
         PIP_TARGET: target, PIP_NO_INDEX: '1', PIP_NO_DEPS: '1', PIP_DISABLE_PIP_VERSION_CHECK: '1',
       },
     })
     checkInstall(digest, target)
-    for (const flavour of ['web', 'android', 'desktop-linux']) {
-      const source = readFileSync(new URL('../images/' + flavour + '/Dockerfile', import.meta.url), 'utf8')
-      assert.deepEqual(source.match(/^FROM .+$/gm), ['FROM $QARE_IMAGE'])
-      assert.doesNotMatch(source, /^RUN .*pip .*install.*nare/im)
-      console.log(flavour + ' recipe inherits the core installation via QARE_IMAGE')
-    }
+    const { recipeEvidence } = await import('../.qa/checks/nare-recipes.mjs')
+    const evidence = recipeEvidence((path) => readFileSync(new URL('../' + path, import.meta.url), 'utf8'))
+    console.log('Derived recipe inputs (static check, CI builds and runs the images separately):')
+    console.log(evidence.join('\n'))
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
