@@ -243,10 +243,6 @@ export async function startResolverServers(resolver: BoundaryResolver, at: { hos
       onAnswer()
     })
   })
-  await new Promise<void>((done, fail) => {
-    udp.once('error', fail)
-    udp.bind(at.port, at.host, () => (udp.off('error', fail), done()))
-  })
   const tcp: Server = createServer((socket) => {
     socket.setTimeout(10_000, () => socket.destroy())
     let buffered = Buffer.alloc(0)
@@ -265,10 +261,21 @@ export async function startResolverServers(resolver: BoundaryResolver, at: { hos
     })
     socket.on('error', () => socket.destroy())
   })
-  await new Promise<void>((done, fail) => {
-    tcp.once('error', fail)
-    tcp.listen(at.port === 0 ? 0 : at.port, at.host, () => (tcp.off('error', fail), done()))
-  })
+  const closeUdp = (): Promise<void> => new Promise((done) => udp.close(() => done()))
+  try {
+    await new Promise<void>((done, fail) => {
+      udp.once('error', fail)
+      udp.bind(at.port, at.host, () => (udp.off('error', fail), done()))
+    })
+    await new Promise<void>((done, fail) => {
+      tcp.once('error', fail)
+      tcp.listen(at.port, at.host, () => (tcp.off('error', fail), done()))
+    })
+  } catch (error) {
+    // A failed start returns no handle. In particular, UDP can already be answering when TCP fails.
+    await closeUdp()
+    throw error
+  }
   const udpPort = udp.address().port
   const address = tcp.address()
   const tcpPort = typeof address === 'object' && address !== null ? address.port : at.port
@@ -276,7 +283,7 @@ export async function startResolverServers(resolver: BoundaryResolver, at: { hos
     udpPort,
     tcpPort,
     close: async () => {
-      await new Promise<void>((done) => udp.close(() => done()))
+      await closeUdp()
       await new Promise<void>((done) => tcp.close(() => done()))
     },
   }
