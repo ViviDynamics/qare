@@ -90,7 +90,8 @@ CI builds the family and runs `images/check-derived.sh` to compare the
 files each flavour inherits from core. The same launcher can ship with
 different versions of nare. In each built image the check also reads pip's
 record of the installed wheel, compares its SHA-256 with the core recipe,
-and checks the imported package and the version reported by `nare contract`.
+and checks the imported package. The CLI must report that same version
+and machine contract 4 in every image.
 
 The android flavour adds a second guard to the release: its preboot check
 runs from the published image on a hosted runner that has hardware
