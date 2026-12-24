@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { appendChange, mainFindingMarker, parseResult, valueRules, BUILTIN_REDACTION_RULES } from '@qare/core'
+import { appendChange, FakeAgentRunner, judgeExecuted, mainFindingMarker, mainPassesToRecord, parseResult, valueRules, BUILTIN_REDACTION_RULES } from '@qare/core'
 import type { LedgerChange, LedgerDocument, LedgerEntry, RunResult } from '@qare/core'
 import { GitHubClient } from '../src/github.js'
 import { MAX_CLASSIFY_COMPARES, publishMainFindings, type MainFindingsInput } from '../src/main-findings.js'
@@ -346,6 +346,31 @@ describe('closing the loop', () => {
 })
 
 describe('kinds are kept apart', () => {
+  test('thin evidence from a passing check leaves main blocked without a pass or an environment issue', async () => {
+    const fake = await startFakeGithub()
+    try {
+      const executed = parseResult({
+        schemaVersion: '1',
+        verdict: 'passed',
+        criteria: [{ id: 'BIL-014', outcome: 'proven', evidence: ['checks/BIL-014/0/stdout.txt'] }],
+      })
+      const verifier = new FakeAgentRunner([{
+        status: 'completed', stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1 },
+        output: JSON.stringify({ findings: [{ criterionId: 'BIL-014', problem: 'The test count does not show the notice.' }] }),
+      }])
+      const { result } = await judgeExecuted(executed, { texts: { 'BIL-014': 'The host sees the notice.' }, diff: '', verifier })
+      expect(result.verdict).toBe('blocked')
+      expect(result.criteria[0]).toMatchObject({ outcome: 'unverified', reason: 'verifier: The test count does not show the notice.' })
+      const request = input(result, { findings: { fallback: 'octocat' } })
+      expect(mainPassesToRecord(result, request.ledger)).toEqual([])
+      const outcome = await publishMainFindings(client(fake), request)
+      expect(outcome.actions).toEqual([])
+      expect(writes(fake)).toEqual([])
+    } finally {
+      await fake.close()
+    }
+  })
+
   test('a sweep in which nothing boots opens one qa-environment issue, not one per criterion', async () => {
     const fake = await startFakeGithub()
     try {

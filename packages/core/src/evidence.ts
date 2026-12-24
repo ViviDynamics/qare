@@ -7,7 +7,7 @@ import { OUT_OF_REACH, REACH_CLASSES, outOfReachClassOf, outOfReachDetail, type 
 import { redactResult } from './redact.js'
 import { BOUNDARY_REFUSAL } from './vm-record.js'
 import type { RunBoundary } from './vm-boundary.js'
-import { serviceFailed, type CriterionResult, type RunBootFailure, type RunBootService, type RunEgress, type RunResult, type RunVerdict } from './result.js'
+import { serviceFailed, VERIFIER_FINDING, verifierHold, type CriterionResult, type RunBootFailure, type RunBootService, type RunEgress, type RunResult, type RunVerdict } from './result.js'
 
 export interface CheckRunPayload {
   title: string
@@ -77,9 +77,6 @@ const PLANNING_PREFIXES = ['the planner could not plan it', 'the planned command
  */
 const RAN_NOTHING_PREFIX = 'the check ran nothing'
 
-/** How the verifier starts a finding that left a proven criterion unverified (judge's consumeVerifierFindings). */
-const THIN_EVIDENCE_PREFIX = 'verifier: '
-
 // judge names the cause at the start of the reason: a human waiver, the
 // verifier being unable to check what the checks proved, or the verifier
 // finding the evidence too thin to prove it (#373), which is a gap in the
@@ -89,8 +86,8 @@ function unverifiedCause(criterion: CriterionResult): UnverifiedCause {
   const reason = 'reason' in criterion && typeof criterion.reason === 'string' ? criterion.reason : ''
   if (reason.startsWith('waived by ')) return 'waived'
   if (reason.startsWith('quarantined (')) return 'quarantine'
-  if (reason.startsWith(THIN_EVIDENCE_PREFIX)) return 'thin'
-  if (reason.startsWith('verifier ')) return 'verifier'
+  const hold = verifierHold(reason)
+  if (hold !== undefined) return hold
   // Before planning, whose opening it shares (#546).
   if (outOfReachClassOf(reason) !== undefined) return 'out-of-reach'
   if (PLANNING_PREFIXES.some((prefix) => reason.startsWith(prefix))) return 'planning'
@@ -104,7 +101,7 @@ function outcomeReason(criterion: CriterionResult): string {
     if (cause === 'waived') return `waived (human): ${criterion.reason}`
     if (cause === 'quarantine') return `quarantined (flake): ${criterion.reason}`
     if (cause === 'verifier') return `not independently checked: ${criterion.reason}`
-    if (cause === 'thin') return `thin evidence: ${criterion.reason.slice(THIN_EVIDENCE_PREFIX.length)}`
+    if (cause === 'thin') return `thin evidence: ${criterion.reason.slice(VERIFIER_FINDING.length)}`
     // The class is in the outcome cell (#546); the reason is the planner's own.
     if (cause === 'out-of-reach') return outOfReachDetail(criterion.reason)
     // The reason already says it in plain words (#472).

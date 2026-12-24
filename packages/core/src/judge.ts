@@ -1,7 +1,7 @@
 import { mergeVerdicts, missingStubReason } from './egress.js'
 import { BOUNDARY_REFUSAL, MAX_OBSERVATIONS, MAX_OBSERVATION_LENGTH } from './vm-record.js'
 import { BUILTIN_REDACTION_RULES, redactResult, redactValue, type RedactionRule } from './redact.js'
-import { RESULT_SCHEMA_VERSION, type CriterionBase, type CriterionOutcome, type CriterionResult, type ProvenCriterionResult, type RunResult, type RunVerdict } from './result.js'
+import { RESULT_SCHEMA_VERSION, VERIFIER_FINDING, VERIFIER_UNASKED, type CriterionBase, type CriterionOutcome, type CriterionResult, type ProvenCriterionResult, type RunResult, type RunVerdict } from './result.js'
 import { sumUsage, type ModelUsage } from './metrics.js'
 import { EVERY_PAGE } from './qa-md-pages.js'
 import type { PlanProfileSource } from './plan.js'
@@ -489,8 +489,8 @@ export function consumeVerifierFindings(
     if (finding === undefined || criterion.outcome !== 'proven') return criterion
     const shownBy = cites(finding)
     if (shownBy !== undefined)
-      return { ...criterion, outcome: 'failed' as const, reason: `verifier: ${finding.problem} (${shownBy})` }
-    return { ...criterion, outcome: 'unverified' as const, reason: `verifier: ${finding.problem}` }
+      return { ...criterion, outcome: 'failed' as const, reason: `${VERIFIER_FINDING}${finding.problem} (${shownBy})` }
+    return { ...criterion, outcome: 'unverified' as const, reason: `${VERIFIER_FINDING}${finding.problem}` }
   })
 }
 
@@ -675,7 +675,7 @@ export async function runVerifier(
     )
     for (const finding of findings)
       if (sideOf(finding) === 'base' && askedBase.has(finding.criterionId) && !baseHeld.has(finding.criterionId))
-        baseHeld.set(finding.criterionId, `verifier: ${finding.problem}`)
+        baseHeld.set(finding.criterionId, `${VERIFIER_FINDING}${finding.problem}`)
   }
   return { verdicts, usage, baseHeld }
 }
@@ -812,7 +812,7 @@ function namesHost(text: string, host: string): boolean {
 export function holdUnasked(criteria: CriterionVerdict[], asked: ReadonlySet<string>): CriterionVerdict[] {
   return criteria.map((criterion) =>
     criterion.outcome === 'proven' && !asked.has(criterion.criterionId)
-      ? { ...criterion, outcome: 'unverified' as const, reason: 'the verifier was not asked about it, so nothing checked the proof' }
+      ? { ...criterion, outcome: 'unverified' as const, reason: VERIFIER_UNASKED }
       : criterion,
   )
 }
@@ -1133,9 +1133,6 @@ export async function judgeExecuted(
   })
   return { result: full, changed, judgeUsage, baseChanged }
 }
-
-/** How a verifier finding that left a proven criterion unverified starts its reason (consumeVerifierFindings). */
-const VERIFIER_FINDING = 'verifier: '
 
 /** Why a waived criterion is failed after all (#493): its checks passed at the base and failed at the head. */
 const WAIVER_NOT_COVERED =

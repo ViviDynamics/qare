@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { LedgerDocument } from './ledger.js'
 import { standingMainPasses, type MainPasses } from './main-passes.js'
-import type { CriterionResult, RunResult } from './result.js'
+import { verifierHold, type CriterionResult, type RunResult } from './result.js'
 
 /**
  * Findings on `main` (#154). A run against `main` has no pull request to
@@ -86,7 +86,7 @@ export interface MainRunClassification {
   environmentUp: boolean
 }
 
-type UnverifiedCause = 'waived' | 'quarantine' | 'verifier' | 'held' | 'refused' | 'not-selected' | 'unplanned' | 'environment'
+type UnverifiedCause = 'waived' | 'quarantine' | 'thin' | 'verifier' | 'held' | 'refused' | 'not-selected' | 'unplanned' | 'environment'
 
 /**
  * Why a criterion is unverified, read from the start of its reason, where the
@@ -98,7 +98,8 @@ type UnverifiedCause = 'waived' | 'quarantine' | 'verifier' | 'held' | 'refused'
 function unverifiedCause(reason: string): UnverifiedCause {
   if (reason.startsWith('waived by ')) return 'waived'
   if (reason.startsWith('quarantined')) return 'quarantine'
-  if (reason.startsWith('verifier ')) return 'verifier'
+  const hold = verifierHold(reason)
+  if (hold !== undefined) return hold
   if (reason.startsWith('held for an open question')) return 'held'
   if (reason.startsWith('refused: ')) return 'refused'
   if (reason.startsWith('not selected')) return 'not-selected'
