@@ -13,6 +13,17 @@ import { DEVICE_KINDS, HOST_OPERATING_SYSTEMS, isUnsafeProfileName, type DeviceK
 
 export const RESULT_SCHEMA_VERSION = '1'
 
+/** Reasons written by the judge and read by both the evidence report and main findings. */
+export const VERIFIER_FINDING = 'verifier: '
+export const VERIFIER_UNASKED = 'the verifier was not asked about it, so nothing checked the proof'
+
+/** A verifier finding against an unverified criterion means its evidence was too thin. */
+export function verifierHold(reason: string): 'thin' | 'verifier' | undefined {
+  if (reason.startsWith(VERIFIER_FINDING)) return 'thin'
+  if (reason.startsWith('verifier ') || reason === VERIFIER_UNASKED) return 'verifier'
+  return undefined
+}
+
 export type CriterionOutcome = 'proven' | 'failed' | 'unverified'
 
 export type RunVerdict = 'passed' | 'failed' | 'blocked' | 'refused' | 'waived'

@@ -194,6 +194,13 @@ test('a verifier that could not check is not blamed on the environment', () => {
   expect(body).not.toContain('(environment)')
 })
 
+test('a check the verifier was never asked to review is unverified without an environment failure', () => {
+  const reason = 'the verifier was not asked about it, so nothing checked the proof'
+  const body = renderComment(result('blocked', [unverified('c1', reason)]))
+  expect(body).toContain(`not independently checked: ${reason}`)
+  expect(body).not.toContain('could not verify (environment)')
+})
+
 test('a verifier finding shows as the failed criterion reason', () => {
   const body = renderComment({
     schemaVersion: '1',

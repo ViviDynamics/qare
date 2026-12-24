@@ -103,6 +103,18 @@ describe('classifying a run on main', () => {
     expect(classified.environmentUp).toBe(false)
   })
 
+  test.each([
+    'verifier: the output shows a count but no notice',
+    'the verifier was not asked about it, so nothing checked the proof',
+  ])('a verifier hold alone establishes neither an outage nor recovery: %s', (reason) => {
+    const run = result('blocked', [{ id: 'BIL-014', outcome: 'unverified', reason, evidence: ['checks/BIL-014/0/stdout.txt'] }])
+    const classified = classifyMainRun(run, ledger([entry('BIL-014')]))
+    expect(classified.environment).toBeUndefined()
+    expect(classified.environmentUp).toBe(false)
+    expect(classified.findings).toEqual([])
+    expect(classified.recovered).toEqual([])
+  })
+
   // #294: the main lane runs the checks the ledger records. A criterion whose
   // ledger checks name no suite was never run, which says nothing about
   // whether the app boots: it is not an environment that is down.
