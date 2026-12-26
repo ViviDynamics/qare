@@ -1,6 +1,6 @@
 // Exercise the core image's installed nare through qare's real subprocess seam.
 // No model credentials or external model service are needed:
-// docker run --rm -i qare-core:nare-2026.12.17 node --input-type=module < scripts/nare-compat.mjs
+// docker run --rm -i qare-core:nare-2026.12.18 node --input-type=module < scripts/nare-compat.mjs
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
@@ -27,7 +27,7 @@ const { NareAgentRunner, connectMcpServer, modelRetryLines, runVerifier, startMc
 const versions = JSON.parse(execFileSync('python3', ['-c',
   'import json, importlib.metadata as m; print(json.dumps({p: m.version(p) for p in ["nare", "pillow", "opentelemetry-api"]}))',
 ], { encoding: 'utf8' }))
-assert.equal(versions.nare, '2026.12.17')
+assert.equal(versions.nare, '2026.12.18')
 assert.equal(versions.pillow, '13.0.0')
 const contract = JSON.parse(execFileSync('nare', ['contract'], { encoding: 'utf8' }))
 assert.equal(contract.nare, versions.nare)
@@ -39,8 +39,15 @@ assert.deepEqual(contract.image_input?.media_types, ['image/png', 'image/jpeg'])
 console.log(staged ? 'Checkout QARE and verified PR wheel with image dependencies:' : 'installed versions:', JSON.stringify(versions))
 
 const READ_TIMEOUT_SECONDS = 4
-const modelServer = (requests, replies) => createServer(async (request, response) => {
+const modelServer = (requests, replies, lookup) => createServer(async (request, response) => {
   response.setHeader('content-type', 'application/json')
+  if (request.method === 'GET' && request.url === '/v1/model/info') {
+    const { status, data } = lookup.replies.shift() ?? { status: 200, data: [] }
+    lookup.statuses.push(status)
+    response.writeHead(status)
+    response.end(JSON.stringify({ data }))
+    return
+  }
   if (request.method !== 'POST' || request.url !== '/v1/chat/completions') {
     response.end(JSON.stringify({ data: [] }))
     return
@@ -115,11 +122,13 @@ const noWords = (run) => assert.ok(!JSON.stringify({ ...run, error: undefined })
 async function withFixture(check) {
   const requests = []
   const replies = []
+  const lookup = { replies: [], statuses: [] }
   const reset = (...planned) => {
     requests.length = 0
+    lookup.statuses.length = 0
     replies.splice(0, replies.length, ...planned)
   }
-  const server = modelServer(requests, replies)
+  const server = modelServer(requests, replies, lookup)
   const root = await mkdtemp(join(tmpdir(), 'qare-nare-compat-'))
   try {
     await new Promise((resolve, reject) => {
@@ -131,7 +140,8 @@ async function withFixture(check) {
       NARE_BASE_URL: `http://127.0.0.1:${server.address().port}/v1`,
       OPENAI_API_KEY: 'local-fixture',
     }
-    await check({ root, env, requests, reset })
+    await check({ root, env, requests, reset, lookup })
+    assert.equal(lookup.replies.length, 0)
     assert.equal(replies.length, 0)
   } finally {
     await new Promise((resolve) => server.close(resolve))
@@ -223,7 +233,7 @@ async function checkHosted({ root, env, requests, reset }) {
   console.log('PASS: HTTP 401 and 403 are never retried')
 }
 
-async function checkContract({ root, env, requests, reset }) {
+async function checkContract({ root, env, requests, reset, lookup }) {
   const runner = new NareAgentRunner({ root, env })
   reset(answer('{"verdict":"pass"}'))
   const completed = await runner.run(base)
@@ -337,9 +347,24 @@ async function checkContract({ root, env, requests, reset }) {
   const narrow = await runner.run({ ...base, prompt: large })
   assert.equal(narrow.status, 'failed')
   assert.equal(narrow.stopReason, 'context')
+  assert.deepEqual(lookup.statuses, [200])
   assert.equal(requests.length, 0)
   reset()
   console.log('PASS: a prompt past one argument\'s limit reaches the model intact, by file, and the context window bounds it')
+
+  // Same prompt and runner as the context stop above. Only model discovery changes.
+  reset(answer('{"verdict":"recovered"}'))
+  lookup.replies.push(
+    { status: 503, data: [] },
+    { status: 200, data: [{ model_name: env.NARE_MODEL, model_info: { max_input_tokens: 1000000 } }] },
+  )
+  const discovered = await runner.run({ ...base, prompt: large })
+  assert.deepEqual(lookup.statuses, [503, 200])
+  assert.equal(discovered.status, 'completed')
+  assert.deepEqual(JSON.parse(discovered.output), { verdict: 'recovered' })
+  assert.equal(requests.length, 1)
+  assert.equal(userText(), large + suffix)
+  console.log(`PASS: without window data the ${Buffer.byteLength(large)}-byte prompt stopped before chat. Model lookup ${lookup.statuses.join(' then ')} delivered it intact in one chat request`)
 
   // An explicit window includes room for the requested reply (#571).
   // Hold the input fixed so only the output budget decides whether it fits.
