@@ -14,6 +14,6 @@ Give the verifier the start and end of long test reports, let callers retain sel
 
 ## Tasks
 
-- [ ] Cover the former 16 KiB boundary, both streams, redaction, missing data and large reports with suite and judge tests.
+- [x] Cover the former 16 KiB boundary, both streams, redaction, missing data and large reports with suite and judge tests.
 - [ ] Exercise the workflow against a real Git diff with a root lockfile, nested lockfile, generated output and a caller exclusion.
 - [ ] Replay an automatic update and a stalled page. Retain the relevant row and column headers and show any earlier observation without recording unrelated data.
