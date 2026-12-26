@@ -165,8 +165,7 @@ export async function postEvidence(
 /**
  * What collect left out of the planner's copy of the diff (#380): the
  * pathspecs it applied, the pipeline's defaults and the caller's own, and the
- * paths of the change they matched. The planner never saw those paths, so
- * the comment says so; execute and judge read the whole diff either way.
+ * paths left out after any lockfile exceptions. Both models use that diff.
  */
 export interface PlannerDiffExcluded {
   patterns: string[]
@@ -198,9 +197,9 @@ function renderPlannerDiffSection(excluded: PlannerDiffExcluded | undefined): st
     '## Planner diff',
     '',
     '<details>',
-    `<summary>The planner did not see ${count} of this change; execute and judge read the whole diff.</summary>`,
+    `<summary>The planner and verifier did not see ${count} of this change.</summary>`,
     '',
-    `The planner's copy of the diff left out these pathspecs: ${excluded.patterns.map(codeSpan).join(' ')}. They matched ${count} of this change, which the planner did not see; execute and judge read the whole diff.`,
+    `The full diff remains in the QA inputs. Exclusion patterns before any lockfile exceptions include ${excluded.patterns.map(codeSpan).join(' ')}.`,
   ]
   if (shown.length > 0) lines.push('', shown.map(codeSpan).join(', ') + (rest > 0 ? `, and ${rest} more.` : ''))
   lines.push('', '</details>')

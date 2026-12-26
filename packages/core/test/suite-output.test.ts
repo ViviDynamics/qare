@@ -364,7 +364,7 @@ test('runSuiteCheck hands back what the suite wrote and what it closed with', as
 
 // #275: a megabyte of suite output is evidence for people, and far more than a
 // verifier turn can read inside its budget.
-test('a long stream also gets a bounded end for the verifier, which is pointed at that and not at the whole', async () => {
+test('the verifier gets both ends of a long stream and the saved report remains available', async () => {
   const script = [
     "process.stdout.write('FIRST LINE OF THE RUN\\n')",
     "for (let i = 1; i <= 2000; i += 1) process.stdout.write('  step ' + i + ' passed ' + 'x'.repeat(80) + '\\n')",
@@ -381,6 +381,7 @@ test('a long stream also gets a bounded end for the verifier, which is pointed a
     'checks/criterion-1/0/suite.txt',
     'checks/criterion-1/0/stdout.txt',
     'checks/criterion-1/0/stderr.txt',
+    'checks/criterion-1/0/stdout.head.txt',
     'checks/criterion-1/0/stdout.tail.txt',
   ])
   const whole = await readFile(checkFile(job, 'stdout.txt'), 'utf8')
@@ -396,11 +397,21 @@ test('a long stream also gets a bounded end for the verifier, which is pointed a
   // A stream inside the bound has no stand-in.
   expect(existsSync(checkFile(job, 'stderr.tail.txt'))).toBe(false)
 
-  // The verifier is handed the bounded end in place of the whole stream.
+  const head = await readFile(checkFile(job, 'stdout.head.txt'), 'utf8')
+  expect(Buffer.byteLength(head)).toBeLessThan(SUITE_TAIL_BYTES + 300)
+  expect(head).toContain('FIRST LINE OF THE RUN')
+  expect(head).not.toContain('4 scenarios')
+  const opening = head.slice(0, head.lastIndexOf('['))
+  const ending = tail.slice(tail.indexOf('\n') + 1)
+  expect(whole.startsWith(opening)).toBe(true)
+  expect(whole.endsWith(ending)).toBe(true)
+  expect(head).toContain(`${Buffer.byteLength(whole) - Buffer.byteLength(opening + ending)} bytes omitted`)
+
+  // Both excerpts reach the verifier, alongside the short stream.
   const verifier = new FakeAgentRunner([{ status: 'completed', stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1 }, output: '{"findings":[]}' }])
   await judgeExecuted(result, { texts: { 'criterion-1': 'a member signs in' }, diff: '', verifier })
   const payload = JSON.parse(verifier.requests[0]!.prompt.slice(verifier.requests[0]!.prompt.indexOf('\n\n') + 2)) as { criteria: Array<{ evidence: string[] }> }
-  expect(payload.criteria[0]?.evidence).toEqual(['checks/criterion-1/0/suite.txt', 'checks/criterion-1/0/stderr.txt', 'checks/criterion-1/0/stdout.tail.txt'])
+  expect(payload.criteria[0]?.evidence).toEqual(['checks/criterion-1/0/suite.txt', 'checks/criterion-1/0/stderr.txt', 'checks/criterion-1/0/stdout.head.txt', 'checks/criterion-1/0/stdout.tail.txt'])
 })
 
 test('the bounded end is cut from the swept stream, so it holds nothing the whole file does not', async () => {
@@ -416,4 +427,66 @@ test('the bounded end is cut from the swept stream, so it holds nothing the whol
   expect(tail).not.toContain('fixture-member-7781')
   expect(tail).not.toContain('hunter2-live-value')
   expect(tail).toContain('signed in as [redacted] with API_TOKEN=[redacted]')
+})
+
+test('a report just over the bound keeps every observation once across the two excerpts', async () => {
+  const job = await suiteJob("process.stderr.write('first private-fixture\\r\\n' + 'one step passed\\r\\n'.repeat(1100) + 'summary')", { values: ['private-fixture'] })
+  await runJob(job, BOOT)
+  const whole = await readFile(checkFile(job, 'stderr.txt'), 'utf8')
+  const head = await readFile(checkFile(job, 'stderr.head.txt'), 'utf8')
+  const tail = await readFile(checkFile(job, 'stderr.tail.txt'), 'utf8')
+  expect(head).toContain('first [redacted]')
+  expect(head).not.toContain('private-fixture')
+  expect(head).not.toContain('bytes omitted')
+  expect(head.slice(0, head.lastIndexOf('[')) + tail.slice(tail.indexOf('\n') + 1)).toBe(whole)
+})
+
+test('one long line keeps UTF-8 at both ends and marks the partial line', async () => {
+  const job = await suiteJob("process.stdout.write('start:' + '🍐'.repeat(10000) + ':end')")
+  await runJob(job, BOOT)
+  const head = await readFile(checkFile(job, 'stdout.head.txt'), 'utf8')
+  const tail = await readFile(checkFile(job, 'stdout.tail.txt'), 'utf8')
+  expect(head).toMatch(/^start:🍐/)
+  expect(tail).toMatch(/🍐:end$/u)
+  for (const excerpt of [head, tail]) {
+    expect(excerpt).toContain('partial line')
+    expect(excerpt).not.toContain('�')
+    expect(Buffer.byteLength(excerpt)).toBeLessThan(SUITE_TAIL_BYTES + 300)
+  }
+})
+
+test('a stream of exactly 16 KiB goes to the verifier whole', async () => {
+  const job = await suiteJob("process.stdout.write('x'.repeat(16384))")
+  const { result } = await runJob(job, BOOT)
+  expect(result.criteria[0]?.evidence?.filter((name) => name.includes('/stdout'))).toEqual(['checks/criterion-1/0/stdout.txt'])
+})
+
+test('a long observation between short lines is not dropped when it fits the combined budget', async () => {
+  const job = await suiteJob("process.stdout.write('begin\\n' + 'a'.repeat(27000) + ' final observation\\nend\\n')")
+  await runJob(job, BOOT)
+  const head = await readFile(checkFile(job, 'stdout.head.txt'), 'utf8')
+  const tail = await readFile(checkFile(job, 'stdout.tail.txt'), 'utf8')
+  expect(head).not.toContain('bytes omitted')
+  expect(tail).toContain('final observation')
+  expect((head.match(/a{100,}/)?.[0].length ?? 0) + (tail.match(/a{100,}/)?.[0].length ?? 0)).toBe(27000)
+})
+
+test('a middle excerpt keeps a complete observation that falls between the opening and summary', async () => {
+  const script = [
+    "process.stdout.write('start\\n' + 'a'.repeat(99).concat('\\n').repeat(170))",
+    "process.stdout.write('saved private-fixture for the owner\\n')",
+    "process.stdout.write('b'.repeat(99).concat('\\n').repeat(170) + 'summary\\n')",
+  ].join('\n')
+  const job = await suiteJob(script, { values: ['private-fixture'] })
+  const { result } = await runJob(job, BOOT)
+  const reports = result.criteria[0]!.evidence.filter((path) => path.includes('/stdout.'))
+  expect(reports.map((path) => path.split('/').pop())).toEqual(['stdout.txt', 'stdout.head.txt', 'stdout.middle.txt', 'stdout.tail.txt'])
+  const read = (file: string) => readFile(checkFile(job, file), 'utf8')
+  const head = await read('stdout.head.txt')
+  const middle = await read('stdout.middle.txt')
+  const tail = await read('stdout.tail.txt')
+  expect(head).not.toContain('bytes omitted')
+  expect(middle).toContain('saved [redacted] for the owner')
+  expect(Buffer.byteLength(middle)).toBeLessThanOrEqual(SUITE_TAIL_BYTES)
+  expect(head.slice(0, head.lastIndexOf('[')) + middle + tail.slice(tail.indexOf('\n') + 1)).toBe(await read('stdout.txt'))
 })

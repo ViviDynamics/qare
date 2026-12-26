@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,8 +9,8 @@ import { parse } from 'yaml'
 // The defaults a real repository needs from the pipeline (#380): one retry
 // for a flaky check with its quarantine, lockfiles and generated paths kept
 // out of the planner's diff, and an opt-in to a blocked verdict failing the
-// check run. These read pipeline.yml as text and as YAML, and run no bash,
-// so they hold on any machine.
+// check run. These read pipeline.yml as text and as YAML, and exercise the diff
+// collection shell against a temporary repository.
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 const workflow = readFileSync(join(repoRoot, '.github', 'workflows', 'pipeline.yml'), 'utf8')
@@ -22,7 +22,11 @@ interface Input {
   default?: string
   description: string
 }
-const inputs = (parse(workflow) as { on: { workflow_call: { inputs: Record<string, Input> } } }).on.workflow_call.inputs
+const pipeline = parse(workflow) as {
+  on: { workflow_call: { inputs: Record<string, Input> } }
+  jobs: Record<string, { steps: { name: string; run?: string }[] }>
+}
+const inputs = pipeline.on.workflow_call.inputs
 
 function section(job: string): string {
   const start = lines.indexOf(`  ${job}:`)
@@ -43,9 +47,13 @@ function step(job: string, name: string): string {
 /** The default planner exclusions, as the collect step spells them. */
 function defaultExcludes(): string[] {
   const collect = section('collect')
-  const match = /default_excludes=\(\n([\s\S]*?)\n\s*\)/.exec(collect)
-  expect(match, 'collect declares no default_excludes list').not.toBeNull()
-  return [...(match?.[1] ?? '').matchAll(/'([^']+)'/g)].map((found) => found[1] as string)
+  const start = collect.indexOf('lockfiles=(')
+  const end = collect.indexOf('applied=()', start)
+  expect(start).toBeGreaterThan(-1)
+  expect(end).toBeGreaterThan(start)
+  return execFileSync('bash', ['-ec', collect.slice(start, end) + 'printf "%s\\n" "${default_excludes[@]}"'], {
+    encoding: 'utf8', env: { PATH: process.env.PATH },
+  }).trim().split('\n')
 }
 
 test('the new inputs are declared with the defaults the issue asks for', () => {
@@ -55,6 +63,8 @@ test('the new inputs are declared with the defaults the issue asks for', () => {
   expect(inputs['blocked-check']?.default).toBe('neutral')
   // The caller's own exclusions stay what they were: empty unless named.
   expect(inputs['planner-diff-exclude']?.default).toBe('')
+  expect(inputs['planner-diff-include-lockfiles']?.default).toBe('')
+  expect(section('collect')).toContain('PLANNER_DIFF_INCLUDE_LOCKFILES: ${{ inputs.planner-diff-include-lockfiles }}')
 })
 
 test('collect applies the default exclusions on top of the caller\'s, unless turned off', () => {
@@ -161,7 +171,7 @@ test('no new input moves a secret into a job that did not hold one', () => {
 })
 
 test('docs/pipeline.md documents each new default and how to turn it off', () => {
-  for (const name of ['flake-attempts', 'quarantine', 'planner-diff-default-exclude', 'blocked-check'])
+  for (const name of ['flake-attempts', 'quarantine', 'planner-diff-default-exclude', 'planner-diff-include-lockfiles', 'blocked-check'])
     expect(docs, name).toContain(`| \`${name}\` |`)
   const start = docs.indexOf('## Defaults for real repositories')
   expect(start, 'docs/pipeline.md has no "Defaults for real repositories" section').toBeGreaterThan(-1)
@@ -175,4 +185,100 @@ test('docs/pipeline.md documents each new default and how to turn it off', () =>
   for (const pattern of defaultExcludes()) expect(text, pattern).toContain(`\`${pattern}\``)
   // The claim that matters most: a retry is never a pass.
   expect(text).toMatch(/never (reported )?proven/)
+})
+
+// Run both workflow steps, intercepting only docker. Read the file from
+// each actual --diff argument in the mounted workspace, as the CLI would.
+function modelDiff(dir: string, job: 'plan' | 'judge', name: string): string {
+  const source = pipeline.jobs[job]?.steps.find((entry) => entry.name === name)?.run
+  if (!source) throw new Error('Missing workflow step: ' + name)
+  const args = join(dir, job + '.args')
+  execFileSync('bash', ['-c', 'docker() { printf "%s\\0" "$@" > "$ARGS"; }\n' + source], {
+    cwd: dir,
+    env: {
+      PATH: process.env.PATH, RUNNER_TEMP: dir, IMAGE_REF: 'fixture-image', ARGS: args,
+      MODEL_KEY: 'test-only', MODEL_KEY_ENV: 'MODEL_TEST_KEY', NARE_PROVIDER: '', NARE_MODEL: '',
+      NARE_STREAM: '', NARE_BASE_URL: '', NARE_CONTEXT_WINDOW: '', QARE_MAX_OUTPUT_TOKENS: '',
+      QARE_VERIFY_BATCH_SIZE: '', QARE_VERIFIER_IMAGE_INPUT: '', QARE_PLAN_BATCH_SIZE: '', QARE_PLAN_CONCURRENCY: '',
+      EXECUTE_RESULT: 'success', PROFILE: '.qa', JUDGE_OUTPUT: join(dir, 'output'), GITHUB_STEP_SUMMARY: join(dir, 'summary'),
+    },
+  })
+  const argv = readFileSync(args, 'utf8').split('\0')
+  expect(argv[argv.indexOf('qare') + 1]).toBe(job)
+  expect(argv.filter((arg) => arg === '--diff')).toHaveLength(1)
+  const path = argv[argv.indexOf('--diff') + 1]!
+  expect(path).toBe(job === 'plan' ? 'change-planner.diff' : 'qa-inputs/change-planner.diff')
+  const diff = readFileSync(join(dir, path), 'utf8')
+  console.log('qare', job, '--diff', path, diff.match(/^diff --git .+$/gm))
+  return diff
+}
+
+test('only named lockfiles reach qare plan and qare judge through the same scrubbed diff, and explicit exclusions win', () => {
+  const collect = step('collect', 'Read the linked issue and the diff')
+  const start = collect.indexOf('git diff "${BASE_SHA}...${HEAD_SHA}" > change.diff')
+  const end = collect.indexOf('echo "criteria=present"')
+  expect(start).toBeGreaterThan(-1)
+  expect(end).toBeGreaterThan(start)
+  const dir = mkdtempSync(join(tmpdir(), 'qare-include-'))
+  try {
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' })
+    const commit = (message: string) => git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', message)
+    git('init', '-q')
+    writeFileSync(join(dir, 'Gemfile.lock'), 'old gem\n')
+    writeFileSync(join(dir, 'go.sum'), 'retired module\n')
+    git('add', '-A')
+    commit('base')
+    git('rm', '-q', 'go.sum')
+    const paths = ['Gemfile.lock', 'lib/Gemfile.lock', 'app/uv.lock', 'app/yarn.lock', 'vendor/uv.lock', 'dist/a.min.js', 'yarn.lock/file', 'src/app.ts']
+    for (const path of paths) {
+      mkdirSync(join(dir, dirname(path)), { recursive: true })
+      writeFileSync(join(dir, path), `new ${path}\nsecret: example-fixture\n`)
+    }
+    git('add', '-A', '-f')
+    commit('head')
+    const run = (include: string, exclude = '', defaults = 'true') => {
+      execFileSync('bash', ['-eo', 'pipefail', '-c', collect.slice(start, end)], {
+        cwd: dir,
+        env: {
+          PATH: process.env.PATH, BASE_SHA: 'HEAD~1', HEAD_SHA: 'HEAD',
+          PLANNER_DIFF_INCLUDE_LOCKFILES: include, PLANNER_DIFF_EXCLUDE: exclude, PLANNER_DIFF_DEFAULT_EXCLUDE: defaults,
+        },
+        stdio: 'pipe',
+      })
+      const read = (file: string) => readFileSync(join(dir, file), 'utf8')
+      const diff = read('change-planner.diff')
+      expect(read('change.diff')).toBe(git('diff', 'HEAD~1...HEAD'))
+      expect(diff).not.toContain('example-fixture')
+      const excluded = JSON.parse(read('planner-diff-excluded.json')) as { paths: string[] }
+      return { diff, excluded: excluded.paths }
+    }
+    const defaults = run('')
+    expect(defaults.excluded).toEqual([...paths.slice(0, -1), 'go.sum'].sort())
+    const root = run('Gemfile.lock', 'src/*')
+    expect(root.diff.match(/^diff --git .+$/gm)).toEqual(['diff --git a/Gemfile.lock b/Gemfile.lock'])
+    expect(root.excluded).toEqual([...paths.slice(1), 'go.sum'].sort())
+    expect(root.diff).toContain('+new Gemfile.lock')
+    expect(root.diff).toContain('+ [redacted]')
+    mkdirSync(join(dir, 'qa-inputs'))
+    for (const file of ['change.diff', 'change-planner.diff']) copyFileSync(join(dir, file), join(dir, 'qa-inputs', file))
+    expect(modelDiff(dir, 'plan', 'Plan the QA run')).toBe(root.diff)
+    expect(modelDiff(dir, 'judge', 'Judge the result')).toBe(root.diff)
+    console.log('Full execution diff unchanged. Omitted by default:', defaults.excluded, 'Omitted with Gemfile.lock included and src/* excluded:', root.excluded)
+    const { diff, excluded } = run('Gemfile.lock app/uv.lock go.sum vendor/uv.lock Gemfile.lock yarn.lock')
+    expect(diff.match(/^diff --git /gm)).toHaveLength(4)
+    expect(diff).toContain('-old gem')
+    expect(diff).toContain('+new Gemfile.lock')
+    expect(diff).toContain('+new app/uv.lock')
+    expect(diff).toContain('-retired module')
+    expect(diff).toContain('+new src/app.ts')
+    expect(diff).toContain('+ [redacted]')
+    expect(excluded).toEqual(['app/yarn.lock', 'dist/a.min.js', 'lib/Gemfile.lock', 'vendor/uv.lock', 'yarn.lock/file'])
+    expect(run('Gemfile.lock app/uv.lock', 'Gemfile.lock app/*')).toEqual(defaults)
+    expect(run('Gemfile.lock', 'app/*', 'false').diff.match(/^diff --git a\/Gemfile.lock /gm)).toHaveLength(1)
+    for (const path of ['*.lock', '../Gemfile.lock', ':(glob)*/uv.lock', 'src/app.ts', 'app/./uv.lock', 'app//uv.lock']) {
+      expect(() => run(path)).toThrow(/planner-diff-include-lockfiles/)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

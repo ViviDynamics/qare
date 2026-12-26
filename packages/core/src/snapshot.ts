@@ -255,3 +255,65 @@ export function nameFindings(root: SnapshotNode): string[] {
   walk(root)
   return findings
 }
+
+interface TableRowEvidence {
+  table: string
+  headers: string[]
+  cells: string[]
+  whileWaiting?: string[]
+}
+
+/** Only simple rectangular tables have an unambiguous column for each cell. */
+function tables(root: SnapshotNode): Map<string, { headers: string[]; rows: string[][] }> {
+  const found = new Map<string, { headers: string[]; rows: string[][] }>()
+  const names = (row: SnapshotNode) => row.children.map((cell) => cell.name ?? cell.text ?? '')
+  function visit(node: SnapshotNode): void {
+    if (node.role === 'table') {
+      const rows = node.children.flatMap((child) => child.role === 'rowgroup' ? child.children : [child]).filter((child) => child.role === 'row')
+      const titles = rows.filter((row) => row.children.some((cell) => cell.role === 'columnheader'))
+      const title = titles[0]
+      if (titles.length === 1 && title !== undefined && title.children.every((cell) => cell.role === 'columnheader')) {
+        const headers = names(title)
+        const data = rows.filter((row) => row.children.length === headers.length && row.children.every((cell) => cell.role === 'cell' || cell.role === 'rowheader'))
+        found.set(node.path, { headers, rows: data.map(names) })
+      }
+    }
+    for (const child of node.children) visit(child)
+  }
+  visit(root)
+  return found
+}
+
+/** A repeated first cell cannot identify a row, even if only one copy changed. */
+function uniqueRows(rows: string[][]): Map<string, string[] | undefined> {
+  const index = new Map<string, string[] | undefined>()
+  for (const row of rows) {
+    const key = row[0]
+    if (key) index.set(key, index.has(key) ? undefined : row)
+  }
+  return index
+}
+
+/**
+ * The trimmed assertion tree drops sibling rows, including the column
+ * headings. Give the verifier the headings and cells together. Pair an
+ * earlier observation only on the same table path with unchanged headings
+ * and a unique leading cell on both reads. Never pair by row position.
+ */
+export function assertionRows(full: SnapshotNode, text: string, waiting?: SnapshotNode): TableRowEvidence[] {
+  const evidence: TableRowEvidence[] = []
+  const earlier = waiting === undefined ? undefined : tables(waiting)
+  for (const [table, { headers, rows }] of tables(full)) {
+    const before = earlier?.get(table)
+    const prior = before !== undefined && before.headers.every((name, i) => name === headers[i]) && before.headers.length === headers.length
+      ? uniqueRows(before.rows) : undefined
+    const current = uniqueRows(rows)
+    for (const cells of rows) {
+      if (!cells.some((cell) => cell.includes(text))) continue
+      const key = cells[0]
+      const whileWaiting = key && current.get(key) === cells ? prior?.get(key) : undefined
+      evidence.push({ table, headers, cells, ...(whileWaiting === undefined ? {} : { whileWaiting }) })
+    }
+  }
+  return evidence
+}

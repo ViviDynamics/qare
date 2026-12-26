@@ -197,6 +197,7 @@ test('the interface a caller sees: its inputs, their defaults, and its secrets',
     // #380: lockfiles and generated paths left out of the planner diff by default.
     'planner-diff-default-exclude',
     'planner-diff-exclude',
+    'planner-diff-include-lockfiles',
     'profile',
     'qare-ref',
     // #380: the quarantine store, read from the base revision.

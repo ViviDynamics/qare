@@ -1,30 +1,17 @@
-Executable unit tests (#523): a criterion about what qare's code does (a
-package's behaviour, what the plan step or the judge does with a model's
-answer, what a workflow step does) is proven by the repository's own vitest
-tests, run with the declared unit-test command:
+Use the declared unit-test command (#523) for package behaviour, model
+response handling and workflow steps.
 
     node -- .qa/checks/unit-test.mjs packages/<package>/test/<name>.test.ts <pattern>
 
-Plan it before any grep of the source: a grep shows that a line exists, and
-the verifier does not count it as proof of behaviour. The command runs one
-test file of one package from a build of this pull request's own workspace,
-which the workflow's build job made and handed over, held to the checkout's
-files, so the tests run against the change. It is contained like every
-command: no network and a read-only checkout.
+Plan it before any grep of the source. A grep cannot prove behaviour. Each
+command runs one Vitest file offline from the PR build, after checking its
+manifest against the read-only checkout.
 
-- Which file: the tests live beside their package. Source in
-  `packages/core/src/<module>.ts` is tested in `packages/core/test/`, by
-  files named after the module or the behaviour (`plan-*.test.ts` for the
-  plan step in `plan-step.ts`, `judge-*.test.ts` for the judge and its
-  verifier in `judge.ts`, `<module>.test.ts` otherwise). The CLI
-  (`packages/cli/src`) is tested in `packages/cli/test/`, the action's
-  scripts (`packages/action/src`) in `packages/action/test/` and the MCP
-  server in `packages/mcp/test/`. The workflows under `.github/workflows/`
-  are held by the structural tests `packages/cli/test/pipeline-*.test.ts`
-  and `workflow*.test.ts`, and this profile by
-  `packages/core/test/self-profile.test.ts`, `repo-profile.test.ts` and
-  `qa-*.test.ts`. A test the change adds or edits, shown in the diff, is the
-  one to name first.
+- Prefer a changed test in `packages/<package>/test/` (core, cli, action
+  or mcp). Look for `<module>.test.ts`, core's `plan-*.test.ts` and
+  `judge-*.test.ts`, or cli's `pipeline-*.test.ts` and `workflow*.test.ts`
+  for workflows. Core's `self-profile.test.ts`, `repo-profile.test.ts` and
+  `qa-*.test.ts` cover this profile.
 - Which tests: the pattern is one token, matched as a regular expression
   against each test's full name (its describe titles and its title, joined
   by spaces). Write a space as `.` and end the pattern with `.*`, as in
@@ -80,13 +67,22 @@ image's shipped production YAML dependency; it does not use the image's built
 qare as the thing under test. Scratch is restricted to .qa/checks/scratch.
 The profile has no mailbox for mail checks against its target.
 
-Executable pipeline default checks (#380): the pipeline's flake retries and
-quarantine, its default planner diff exclusion and its blocked-check opt-in are
-proven by `node -- .qa/checks/pipeline-defaults.mjs <check>`, the declared
-pipeline-defaults-check command, with check `flake`, `exclude` or `blocked`.
-They run the workflow's own step scripts with docker and git stubbed and the
-checkout's core source, without a build. Choose them for those criteria, or
-the unit-test command on the pipeline's structural tests.
+For pipeline defaults (#380), use the pipeline-defaults-check command
+`node -- .qa/checks/pipeline-defaults.mjs <check>` with `flake` (retries and
+quarantine), `exclude` (diff filters) or `blocked` (check conclusion).
+It runs workflow steps with stubbed Docker and Git, without a build.
+
+For a lockfile exception, the `only.named.lockfiles.*` test in
+`packages/cli/test/pipeline-defaults.test.ts` runs collection on a temporary
+Git history. It runs the plan and judge steps with Docker stubbed and shows
+the paths in the files selected by their actual `--diff` arguments.
+
+For a page updating without another action, the declared `script` command
+`node -- .qa/checks/automatic-update.mjs` runs Chromium on a loopback page
+in the web image. It prints the actions log, requests and named table cells,
+then replays the same flow with automatic updates disabled. The job finishes
+in both runs. The browser must see the status change only in the first.
+The unit tests with a simulated driver cover polling and ambiguous rows.
 
 Executable http check checks (#378): the http check kind's plan shape and
 bounds, its evidence, its code-decided verdict and its place in the planner's

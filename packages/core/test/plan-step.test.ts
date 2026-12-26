@@ -120,6 +120,8 @@ test('the prompt tells the planner assertText matches letter case as written and
   expect(request.prompt).toContain(
     'assertText asserts a visible text holds the planned text with its letter case as written, as part of a longer text and with white space',
   )
+  expect(request.prompt).toContain('without another click')
+  expect(request.prompt).toContain('do not reopen the page')
   expect(request.prompt).toContain('"Ready" does not hold on "when it is ready."')
   expect(request.prompt).toContain('An assertAbsent matches case aside: the text on the page in any letter case fails it.')
 })

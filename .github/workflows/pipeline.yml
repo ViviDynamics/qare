@@ -260,18 +260,24 @@ on:
         default: ''
       planner-diff-exclude:
         description: >-
-          Paths left out of the planner's copy of the diff, as space-separated
-          git pathspecs (a test suite, generated files). The full diff still
-          reaches execute and judge.
+          Space-separated git pathspecs left out of the diff for planning
+          and verification. These exclusions always take priority.
+        type: string
+        default: ''
+      planner-diff-include-lockfiles:
+        description: >-
+          Exact repository-relative lockfile paths to keep in the planner
+          and verifier diff, separated by spaces. For example, Gemfile.lock
+          apps/web/yarn.lock. Generated paths stay excluded by default.
         type: string
         default: ''
       planner-diff-default-exclude:
         description: >-
-          Whether the planner's copy of the diff also leaves out lockfiles
+          Whether the planner and verifier diff also leaves out lockfiles
           and common generated paths (minified bundles, source maps, dist,
           node_modules, vendor), on top of planner-diff-exclude. Anything but
           'false' leaves them out, and the evidence comment lists every path
-          that was left out. The full diff still reaches execute and judge.
+          that was left out. The full diff remains in the QA inputs.
         type: string
         default: 'true'
       flake-attempts:
@@ -581,6 +587,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          PLANNER_DIFF_INCLUDE_LOCKFILES: ${{ inputs.planner-diff-include-lockfiles }}
           PLANNER_DIFF_EXCLUDE: ${{ inputs.planner-diff-exclude }}
           PLANNER_DIFF_DEFAULT_EXCLUDE: ${{ inputs.planner-diff-default-exclude }}
         run: |
@@ -658,36 +665,29 @@ jobs:
           # cannot reach the planner whole. The planner's copy keeps the
           # change's source and spec and leaves out the paths the caller
           # names (a test suite, say); the full diff
-          # stays the diff for execute and judge. The names are read as
+          # stays in the QA inputs. The names are read as
           # words, never expanded by the shell: git matches them, as
           # pathspecs.
           #
-          # Lockfiles and common generated paths are left out by default
-          # (#380): they are large, and nothing a criterion says is planned
-          # from them. Each name is listed at the root and below it, because
-          # a pathspec's `*` matches across directories. `planner-diff-
-          # default-exclude: 'false'` keeps them in.
+          # Lockfiles and generated paths stay out of both model prompts
+          # by default. The caller can retain just the lockfiles it names.
+          lockfiles=(
+            pnpm-lock.yaml package-lock.json npm-shrinkwrap.json yarn.lock
+            bun.lock bun.lockb Cargo.lock Gemfile.lock poetry.lock
+            Pipfile.lock uv.lock composer.lock go.sum
+          )
+          generated=(
+            '*.min.js' '*.min.css' '*.js.map' '*.css.map'
+            'dist/*' '*/dist/*'
+            'node_modules/*' '*/node_modules/*'
+            'vendor/*' '*/vendor/*'
+          )
           default_excludes=()
           if [ "${PLANNER_DIFF_DEFAULT_EXCLUDE:-}" != "false" ]; then
-            default_excludes=(
-              'pnpm-lock.yaml' '*/pnpm-lock.yaml'
-              'package-lock.json' '*/package-lock.json'
-              'npm-shrinkwrap.json' '*/npm-shrinkwrap.json'
-              'yarn.lock' '*/yarn.lock'
-              'bun.lock' '*/bun.lock'
-              'bun.lockb' '*/bun.lockb'
-              'Cargo.lock' '*/Cargo.lock'
-              'Gemfile.lock' '*/Gemfile.lock'
-              'poetry.lock' '*/poetry.lock'
-              'Pipfile.lock' '*/Pipfile.lock'
-              'uv.lock' '*/uv.lock'
-              'composer.lock' '*/composer.lock'
-              'go.sum' '*/go.sum'
-              '*.min.js' '*.min.css' '*.js.map' '*.css.map'
-              'dist/*' '*/dist/*'
-              'node_modules/*' '*/node_modules/*'
-              'vendor/*' '*/vendor/*'
-            )
+            for name in "${lockfiles[@]}"; do
+              default_excludes+=("$name" "*/$name")
+            done
+            default_excludes+=("${generated[@]}")
           fi
           excludes=()
           applied=()
@@ -697,10 +697,32 @@ jobs:
             applied+=("$pattern")
           done
           git diff "${BASE_SHA}...${HEAD_SHA}" -- . "${excludes[@]}" > change-planner.diff
-          # What was left out is recorded for the evidence comment (#380):
-          # the pathspecs, and the paths of this change they matched.
+          git -c core.quotePath=false diff --name-only "${BASE_SHA}...${HEAD_SHA}" -- . "${excludes[@]}" > planner-paths.txt
+
+          # Git exclusions win over positive pathspecs. Take a disjoint
+          # second diff of literal lockfile paths only, still respecting
+          # generated paths and every caller exclusion. A directory with
+          # that name must never bring in its children.
+          read -r -a requested <<< "${PLANNER_DIFF_INCLUDE_LOCKFILES:-}"
+          include=()
+          for path in "${requested[@]}"; do
+            if [[ ! "$path" =~ ^([[:alnum:]_.@-]+/)*[[:alnum:]_.-]+$ || "/$path/" == *'/../'* || "/$path/" == *'/./'* ||
+                  " ${lockfiles[*]} " != *" ${path##*/} "* ]]; then
+              echo 'planner-diff-include-lockfiles expects exact repository-relative lockfile paths' >&2
+              exit 1
+            fi
+            include+=(":(literal)$path" ":(exclude)$path/*")
+          done
+          if [ "${#include[@]}" -gt 0 ] && [ "${#default_excludes[@]}" -gt 0 ]; then
+            for pattern in "${generated[@]}" "${patterns[@]}"; do
+              include+=(":(exclude)$pattern")
+            done
+            git diff --no-renames "${BASE_SHA}...${HEAD_SHA}" -- "${include[@]}" >> change-planner.diff
+            git -c core.quotePath=false diff --no-renames --name-only "${BASE_SHA}...${HEAD_SHA}" -- "${include[@]}" >> planner-paths.txt
+          fi
+          # Report only paths actually omitted from the combined diff.
           git -c core.quotePath=false diff --name-only "${BASE_SHA}...${HEAD_SHA}" | sort > diff-paths.txt
-          git -c core.quotePath=false diff --name-only "${BASE_SHA}...${HEAD_SHA}" -- . "${excludes[@]}" | sort > planner-paths.txt
+          sort -u -o planner-paths.txt planner-paths.txt
           comm -23 diff-paths.txt planner-paths.txt > excluded-paths.txt
           jq -n --rawfile paths excluded-paths.txt \
             '{patterns: $ARGS.positional, paths: ($paths | split("\n") | map(select(. != "")))}' \
@@ -739,7 +761,7 @@ jobs:
             if [ "$left" -eq 0 ]; then
               echo "The change touches $touched files, and the planner reads all of them."
             else
-              echo "The change touches $touched files. The planner's copy of the diff leaves out $left of them (lockfiles, generated files and the paths the workflow names); execute and judge read the whole diff, and the pull request comment lists what was left out."
+              echo "The change touches $touched files. The planner's copy of the diff leaves out $left of them (lockfiles, generated files and the paths the workflow names). The verifier reads the same filtered diff. The pull request comment lists what was left out."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
       # The profile the planner reads (#431). The plan job holds the model key

@@ -3813,17 +3813,19 @@ async function runFlowCheckJob(
     }
     await writeFile(join(dir, 'stdout.txt'), swept.stdout)
     await writeFile(join(dir, 'stderr.txt'), swept.stderr)
-    // A long stream also gets its bounded end as a file of its own (#275):
-    // the verifier is pointed at that, since a megabyte of test output is
-    // more than a model turn can read inside its budget, and the end of a
-    // test run is where its result is. Cut from the swept text, so it holds
-    // nothing the whole file does not.
-    const tails: string[] = []
+    // Cut only after the sweep. The paired excerpts also travel with a
+    // base claim, so that both sides expose the same kind of evidence.
+    const excerpts: string[] = []
     for (const stream of ['stdout', 'stderr'] as const) {
-      const tail = suiteTail(swept[stream], `${stream}.txt`)
-      if (tail === undefined) continue
-      await writeFile(join(dir, `${stream}.tail.txt`), tail)
-      tails.push(`${stream}.tail.txt`)
+      const parts = suiteExcerpts(swept[stream], `${stream}.txt`)
+      if (parts === undefined) continue
+      for (const part of ['head', 'middle', 'tail'] as const) {
+        const content = parts[part]
+        if (content === undefined) continue
+        const name = `${stream}.${part}.txt`
+        await writeFile(join(dir, name), content)
+        excerpts.push(name)
+      }
     }
     // A failed suite's reason carries how its output ended, so the reason
     // column says what failed before any file is opened (#236, #272). The
@@ -3857,7 +3859,7 @@ async function runFlowCheckJob(
     return {
       status: outcome.outcome,
       ...(reason === undefined ? {} : { reason }),
-      evidence: inEvidence(['suite.txt', 'stdout.txt', 'stderr.txt', ...tails]),
+      evidence: inEvidence(['suite.txt', 'stdout.txt', 'stderr.txt', ...excerpts]),
     }
   }
   // The masks are the profile's own (#119): they black out their page regions
@@ -5124,28 +5126,47 @@ function suiteStream(text: string, truncated: boolean | undefined): string {
   return `[the start was dropped: only the last 1 MiB is kept]\n${kept}`
 }
 
-/**
- * How much of a suite stream the verifier is pointed at (#275). Sixteen
- * kibibytes is a few hundred lines of test output, which holds the summary a
- * runner prints last and the failures it lists before it, and is a few
- * thousand tokens to read rather than a few hundred thousand.
- */
+/** Bytes of swept text per excerpt of a long suite stream (#275, #587). */
 export const SUITE_TAIL_BYTES = 16 * 1024
 
 /**
- * The bounded end of a saved stream, or nothing when the stream is inside
- * the bound and stands for itself. The cut falls anywhere, so the partial
- * first line goes with it, and the first line says what the file is.
+ * Prefer a whole report in two or three bounded reads. For larger reports
+ * keep the opening observations and the summary with a measured gap.
+ * Cut at line boundaries when possible. A report with a single very long
+ * line (such as compact XML) still has readable, labelled fragments.
  */
-function suiteTail(saved: string, name: string): string | undefined {
+function suiteExcerpts(saved: string, name: string): { head: string; middle?: string; tail: string } | undefined {
   const bytes = Buffer.from(saved, 'utf8')
   if (bytes.length <= SUITE_TAIL_BYTES) return undefined
   let start = bytes.length - SUITE_TAIL_BYTES
-  while (start < bytes.length && ((bytes[start] as number) & 0xc0) === 0x80) start += 1
-  const end = bytes.subarray(start).toString('utf8')
-  const lineEnd = /\r\n|\n|\r/.exec(end)
-  const kept = lineEnd === null ? '' : end.slice(lineEnd.index + lineEnd[0].length)
-  return `[the last ${SUITE_TAIL_BYTES / 1024} KiB of ${name}, which is ${bytes.length} bytes: the end of a test run is where its result is]\n${kept}`
+  while (((bytes[start] as number) & 0xc0) === 0x80) start += 1
+  const suffix = bytes.subarray(start).toString('utf8')
+  const boundary = bytes[start - 1] === 10 || (bytes[start - 1] === 13 && bytes[start] !== 10)
+  const line = /\r\n|\n|\r/.exec(suffix)
+  const skip = boundary || line === null ? 0 : line.index + line[0].length
+  const beforeTail = Math.ceil(bytes.length / SUITE_TAIL_BYTES) - 1
+  const splitLine = skip === suffix.length || (beforeTail <= 2 && start + Buffer.byteLength(suffix.slice(0, skip)) > beforeTail * SUITE_TAIL_BYTES)
+  const tail = splitLine ? suffix : suffix.slice(skip)
+  const tailPartial = !boundary && tail === suffix
+  const tailStart = bytes.length - Buffer.byteLength(tail)
+
+  let end = Math.min(tailStart, SUITE_TAIL_BYTES)
+  while (((bytes[end] as number) & 0xc0) === 0x80) end -= 1
+  const prefix = bytes.subarray(0, end).toString('utf8')
+  const lastBreak = Math.max(prefix.lastIndexOf('\n'), prefix.lastIndexOf('\r'))
+  const lines = lastBreak < 0 ? prefix : prefix.slice(0, lastBreak + 1)
+  const head = end === tailStart || (beforeTail <= 2 && tailStart - Buffer.byteLength(lines) > SUITE_TAIL_BYTES) ? prefix : lines
+  const headEnd = Buffer.byteLength(head)
+  const between = tailStart - headEnd
+  const middle = between > 0 && between <= SUITE_TAIL_BYTES ? bytes.subarray(headEnd, tailStart).toString('utf8') : undefined
+  const gap = between === 0 ? 'continues' : middle === undefined ? `${between} bytes omitted` : 'continues in the middle excerpt'
+  const headNote = /[\r\n]$/.test(head) ? '' : '\n[partial line]\n'
+  const tailNote = tailPartial ? 'partial line at the start' : 'the end of a test run is where its result is'
+  return {
+    head: `${head}${headNote}[${name}: ${gap} before the tail]\n`,
+    middle,
+    tail: `[the last ${SUITE_TAIL_BYTES / 1024} KiB of ${name}, which is ${bytes.length} bytes: ${tailNote}]\n${tail}`,
+  }
 }
 
 /** A saved stream without the notes `suiteStream` wrote into it, which are not the suite's words. */
