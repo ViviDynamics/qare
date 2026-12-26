@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -22,7 +22,11 @@ interface Input {
   default?: string
   description: string
 }
-const inputs = (parse(workflow) as { on: { workflow_call: { inputs: Record<string, Input> } } }).on.workflow_call.inputs
+const pipeline = parse(workflow) as {
+  on: { workflow_call: { inputs: Record<string, Input> } }
+  jobs: Record<string, { steps: { name: string; run?: string }[] }>
+}
+const inputs = pipeline.on.workflow_call.inputs
 
 function section(job: string): string {
   const start = lines.indexOf(`  ${job}:`)
@@ -183,7 +187,33 @@ test('docs/pipeline.md documents each new default and how to turn it off', () =>
   expect(text).toMatch(/never (reported )?proven/)
 })
 
-test('only named lockfiles return to the scrubbed model diff, and explicit exclusions win', () => {
+// Run both workflow steps, intercepting only docker. Read the file from
+// each actual --diff argument in the mounted workspace, as the CLI would.
+function modelDiff(dir: string, job: 'plan' | 'judge', name: string): string {
+  const source = pipeline.jobs[job]?.steps.find((entry) => entry.name === name)?.run
+  if (!source) throw new Error('Missing workflow step: ' + name)
+  const args = join(dir, job + '.args')
+  execFileSync('bash', ['-c', 'docker() { printf "%s\\0" "$@" > "$ARGS"; }\n' + source], {
+    cwd: dir,
+    env: {
+      PATH: process.env.PATH, RUNNER_TEMP: dir, IMAGE_REF: 'fixture-image', ARGS: args,
+      MODEL_KEY: 'test-only', MODEL_KEY_ENV: 'MODEL_TEST_KEY', NARE_PROVIDER: '', NARE_MODEL: '',
+      NARE_STREAM: '', NARE_BASE_URL: '', NARE_CONTEXT_WINDOW: '', QARE_MAX_OUTPUT_TOKENS: '',
+      QARE_VERIFY_BATCH_SIZE: '', QARE_VERIFIER_IMAGE_INPUT: '', QARE_PLAN_BATCH_SIZE: '', QARE_PLAN_CONCURRENCY: '',
+      EXECUTE_RESULT: 'success', PROFILE: '.qa', JUDGE_OUTPUT: join(dir, 'output'), GITHUB_STEP_SUMMARY: join(dir, 'summary'),
+    },
+  })
+  const argv = readFileSync(args, 'utf8').split('\0')
+  expect(argv[argv.indexOf('qare') + 1]).toBe(job)
+  expect(argv.filter((arg) => arg === '--diff')).toHaveLength(1)
+  const path = argv[argv.indexOf('--diff') + 1]!
+  expect(path).toBe(job === 'plan' ? 'change-planner.diff' : 'qa-inputs/change-planner.diff')
+  const diff = readFileSync(join(dir, path), 'utf8')
+  console.log('qare', job, '--diff', path, diff.match(/^diff --git .+$/gm))
+  return diff
+}
+
+test('only named lockfiles reach qare plan and qare judge through the same scrubbed diff, and explicit exclusions win', () => {
   const collect = step('collect', 'Read the linked issue and the diff')
   const start = collect.indexOf('git diff "${BASE_SHA}...${HEAD_SHA}" > change.diff')
   const end = collect.indexOf('echo "criteria=present"')
@@ -224,6 +254,16 @@ test('only named lockfiles return to the scrubbed model diff, and explicit exclu
     }
     const defaults = run('')
     expect(defaults.excluded).toEqual([...paths.slice(0, -1), 'go.sum'].sort())
+    const root = run('Gemfile.lock', 'src/*')
+    expect(root.diff.match(/^diff --git .+$/gm)).toEqual(['diff --git a/Gemfile.lock b/Gemfile.lock'])
+    expect(root.excluded).toEqual([...paths.slice(1), 'go.sum'].sort())
+    expect(root.diff).toContain('+new Gemfile.lock')
+    expect(root.diff).toContain('+ [redacted]')
+    mkdirSync(join(dir, 'qa-inputs'))
+    for (const file of ['change.diff', 'change-planner.diff']) copyFileSync(join(dir, file), join(dir, 'qa-inputs', file))
+    expect(modelDiff(dir, 'plan', 'Plan the QA run')).toBe(root.diff)
+    expect(modelDiff(dir, 'judge', 'Judge the result')).toBe(root.diff)
+    console.log('Full execution diff unchanged. Omitted by default:', defaults.excluded, 'Omitted with Gemfile.lock included and src/* excluded:', root.excluded)
     const { diff, excluded } = run('Gemfile.lock app/uv.lock go.sum vendor/uv.lock Gemfile.lock yarn.lock')
     expect(diff.match(/^diff --git /gm)).toHaveLength(4)
     expect(diff).toContain('-old gem')

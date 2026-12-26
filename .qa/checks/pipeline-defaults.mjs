@@ -118,8 +118,12 @@ try {
     assert.equal(inputs['planner-diff-default-exclude'].default, 'true')
     // The collect step's default pathspecs, applied the way it applies them.
     const collect = stepOf('collect', 'Read the linked issue and the diff')
-    const list = /default_excludes=\(\n([\s\S]*?)\n\s*\)/.exec(collect)[1]
-    const patterns = [...list.matchAll(/'([^']+)'/g)].map((found) => found[1])
+    const start = collect.indexOf('lockfiles=(')
+    const end = collect.indexOf('applied=()', start)
+    assert.ok(start >= 0 && end > start)
+    const defaults = runScript('set -eu\n' + collect.slice(start, end) + 'printf "%s\\n" "${default_excludes[@]}"', dir, {})
+    assert.equal(defaults.status, 0, defaults.stderr)
+    const patterns = defaults.stdout.trim().split('\n')
     // The image carries no git, so git's default pathspec rule is applied
     // here: `*` and `?` match across `/`, and a name without either matches
     // that path or anything under it. The cli suite runs the same list
