@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { criteriaFromIssue, criteriaFromPullRequest } from '@qare/core'
+import { criteriaFromIssue, criteriaFromIssues, criteriaFromPullRequest, linkedIssues } from '@qare/core'
 import { afterEach, beforeEach, expect, test } from 'vitest'
 import { main } from '../src/index.js'
 
@@ -97,6 +97,23 @@ test.each(['.agents', '.claude/skills', dirname(agent), dirname(claude), agent, 
     if (path.startsWith('.claude')) expect(await readdir(repo)).toEqual(['.claude'])
   },
 )
+
+test('example guidance distinguishes an absent list from a broken issue and preserves PR-only checks', async () => {
+  expect((await init('--author-only')).code).toBe(0)
+  const skill = (await read(agent)).replace(/\s+/g, ' ')
+  const pr = 'Closes #42\n\n## Acceptance criteria\n- Retrying a delivery queues no second job.'
+  expect(linkedIssues(pr)).toEqual([42])
+  const issue = (body: string) => criteriaFromIssues([{ name: '#42', body }])
+  expect(issue('Review delivery retries')).toEqual([])
+  expect(() => issue('## Acceptance criteria\n')).toThrow(/no criteria/)
+  expect(skill).toContain('stops collection')
+  expect(skill).toContain('Closes #42')
+  expect(skill).toContain('preserve every approved PR criterion')
+  expect(skill).toContain('only the bullets reach the planner')
+  const combined = issue(pr + '\n- A valid delivery queues one job.')
+  expect(combined).toHaveLength(2)
+  expect(combined).toContainEqual(criteriaFromPullRequest(pr)[0])
+})
 
 test('example collects only the intended behavior from a PR or issue, excluding evidence notes', async () => {
   expect((await init('--author-only')).code).toBe(0)

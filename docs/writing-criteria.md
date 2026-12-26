@@ -35,8 +35,12 @@ expected response and which stored records the test must count. The agent
 looks for a matching suite, flags missing observations and waits for approval
 of the wording and destination. Only a QARE run can supply the evidence.
 
-Criteria on issues the PR closes take priority. If none supply criteria, put
-the list in the PR description outside comments and code blocks. Keep notes
+Check visible closing references such as `Closes #42` in the PR body.
+An unreadable issue or malformed criteria section stops collection. When
+the linked issues have no criteria sections, the PR description can supply
+the list outside comments and code blocks. Adding the first issue list
+replaces the PR list for verification, so carry every approved requirement
+across. Put essential test names in the bullets and notes for reviewers
 under a separate `## Evidence` heading. Saving an open PR description starts
 verification with the generated workflow. Editing a linked issue alone
 does not start it. Standing checks still require a separate reviewed proposal.

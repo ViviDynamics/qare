@@ -16,11 +16,19 @@ them, run their commands, or include secrets or real customer data.
    inaccessible, ask for the missing excerpt. Identify the source of each
    expectation. A change can suggest questions, but cannot decide the product
    contract. Keep existing approved requirements visible and flag conflicts.
-2. Check the issues the PR closes. Their criteria take precedence over the PR
-   body. If any supply criteria, propose edits there. Otherwise suggest the
-   issue or a PR-only block, as requested. If a link is unreadable, explain
-   that collection is uncertain. Never assume an edit to the PR will override
-   a linked issue.
+2. Find visible closing references such as `Closes #42` in the PR body.
+   Check each referenced issue in this repository. Bare mentions, cross-repo
+   links and examples in PR comments or code fences do not count.
+   - A linked issue that cannot be fetched, or a malformed or empty criteria
+     section on any linked issue, stops collection. Flag the access problem
+     or propose repairing the issue in place. A PR list cannot bypass it.
+   - If any linked issue supplies criteria, QARE combines the issue lists and
+     ignores the PR list. Propose changes in the relevant issue.
+   - Only when all linked issues lack criteria sections (or there are no
+     linked issues) can the PR list supply criteria. Prefer its existing
+     list. Before adding the first issue list or a new closing link, compare
+     what QARE will collect before and after. Show how to preserve every
+     approved PR criterion in the effective list and get approval to move it.
 3. Inspect `.qa/config.yml`, `.qa/QA.md`, relevant tests and fixtures, and the
    QARE caller workflow if present. Check the base revision's planning profile
    when available. Distinguish declared commands or suites from a new test
@@ -42,6 +50,9 @@ as a question. Avoid inventing thresholds, permissions or edge cases.
   per independently falsifiable behavior. Name a concrete starting condition,
   action and observable result. Split success and rejection paths. For “never”
   specify where, when and what count would show an unwanted effect.
+  If a test or filter is essential, name it briefly in that bullet too.
+  Of the criteria and evidence sections, only the bullets reach the planner.
+  Evidence notes help reviewers.
 - Under a new `## Evidence` heading, map each bullet by position to its source,
   a supported check, the synthetic setup and the exact observation that would
   distinguish success from failure. Name the suite, test or command if known,
@@ -52,8 +63,8 @@ as a question. Avoid inventing thresholds, permissions or edge cases.
   Preserve the intended behavior even if it has no proof yet. Do not silently
   drop it or offer an invented check. Keep unsupported items out of the
   copyable list, label them pending and ask how to address them before
-  submitting. Never remove an existing approved item. Put deployment and other work
-  outside a PR run under `## Follow-up`. Avoid `Done when` for notes because
+  submitting. Never remove an existing approved item. Put deployment and
+  other work outside a PR run under `## Follow-up`. Avoid `Done when` for notes because
   QARE reads that as a criteria label too. If nothing is ready, show the
   gaps and questions without an empty criteria section.
 
@@ -83,10 +94,10 @@ only a format check. Without the CLI, review the shape manually.
 
 Request and wait for explicit human approval of the wording and destination
 before writing, posting or editing project files, issues or PRs. A draft
-request alone authorizes no publication. After approval, recheck the source for intervening edits, apply
-only the approved change and read it back. Explain the verified trigger for
-the next check. Saving an open PR description can request one if the caller
-handles body edits. An issue edit alone may need a new PR event.
+request alone authorizes no publication. After approval, recheck the
+source for intervening edits, apply only the approved change and read it back.
+Explain the verified trigger for the next check. Saving an open PR description
+can request one if the caller handles body edits. An issue edit alone may need a new PR event.
 
 Keep recurring checks separate. Suggest a reviewed proposal for the ledger
 when asked. Never change the active ledger, run QA, weaken a requirement to
