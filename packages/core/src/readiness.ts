@@ -131,6 +131,8 @@ export interface ReadinessInventory {
   gaps: string[]
   /** Static CI and test image advice, separate from profile gaps. */
   setup?: string[]
+  /** Existing job-level pipeline caller, regardless of workflow file name. */
+  caller?: string
   /** The gaps that are a missing stub, one per host (#146). */
   stubGaps: ReadinessStubGap[]
 }
@@ -174,7 +176,7 @@ export async function readinessInventory(
     profile,
     coverage,
     scan,
-    setup: await setupAdvice(repo, profile.boot),
+    ...await setupAdvice(repo, profile.boot ? [profile.boot] : profile.present ? [] : boot.map(file => ({ compose: file.file }))),
     gaps: gapsOf(boot, profile, coverage, placeholders, profileBoot),
     stubGaps: stubGapsOf(origins, profile, profileBoot),
   }

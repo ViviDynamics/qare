@@ -40,13 +40,13 @@ function listens(events: unknown): boolean {
   return events === 'pull_request' || Object.hasOwn(mapping(events), 'pull_request')
 }
 
-async function workflowAdvice(repo: string): Promise<string[]> {
+async function workflowAdvice(repo: string) {
   const dir = await localPath(repo, '.github/workflows')
   const names = dir ? await readdir(dir).catch(() => []) : []
   const files = names.filter((name) => /\.ya?ml$/.test(name)).sort()
   const advice: string[] = []
-  let found = false
-  for (const name of files.slice(0, 100)) {
+  let caller: string | undefined
+  for (const name of files) {
     const source = await text(repo, join('.github/workflows', name))
     if (!source?.includes('pipeline.yml')) continue
     const workflow = yaml(source)
@@ -55,7 +55,7 @@ async function workflowAdvice(repo: string): Promise<string[]> {
       if (typeof uses !== 'string') continue
       const local = uses === './.github/workflows/pipeline.yml'
       if (!local && !uses.startsWith(PIPELINE_WORKFLOW + '@')) continue
-      found = true
+      caller ??= '.github/workflows/' + name
       const ref = uses.slice(PIPELINE_WORKFLOW.length + 1)
       if (!local && (!ref || mapping(job.with)['qare-ref'] !== ref))
         advice.push('match qare-ref to the release pinned in the reusable workflow')
@@ -65,9 +65,8 @@ async function workflowAdvice(repo: string): Promise<string[]> {
         advice.push('pass model-key from a repository secret in the QARE caller')
     }
   }
-  if (files.length > 100) advice.push('workflow scan stopped at 100 files')
-  else if (!found) advice.push('no QARE caller found in .github/workflows. Run qare init or check the job-level uses entry.')
-  return advice
+  if (!caller) advice.push('no QARE caller found in .github/workflows. Run qare init or check the job-level uses entry.')
+  return { advice, caller }
 }
 
 function environment(input: unknown): Mapping {
@@ -103,20 +102,21 @@ async function browserAdvice(repo: string, compose: string, service: Mapping): P
   return advice
 }
 
-export async function setupAdvice(repo: string, boot?: { compose: string; service: string }): Promise<string[]> {
-  const advice = await workflowAdvice(repo)
-  const wiring = advice.length
-  if (boot) {
+export async function setupAdvice(repo: string, stacks: { compose: string; service?: string }[]) {
+  const { advice, caller } = await workflowAdvice(repo)
+  const network: string[] = []
+  for (const boot of stacks) {
     const services = mapping(yaml(await text(repo, boot.compose)).services)
-    for (const value of Object.values(services)) {
+    for (const [name, value] of Object.entries(services)) {
       const service = mapping(value)
       if (typeof service.image === 'string' && /(?:^|\/)rustfs\/rustfs(?:[:@]|$)/.test(service.image) &&
           String(environment(service.environment).RUSTFS_CHECK_UPDATE) !== 'false')
-        advice.push('set RUSTFS_CHECK_UPDATE to "false" in the QA storage service to prevent update requests to version.rustfs.com')
+        network.push('set RUSTFS_CHECK_UPDATE to "false" in the QA storage service to prevent update requests to version.rustfs.com')
+      if (!boot.service || boot.service === name)
+        network.push(...await browserAdvice(repo, resolve(repo, boot.compose), service))
     }
-    advice.push(...await browserAdvice(repo, resolve(repo, boot.compose), mapping(services[boot.service])))
   }
-  if (advice.length > wiring)
-    advice.push('disable background requests and stub test dependencies. Reserve outbound.hosts for intentional traffic.')
-  return [...new Set(advice)]
+  if (network.length)
+    network.push('disable background requests and stub test dependencies. Reserve outbound.hosts for intentional traffic.')
+  return { setup: [...new Set([...advice, ...network])], ...(caller ? { caller } : {}) }
 }

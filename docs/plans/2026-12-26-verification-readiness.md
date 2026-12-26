@@ -24,5 +24,5 @@ approval of new criteria stay with the maintainer.
   draft stays separate from checks, decisions and issue text.
 - [x] Exercise incomplete workflow wiring, browser configuration and unwanted
   network calls through init and readiness on disposable repositories.
-- [ ] Run a real local check and failing, missing and unverified controls.
+- [x] Run a real local check and failing, missing and unverified controls.
   Check evidence and ensure a rehearsal cannot record a pass on main.

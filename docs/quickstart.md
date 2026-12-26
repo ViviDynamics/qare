@@ -43,10 +43,38 @@ in place of `latest`, for example `ghcr.io/vividynamics/qare-web:2026.11.33`.
 Run that same image with `qare readiness` to review open items. To repeat a
 specific bootstrap, use `releases/download/<tag>/install.sh` in the setup URL.
 
-## 2. Finish the profile and set the model key
+Both commands check the workflow trigger, release pin and model key wiring.
+For Compose projects they also flag likely browser and driver omissions and
+background update traffic from Chromium and RustFS. These are static hints.
+Verify the image contents and use test stubs for service calls.
+
+## 2. Finish the profile and rehearse
 
 Fill in each `TODO(qare init)` from the readiness report, including the QA
-account, health path or seed command where needed. The generated workflow
+account, health path or seed command where needed. Before enabling issue
+reporting, try one suite from `.qa/config.yml` in a trusted, disposable
+checkout with no credentials. Use a local QARE CLI with the project's
+test tools and Docker available where required. Replace `smoke` below
+with the name of a suite that runs without a filter.
+
+```sh
+qare rehearse --suite smoke
+```
+
+After people have approved the ledger, run `qare rehearse` with no suite
+to exercise every active criterion. The command runs the checkout's own
+code. Local suite commands have the host's network access, even when
+the Compose stack is contained. Use synthetic accounts and test services.
+The CLI rejects common token and model key variables. It cannot detect
+all credentials or reproduce the hosted VM boundary.
+
+Review the printed local evidence directory. It contains `plan.json`,
+`result.json` and the suite records. Use `--evidence <new-directory>` to
+choose a fresh directory. A failed, refused, unverified or empty run exits
+nonzero. Rehearsal calls no model, posts no findings and records no ledger
+pass. Confirm the hosted run on the default branch before going live.
+
+The generated workflow
 defaults to `gpt-4.1-mini`. Set its repository secret privately at the prompt:
 
 ```sh
@@ -89,7 +117,10 @@ does not subscribe to PR edits, push a commit to start a fresh run.
 The PR comment shows each criterion's verdict (proven, failed or unverified),
 reason, evidence links and the run's token usage. With no criteria, the
 workflow can finish green without checking the change. The run summary and, on writable PRs, the
-QARE comment explain the skip and show how to request a check.
+QARE comment explain the skip and show how to request a check. The comment
+suggests a draft based on the kinds of files changed. Review the wording,
+then add the intended behavior to the issue or PR. A draft alone never
+runs a check or approves a criterion.
 
 ## Next
 

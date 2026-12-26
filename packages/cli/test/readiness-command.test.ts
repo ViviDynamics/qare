@@ -160,3 +160,27 @@ test('readiness ignores a commented caller and detects a job-level caller under 
   expect(present.lines.join('')).not.toContain('no QARE caller')
   expect(present.lines.join('')).toContain('match qare-ref')
 })
+
+test('readiness checks a Compose checkout before init writes a profile', async () => {
+  const repo = await repoWithCompose()
+  await writeFile(join(repo, 'docker-compose.yml'), [
+    'services:', '  web:', '    environment: ["CHROME_BIN=/usr/bin/chromium"]',
+    '  storage:', '    image: rustfs/rustfs:1',
+  ].join('\n'))
+  const { lines, writer } = capture()
+  expect(await main(['readiness', repo], writer)).toBe(0)
+  expect(lines.join('')).toContain('install chromium-driver')
+  expect(lines.join('')).toContain('RUSTFS_CHECK_UPDATE')
+  expect(existsSync(join(repo, '.qa'))).toBe(false)
+})
+
+test('init recognizes an inline job under another workflow name and avoids a duplicate run', async () => {
+  const repo = await repoWithCompose()
+  const { mkdir } = await import('node:fs/promises')
+  await mkdir(join(repo, '.github/workflows'), { recursive: true })
+  await writeFile(join(repo, '.github/workflows/build.yml'),
+    'on: pull_request\njobs:\n  verify: {uses: ViviDynamics/qare/.github/workflows/pipeline.yml@2026.12.1}\n')
+  const { writer } = capture()
+  expect(await main(['init', repo], writer)).toBe(0)
+  expect(existsSync(join(repo, '.github/workflows/qare.yml'))).toBe(false)
+})
