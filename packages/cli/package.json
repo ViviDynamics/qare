@@ -13,7 +13,8 @@
     "qare": "./dist/index.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "skills/qare-author/SKILL.md"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",

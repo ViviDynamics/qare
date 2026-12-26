@@ -9,6 +9,44 @@ ledger itself is described in
 [the criteria ledger](https://github.com/ViviDynamics/qare/blob/main/docs/SPEC.md#the-criteria-ledger)
 section of the SPEC.
 
+## Draft with a coding agent
+
+From the project root, run `qare init --author-only` to add just the
+[authoring skill](../packages/cli/skills/qare-author/SKILL.md). It works even
+before the project has a profile. For a new project, `qare init --author-skill`
+includes it with the usual setup. You can also append either flag to the
+[quickstart](quickstart.md) installer command.
+
+Review and commit the two `qare-author/SKILL.md` files under `.agents/skills`
+and `.claude/skills` so teammates get them on checkout. Codex and
+[OpenCode](https://opencode.ai/docs/skills/) both discover the file in
+`.agents/skills`. Claude Code uses `.claude/skills`. A project that links
+`.claude/skills` to `../.agents/skills` needs only the shared file. Repeating
+the command keeps identical files. If a local copy differs, installation
+stops before changing either file. Compare the bundled text with the team's
+version and review any edits together.
+
+Open the checkout in Codex, Claude Code or OpenCode. Try asking
+
+> Use qare-author on this change. Ask me about unresolved behavior, then
+> show the exact criteria and what would prove each one. Leave it in chat.
+
+For a retry, the agent might ask whether a duplicate should be rejected or
+acknowledged without creating a second job. The answer determines both the
+expected response and which stored records the test must count. The agent
+looks for a matching suite, flags missing observations and waits for approval
+of the wording and destination. Only a QARE run can supply the evidence.
+
+Check visible closing references such as `Closes #42` in the PR body.
+An unreadable issue or malformed criteria section stops collection. When
+the linked issues have no criteria sections, the PR description can supply
+the list outside comments and code blocks. Adding the first issue list
+replaces the PR list for verification, so carry every approved requirement
+across. Put essential test names in the bullets and notes for reviewers
+under a separate `## Evidence` heading. Saving an open PR description starts
+verification with the generated workflow. Editing a linked issue alone
+does not start it. Standing checks still require a separate reviewed proposal.
+
 ## The three rules
 
 Every criterion states three things, and the ledger entry keeps all three:

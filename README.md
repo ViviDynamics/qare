@@ -17,6 +17,11 @@ To start directly with Docker, pull the latest image and generate the same files
 docker run --pull=always --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" ghcr.io/vividynamics/qare-web:latest qare init
 ```
 
+Want help writing the criteria? Add `--author-skill` to setup, or run
+`qare init --author-only` in an existing checkout. Ask Codex, Claude Code
+or OpenCode to [use qare-author](docs/writing-criteria.md#draft-with-a-coding-agent)
+to draft the list and explain what evidence would prove each item.
+
 QAre checks acceptance criteria from the issues a pull request closes. When
 those issues supply none, you can put a list under `## Acceptance criteria`
 in the pull request description itself. With the generated workflow, saving

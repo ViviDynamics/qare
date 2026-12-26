@@ -9,6 +9,11 @@ mkdir "$sample/repo"
 cd "$sample/repo"
 git init -q
 printf '%s\n' 'services:' '  web:' '    image: nginx' '    ports: ["8080:80"]' > compose.yml
+sh "$installer" --author-only </dev/null > "../author.log"
+test ! -e .qa
+test ! -e .github
+grep -Fx 'name: qare-author' .agents/skills/qare-author/SKILL.md
+cmp .agents/skills/qare-author/SKILL.md .claude/skills/qare-author/SKILL.md
 sh "$installer" </dev/null > "../first.log"
 grep -F '# QARE readiness report' "../first.log"
 grep -F 'gh secret set OPENAI_API_KEY' "../first.log"
