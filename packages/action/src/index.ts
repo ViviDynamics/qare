@@ -263,12 +263,15 @@ async function reportSkipCommand(argv: string[], out: Writer): Promise<number> {
     throw new GitHubClientError('qare-action report-skip needs --pr, --sha and QARE_PR_BODY')
   const client = new GitHubClient({ repository: flags.string('repository'), apiRoot: flags.string('api-root'), tokenEnv: flags.string('token-env') })
   const poster = new GitHubEvidencePoster(client, pr, sha, await client.identity.login())
+  // Paths improve the draft but are optional. Recheck the head and body
+  // after this read so an edit during collection supersedes the notice.
+  const files = await client.listPullFiles(pr, 100).catch(() => [])
   if (!(await client.pullMatches(pr, sha, body))) {
     out.write('The pull request changed or closed. No skip notice posted.\n')
     return 0
   }
   // A skip has no verdict. Never replace a failing check with a neutral one.
-  await poster.postSkip()
+  await poster.postSkip(body, files)
   out.write('Posted the missing criteria notice on the pull request.\n')
   return 0
 }

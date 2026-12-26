@@ -3,7 +3,9 @@ import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { criterionIdFor, integrityOf, RESULT_SCHEMA_VERSION, serializeLedger, type LedgerEntry, type RunResult } from '@qare/core'
+import { criterionIdFor, integrityOf, METRICS_SCHEMA_VERSION, parseFleetConfig, RESULT_SCHEMA_VERSION, serializeLedger, type LedgerEntry, type RunResult } from '@qare/core'
+import { readFleetRepository } from '../src/fleet-report.js'
+import { GitHubClient } from '../src/github.js'
 import { main } from '../src/index.js'
 import { EVIDENCE_MARKER } from '../src/post-evidence.js'
 import { FAKE_TOKEN, startFakeGithub, type FakeGithub } from './fake-github.js'
@@ -305,4 +307,66 @@ test('report-failure asks again as the identity when the run\'s own token may no
   expect(await run(['report-failure', '--run-id', '77', '--attempt', '1', '--pr', '12', '--sha', SHA])).toBe(0)
   const jobs = fake.calls.filter((call) => call.path.includes('/actions/runs/'))
   expect(jobs.map((call) => call.authorization)).toEqual([`Bearer ${FAKE_TOKEN}`, `Bearer ${PAT}`])
+})
+
+test('a skipped PR gets a reason and a reviewable draft without a check run, decision record or ledger entry', async () => {
+  // Give the production readers a real ledger and an earlier decision. An
+  // empty response or an unreadable metrics branch must not pass this test.
+  const repository = 'octocat/qare'
+  const client = new GitHubClient({ repository, apiRoot: fake.url, token: FAKE_TOKEN })
+  const ledger = serializeLedger([{ criterion: 'export', status: 'active', proof: 'flow', source: ['suite:export'] }])
+  const recordedAt = '2026-12-02T09:00:00.000Z'
+  const decision = JSON.stringify({
+    schemaVersion: METRICS_SCHEMA_VERSION, runId: 'pr-11', recordedAt, startedAt: recordedAt, finishedAt: recordedAt,
+    wallMs: 1, verdict: 'passed', criteria: { selected: [], counts: { proven: 1 } }, context: { pr: 11 },
+  })
+  const metricPath = 'metrics/2026-12-02/aaa/pr-11.json'
+  for (const [branch, path, bytes] of [['main', '.qa/ledger.json', ledger], ['qa-assets', metricPath, decision]] as const) {
+    fake.blobs.set(branch + '-blob', Buffer.from(bytes))
+    fake.trees.set(branch + '-tree', [{ path, mode: '100644', type: 'blob', sha: branch + '-blob' }])
+    fake.commits.set(branch + '-commit', { tree: branch + '-tree', parents: [] })
+    fake.refs.set('refs/heads/' + branch, branch + '-commit')
+  }
+  const config = parseFleetConfig({ repositories: [repository] }).repositories[0]!
+  const read = () => readFleetRepository(client, config, {
+    now: new Date('2026-12-03T12:00:00.000Z'), runs: 10, window: { since: '2026-12-01', until: '2026-12-03' },
+  })
+  const before = await read()
+  expect(before.ledger).toMatchObject({ size: 1 })
+  expect(before.runs).toMatchObject([{ runId: 'pr-11' }])
+  expect(before.rate).toMatchObject({ pullRequests: 1, criteria: 1, decided: 1 })
+
+  const body = 'Closes #47\n@someone private title'
+  configure({ ...ACTIONS, QARE_PR_BODY: body })
+  fake.pullRecords.set(12, {
+    title: 'private', body, headSha: SHA, merged: false, reviews: [],
+    files: ['app/controllers/sessions_controller.rb', 'notes/@someone/secret.md'],
+  })
+  expect(await skip()).toBe(0)
+  const after = await read()
+  expect(after.ledger).toEqual(before.ledger)
+  expect((await client.getContents('.qa/ledger.json', 'main'))?.toString()).toBe(ledger)
+  expect(after.runs).toEqual(before.runs)
+  expect(after.rate).toEqual(before.rate)
+  expect((await client.getContents(metricPath, 'qa-assets'))?.toString()).toBe(decision)
+  expect(fake.calls.filter(call => call.method !== 'GET').map(call => [call.method, call.path]))
+    .toEqual([['POST', '/repos/octocat/qare/issues/12/comments']])
+  const notice = evidenceComments()[0]?.body
+  expect(notice).toContain('linked issue')
+  expect(notice).toContain('Draft for review')
+  expect(notice).toContain('invalid credentials')
+  expect(notice).toContain('no verdict')
+  expect(notice).not.toMatch(/@someone|private|secret|controller|qare checked/)
+  expect(fake.checkRuns).toHaveLength(0)
+  expect(fake.pullRecords.get(12)?.body).toBe(body)
+})
+
+test('skip suggestions distinguish an empty description from a dependency change with no criteria', async () => {
+  configure({ ...ACTIONS, QARE_PR_BODY: '' })
+  fake.pullRecords.set(12, { title: 'test', body: null, headSha: SHA, merged: false, files: ['Gemfile.lock'], reviews: [] })
+  expect(await skip()).toBe(0)
+  expect(evidenceComments()[0]?.body).toContain('description is empty')
+  expect(evidenceComments()[0]?.body).toContain('lockfile')
+  expect(evidenceComments()[0]?.body).toContain('## Acceptance criteria')
+  expect(fake.checkRuns).toHaveLength(0)
 })

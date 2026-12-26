@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { lstat, readFile, readdir, stat } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
 import { parse as parseYaml } from 'yaml'
+import { setupAdvice } from './setup.js'
 import { matchesStub } from './egress.js'
 import { clientExecutableName, isCommandBoot, loadProfile } from './profile.js'
 import { hasContainedCommand, UNCONTAINED_COMMAND_NOTICE } from './placement.js'
@@ -128,6 +129,10 @@ export interface ReadinessInventory {
   coverage: Array<{ origin: string; coveredBy?: string }>
   scan: ReadinessScanStats
   gaps: string[]
+  /** Static CI and test image advice, separate from profile gaps. */
+  setup?: string[]
+  /** Existing job-level pipeline caller, regardless of workflow file name. */
+  caller?: string
   /** The gaps that are a missing stub, one per host (#146). */
   stubGaps: ReadinessStubGap[]
 }
@@ -171,6 +176,7 @@ export async function readinessInventory(
     profile,
     coverage,
     scan,
+    ...await setupAdvice(repo, profile.boot ? [profile.boot] : profile.present ? [] : boot.map(file => ({ compose: file.file }))),
     gaps: gapsOf(boot, profile, coverage, placeholders, profileBoot),
     stubGaps: stubGapsOf(origins, profile, profileBoot),
   }
@@ -673,5 +679,11 @@ export function buildReadinessReport(inventory: ReadinessInventory): string {
     for (const gap of inventory.gaps) lines.push(`- ${gap}`)
   }
   lines.push('')
+  if (inventory.setup?.length) {
+    lines.push('## Workflow and image setup', '')
+    for (const item of inventory.setup) lines.push('- ' + item)
+    lines.push('')
+  }
+  lines.push('For a trusted checkout without credentials, run qare rehearse to test the active ledger or use --suite NAME for one suite. This inventory ran no checks.', '')
   return lines.join('\n')
 }

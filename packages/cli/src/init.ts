@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process'
-import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
+import { mkdir, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { GitHubClient, GitHubStubIssuePoster } from '@qare/action'
-import { INIT_WORKFLOW_PATH, PIPELINE_WORKFLOW, planInit, readinessInventory, stubIssueDraft, stubIssueMarker } from '@qare/core'
+import { INIT_WORKFLOW_PATH, planInit, readinessInventory, stubIssueDraft, stubIssueMarker } from '@qare/core'
 import type { InitFile, StubIssueDraft } from '@qare/core'
 
 interface Writer {
@@ -57,28 +57,6 @@ async function defaultBranch(repo: string): Promise<string | undefined> {
   } catch {
     return undefined
   }
-}
-
-/**
- * Whether a workflow line is a job's `uses:` of the pipeline. A comment that
- * mentions the pipeline calls nothing, and taking it for a caller would leave
- * the repository without one.
- */
-function callsPipeline(line: string): boolean {
-  const entry = /^\s*uses:\s*(['"]?)([^\s'"#]+)\1\s*(?:#.*)?$/.exec(line)
-  return entry !== null && (entry[2] as string).startsWith(`${PIPELINE_WORKFLOW}@`)
-}
-
-/** A workflow that already calls the pipeline, whatever its file is named. */
-async function existingCaller(repo: string): Promise<string | undefined> {
-  if (await exists(join(repo, INIT_WORKFLOW_PATH))) return INIT_WORKFLOW_PATH
-  const dir = join(repo, dirname(INIT_WORKFLOW_PATH))
-  for (const name of (await readdir(dir).catch(() => [])).sort()) {
-    if (!/\.ya?ml$/.test(name)) continue
-    const text = await readFile(join(dir, name), 'utf8').catch(() => '')
-    if (text.split('\n').some(callsPipeline)) return `${dirname(INIT_WORKFLOW_PATH)}/${name}`
-  }
-  return undefined
 }
 
 async function writeNew(repo: string, file: InitFile, out: Writer): Promise<void> {
@@ -147,7 +125,7 @@ export async function initCommand(argv: string[], out: Writer, err: Writer, deps
     } else {
       for (const file of plan.profile) await writeNew(repo, file, out)
     }
-    const caller = await existingCaller(repo)
+    const caller = await exists(join(repo, INIT_WORKFLOW_PATH)) ? INIT_WORKFLOW_PATH : plan.inventory.caller
     if (caller === undefined) {
       await writeNew(repo, plan.workflow, out)
       out.write('For your first PR, list one behavior per bullet under ## Acceptance criteria in the PR description. Criteria from linked issues take precedence.\n')
@@ -165,6 +143,7 @@ export async function initCommand(argv: string[], out: Writer, err: Writer, deps
     const inventory = await readinessInventory(repo)
     const steps = [
       ...inventory.gaps,
+      ...(inventory.setup ?? []),
       ...(caller === undefined
         ? [`add the repository secret ${plan.secret}, which the workflow reads the model key from: gh secret set ${plan.secret}`]
         : []),
@@ -173,6 +152,7 @@ export async function initCommand(argv: string[], out: Writer, err: Writer, deps
     for (const step of steps) out.write(`- ${step}\n`)
     if (steps.length === 0) out.write('- none: qare readiness finds no gaps\n')
 
+    out.write('In a trusted checkout without credentials, run qare rehearse for the active ledger or qare rehearse --suite NAME for a single suite. Nothing is published.\n')
     if (inventory.stubGaps.length === 0) return 0
     const drafts = inventory.stubGaps.map((gap) =>
       stubIssueDraft(

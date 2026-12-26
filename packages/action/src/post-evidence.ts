@@ -1,5 +1,6 @@
 import { codeSpan, redactResult, renderBlockedAnnotation, renderCheckRun, renderComment, renderQuestion, renderReport } from '@qare/core'
 import type { BlockedConclusion, CheckRunPayload, DismissedFinding, EvidencePoster, ResolutionQuestion, RunResult } from '@qare/core'
+import { skipNotice } from './skip-notice.js'
 import { advisoryData } from './advisory-replies.js'
 import { GitHubApiError, GitHubClientError, type GitHubClient } from './github.js'
 import type { ScreenshotPusher } from './qa-assets.js'
@@ -41,21 +42,8 @@ export class GitHubEvidencePoster implements EvidencePoster {
     if (author.trim() === '') throw new GitHubClientError('the comment author is a GitHub login')
   }
 
-  async postSkip(): Promise<string | undefined> {
-    return this.upsert([
-      '## QARE skipped verification',
-      '',
-      'No acceptance criteria were found in the linked issues or PR description. No checks ran and there is no verdict for this run.',
-      '',
-      'To request verification, edit the PR description and add an observable outcome under this heading.',
-      '',
-      '```markdown',
-      '## Acceptance criteria',
-      '- The export includes taxes.',
-      '```',
-      '',
-      'Save the description to start a run if this workflow listens for edits. If only a linked issue changed or this workflow does not listen for edits, push a commit.',
-    ].join('\n'), 'skipped')
+  async postSkip(body: string, files: readonly string[]): Promise<string | undefined> {
+    return this.upsert(skipNotice(body, files), 'skipped')
   }
 
   async postComment(body: string): Promise<string | undefined> {

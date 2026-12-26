@@ -46,8 +46,9 @@ specific bootstrap, use `releases/download/<tag>/install.sh` in the setup URL.
 ## 2. Finish the profile and set the model key
 
 Fill in each `TODO(qare init)` from the readiness report, including the QA
-account, health path or seed command where needed. The generated workflow
-defaults to `gpt-4.1-mini`. Set its repository secret privately at the prompt:
+account, health path and seed command. In a trusted checkout without credentials,
+[rehearse a suite](rehearsal.md) with `qare rehearse --suite NAME`.
+The generated workflow defaults to `gpt-4.1-mini`. Set its secret privately.
 
 ```sh
 gh secret set OPENAI_API_KEY
@@ -75,9 +76,8 @@ each observable behavior its own bullet under this heading.
 - [ ] The sign-in page shows "Wrong password" after a wrong password is submitted
 ```
 
-Already wrote criteria in an issue? Put `Closes #123` in the description
-with its number. qare uses the linked issues' criteria first. If there
-are none, it reads the PR description.
+Use `Closes #123` to link an issue. QARE reads the linked issues' criteria
+first and falls back to the PR description.
 
 Keep the list outside code blocks and HTML comments. An empty section
 or text on the label's line stops collection. Saving an edit to the PR description starts a fresh run
@@ -88,8 +88,9 @@ does not subscribe to PR edits, push a commit to start a fresh run.
 
 The PR comment shows each criterion's verdict (proven, failed or unverified),
 reason, evidence links and the run's token usage. With no criteria, the
-workflow can finish green without checking the change. The run summary and, on writable PRs, the
-QARE comment explain the skip and show how to request a check.
+workflow can finish green without checking the change. The summary explains
+the skip. On writable PRs, review the draft in the comment and add your
+approved wording to the PR description to request a check.
 
 ## Next
 
