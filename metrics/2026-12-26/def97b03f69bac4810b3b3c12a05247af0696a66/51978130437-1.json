@@ -1,0 +1,72 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-26T17:03:41.443Z",
+  "runId": "pr-594",
+  "startedAt": "2026-12-26T17:02:40.408Z",
+  "finishedAt": "2026-12-26T17:02:51.971Z",
+  "wallMs": 11563,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-48a03ca1aeaf4ad9",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-24ac6c1daeb8a58b",
+        "outcome": "unverified",
+        "reason": "verifier: The check runs only the test 'the caller workflow pins this release, and re-queues refused pull requests only for a booted profile'. That test compares the generated workflow's `if` and `concurrency.group` strings to expected text. It never evaluates those expressions for a closed PR, a title-only edit, or an open description edit, so the run does not show that the workflow skips closed PRs and title-only edits or continues on description edits. The PR-number isolation is likewise shown only as string text. The behavioural evaluation of these expressions lives in packages/cli/test/pipeline-caller.test.ts, which this check did not run. The selected test's title also does not name these behaviours."
+      }
+    ],
+    "counts": {
+      "proven": 1,
+      "unverified": 1
+    }
+  },
+  "qareVersion": "2026.12.67",
+  "model": {
+    "plan": {
+      "inputTokens": 60315,
+      "outputTokens": 2736
+    },
+    "judge": {
+      "inputTokens": 45838,
+      "outputTokens": 3053
+    }
+  },
+  "context": {
+    "pr": 594
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-26T16:51:13Z",
+      "completedAt": "2026-12-26T16:59:38Z",
+      "wallMs": 505000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-26T16:59:44Z",
+      "completedAt": "2026-12-26T17:00:10Z",
+      "wallMs": 26000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-26T17:00:15Z",
+      "completedAt": "2026-12-26T17:01:09Z",
+      "wallMs": 54000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-26T17:01:16Z",
+      "completedAt": "2026-12-26T17:03:02Z",
+      "wallMs": 106000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-26T17:03:08Z",
+      "completedAt": "2026-12-26T17:03:44Z",
+      "wallMs": 36000
+    }
+  ]
+}
