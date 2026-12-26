@@ -18,7 +18,9 @@ includes it with the usual setup. You can also append either flag to the
 [quickstart](quickstart.md) installer command.
 
 Review and commit the two `qare-author/SKILL.md` files under `.agents/skills`
-and `.claude/skills` so teammates get them on checkout. A project that links
+and `.claude/skills` so teammates get them on checkout. Codex and
+[OpenCode](https://opencode.ai/docs/skills/) both discover the file in
+`.agents/skills`. Claude Code uses `.claude/skills`. A project that links
 `.claude/skills` to `../.agents/skills` needs only the shared file. Repeating
 the command keeps identical files. If a local copy differs, installation
 stops before changing either file. Compare the bundled text with the team's

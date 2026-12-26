@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { criteriaFromIssue, criteriaFromIssues, criteriaFromPullRequest, linkedIssues } from '@qare/core'
 import { afterEach, beforeEach, expect, test } from 'vitest'
+import { parse } from 'yaml'
 import { main } from '../src/index.js'
 
 const agent = '.agents/skills/qare-author/SKILL.md'
@@ -26,30 +27,52 @@ async function init(...flags: string[]) {
 const target = ['--target', ['https:', '', 'example.test'].join('/')]
 const read = (path: string) => readFile(join(repo, path), 'utf8')
 
-test('install is opt-in during init and adds the same skill for Codex, OpenCode and Claude Code', async () => {
+// The project path and name returned by OpenCode 2.6.7 skill.list in a fresh
+// checkout after each install mode. Check that contract without a client in CI.
+async function checkInstalledSkill() {
+  const bundled = await readFile(new URL('../skills/qare-author/SKILL.md', import.meta.url), 'utf8')
+  const installed = await read(agent)
+  expect(installed).toEqual(bundled)
+  expect(await read(claude)).toEqual(installed)
+  const frontmatter = /^---\n([\s\S]+?)\n---\n/.exec(installed)?.[1]
+  const metadata: unknown = parse(frontmatter ?? '')
+  expect(metadata).toMatchObject({ name: 'qare-author', description: expect.stringMatching(/\S/) })
+}
+
+test('install is opt-in: plain init leaves skills absent or preserves local edits after --author-skill', async () => {
   expect(await init(...target)).toMatchObject({ code: 0, err: '' })
   expect(await readdir(repo)).not.toContain('.agents')
   expect(await readdir(repo)).not.toContain('.claude')
+  expect(await readdir(repo)).not.toContain('.opencode')
   const workflow = await read('.github/workflows/qare.yml')
   expect(await init('--author-skill', ...target)).toMatchObject({ code: 0, err: '' })
   expect(await read('.github/workflows/qare.yml')).toEqual(workflow)
-  expect(await read(agent)).toMatch(/^---\nname: qare-author\ndescription: /)
-  expect(await read(claude)).toEqual(await read(agent))
+  await checkInstalledSkill()
+
+  await writeFile(join(repo, agent), 'custom Codex and OpenCode text\n')
+  await writeFile(join(repo, claude), 'custom Claude Code text\n')
+  expect(await init(...target)).toMatchObject({ code: 0, err: '' })
+  expect(await read(agent)).toBe('custom Codex and OpenCode text\n')
+  expect(await read(claude)).toBe('custom Claude Code text\n')
 })
 
-test('install on a new project adds the skill alongside the generated profile and workflow', async () => {
+test('install --author-skill adds matching Codex, Claude Code and OpenCode skills with the profile and workflow', async () => {
+  // Projects can expose .agents/skills through OpenCode's native directory.
+  await mkdir(join(repo, '.opencode'))
+  await symlink('../.agents/skills', join(repo, '.opencode/skills'), 'dir')
   expect(await init(...target, '--author-skill')).toMatchObject({ code: 0, err: '' })
   expect(await read('.qa/config.yml')).toContain('example.test')
   expect(await read('.github/workflows/qare.yml')).toContain('pipeline.yml')
-  expect(await read(claude)).toEqual(await read(agent))
+  await checkInstalledSkill()
+  expect(await read('.opencode/skills/qare-author/SKILL.md')).toEqual(await read(claude))
 })
 
-test('install with --author-only works without an app and leaves only skill directories', async () => {
+test('install --author-only supplies OpenCode and Codex via .agents/skills and Claude Code via .claude/skills without a profile or workflow', async () => {
   const result = await init('--author-only')
   expect(result).toMatchObject({ code: 0, err: '' })
   expect(result.out).toContain('qare-author')
   expect((await readdir(repo)).sort()).toEqual(['.agents', '.claude'])
-  expect(await read(claude)).toEqual(await read(agent))
+  await checkInstalledSkill()
 })
 
 test('install rejects unrelated options in skill-only mode', async () => {
