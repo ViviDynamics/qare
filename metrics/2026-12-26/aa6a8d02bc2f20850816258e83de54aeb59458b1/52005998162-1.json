@@ -1,0 +1,76 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-26T20:49:28.793Z",
+  "runId": "pr-596",
+  "startedAt": "2026-12-26T20:47:55.285Z",
+  "finishedAt": "2026-12-26T20:48:17.609Z",
+  "wallMs": 22324,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-331ae70fb69d6191",
+        "outcome": "unverified",
+        "reason": "verifier: The selected opt-in test only checks that a plain init on an empty project creates no .agents or .claude directories. It never runs a plain init over a project that already has skill files, so 'an ordinary init leaves skills alone' is not shown for existing skills. The OpenCode part is also not checked directly: the test asserts only the .agents and .claude paths, and OpenCode's use of .agents/skills appears only in a code comment, not in test output."
+      },
+      {
+        "id": "c-61de721ba7df9798",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-65e0221a28268bca",
+        "outcome": "proven"
+      }
+    ],
+    "counts": {
+      "unverified": 1,
+      "proven": 2
+    }
+  },
+  "qareVersion": "2026.12.68",
+  "model": {
+    "plan": {
+      "inputTokens": 109776,
+      "outputTokens": 3488
+    },
+    "judge": {
+      "inputTokens": 109584,
+      "outputTokens": 4043
+    }
+  },
+  "context": {
+    "pr": 596
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-26T20:43:37Z",
+      "completedAt": "2026-12-26T20:44:47Z",
+      "wallMs": 70000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-26T20:44:53Z",
+      "completedAt": "2026-12-26T20:45:22Z",
+      "wallMs": 29000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-26T20:45:28Z",
+      "completedAt": "2026-12-26T20:46:26Z",
+      "wallMs": 58000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-26T20:46:33Z",
+      "completedAt": "2026-12-26T20:48:29Z",
+      "wallMs": 116000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-26T20:48:44Z",
+      "completedAt": "2026-12-26T20:49:33Z",
+      "wallMs": 49000
+    }
+  ]
+}
