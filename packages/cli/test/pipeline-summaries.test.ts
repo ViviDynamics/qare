@@ -8,7 +8,7 @@ import { RESULT_SCHEMA_VERSION } from '@qare/core'
 import { afterEach, expect, test } from 'vitest'
 import { parse } from 'yaml'
 import { FAKE_TOKEN, startFakeGithub } from '../../action/test/fake-github.js'
-import { evaluate } from './actions-expression.js'
+import { evaluate } from '../../core/test/actions-expression.js'
 
 // #472: what a reader finds on the run page. Each job's summary says what it
 // read, planned, ran or decided in words: the issue by number, each criterion

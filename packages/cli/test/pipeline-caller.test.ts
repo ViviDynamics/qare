@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { expect, test } from 'vitest'
 import { parse } from 'yaml'
 import { INIT_DEFAULT_MODEL, INIT_MODEL_SECRET, PIPELINE_WORKFLOW, VERSION, callerWorkflow } from '@qare/core'
-import { evaluate } from './actions-expression.js'
+import { evaluate } from '../../core/test/actions-expression.js'
 
 // #145: the pipeline ships as a reusable workflow, and a repository calls it
 // in about ten lines. These tests hold the two sides together: what the
@@ -55,7 +55,7 @@ const pipeline = load(PIPELINE)
 test.each([
   ['generated caller', callerWorkflow({ model: 'test' })],
   ['repository caller', readFileSync(join(repoRoot, '.github/workflows/qare.yml'), 'utf8')],
-] as const)('%s runs pushes and body edits in one cancellation group per PR and isolates title-only edits', (_name, source) => {
+] as const)('%s groups pushes and body edits by PR number apart from main and comments, skipping closed PRs and title-only edits', (_name, source) => {
   const caller = parse(source)
   expect(caller.concurrency['cancel-in-progress']).toBe(true)
   let runId = 80

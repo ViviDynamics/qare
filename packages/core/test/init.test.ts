@@ -6,6 +6,7 @@ import { expect, test } from 'vitest'
 import { parse } from 'yaml'
 import { INIT_WORKFLOW_PATH, InitError, VERSION, callerWorkflow, loadProfile, planInit, readinessInventory } from '../src/index.js'
 import type { InitPlan } from '../src/index.js'
+import { evaluate } from './actions-expression.js'
 
 // #146: `qare init` turns the readiness inventory into a starting profile and
 // the caller workflow. planInit decides what the files say; the CLI writes
@@ -241,6 +242,30 @@ test('a client profile that is already there holds: init writes the workflow and
     'docker-compose.yml': COMPOSE,
   })
   expect((await planInit(beside)).kind).toBe('client')
+})
+
+test('qare init isolates PR numbers from main, skips closed PRs and title-only edits, and runs open description edits', async () => {
+  const app = await planInit(await composeRepo())
+  const workflow = parse(app.workflow.content)
+  expect(workflow.on.pull_request.types).toContain('edited')
+  expect(workflow.on.push.branches).toEqual(['main'])
+  const trigger = (eventName: string, event: object, ref: string) => {
+    const context = { github: { event_name: eventName, event, ref, run_id: 42 } }
+    return {
+      run: evaluate(workflow.jobs.qare.if, context),
+      group: workflow.concurrency.group.replace(/\$\{\{.*\}\}/, (expr: string) => evaluate(expr, context)),
+    }
+  }
+  const main = 'refs/heads/main'
+  const edit = (number: number, state: 'open' | 'closed', changes: object) =>
+    trigger('pull_request', { number, action: 'edited', pull_request: { number, state }, changes },
+      state === 'closed' ? main : `refs/pull/${number}/merge`)
+  const body = { body: { from: 'Draft' } }
+  expect(trigger('push', {}, main)).toEqual({ run: 'true', group: 'qare-refs/heads/main' })
+  expect(edit(7, 'closed', body)).toEqual({ run: 'false', group: 'qare-pr-7' })
+  expect(edit(7, 'open', { title: { from: 'Old' } })).toEqual({ run: 'false', group: 'qare-metadata-42' })
+  expect(edit(7, 'open', body)).toEqual({ run: 'true', group: 'qare-pr-7' })
+  expect(edit(8, 'open', body)).toEqual({ run: 'true', group: 'qare-pr-8' })
 })
 
 test('the caller workflow pins this release, and re-queues refused pull requests only for a booted profile', async () => {
