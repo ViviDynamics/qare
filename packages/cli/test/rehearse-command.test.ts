@@ -107,3 +107,29 @@ test.each(['GITHUB_TOKEN', 'GH_TOKEN', 'QARE_MODEL_KEY', 'OPENAI_API_KEY'])('ref
   expect(log).not.toContain('never-print-this')
   expect(existsSync(join(repo, 'ran'))).toBe(false)
 })
+
+test('rehearsal reports stack egress separately and cannot certify missing suite evidence', async () => {
+  const { rehearsalSummary } = await import('../src/rehearse.js')
+  const { criteriaSubsetPlan } = await import('@qare/core')
+  const plan = criteriaSubsetPlan([{ id: 'sign-in', text: 'Valid sign-in', suites: ['smoke'] }])
+  const result = {
+    schemaVersion: '1', verdict: 'passed' as const,
+    criteria: [{ id: 'sign-in', outcome: 'proven' as const, evidence: ['checks/sign-in/0/suite.txt'] }],
+  }
+  const lines: string[] = []
+  const writer = { write: (chunk: string) => lines.push(chunk) }
+  expect(rehearsalSummary(plan, {
+    ...result, egress: { containment: 'uncontained', reason: 'no relay image' },
+  }, writer, writer)).toBe(0)
+  expect(lines.join('')).toContain('Stack network uncontained')
+  expect(lines.join('')).toContain('no relay image')
+  lines.length = 0
+  expect(rehearsalSummary(plan, {
+    ...result, verdict: 'refused', egress: { containment: 'contained', undeclared: ['updates.example.test'] },
+  }, writer, writer)).toBe(3)
+  expect(lines.join('')).toContain('updates.example.test')
+  result.criteria[0]!.evidence = []
+  expect(rehearsalSummary(plan, result, writer, writer)).toBe(2)
+  expect(rehearsalSummary(plan, { ...result, criteria: [] }, writer, writer)).toBe(2)
+  expect(lines.join('')).not.toContain('passed')
+})

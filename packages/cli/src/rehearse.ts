@@ -68,21 +68,30 @@ export async function rehearseCommand(args: string[], out: Writer, err: Writer, 
     out.write(safety + '\nLocal rehearsal, nothing published. Evidence in ' + evidenceDir + '\n')
     await writeFile(join(evidenceDir, 'plan.json'), JSON.stringify(plan, null, 2) + '\n')
     const { result } = await runJob(job, boot)
-    for (const criterion of result.criteria) {
-      out.write(criterion.id + ' ' + criterion.outcome + ('reason' in criterion ? ' (' + criterion.reason + ')' : '') + '\n')
-    }
-    if (result.egress?.undeclared?.length) {
-      err.write('Undeclared outbound traffic. Disable background requests or add a test stub for ' + result.egress.undeclared.join(', ') + '\n')
-      return 3
-    }
-    if (result.verdict === 'passed' && !complete(plan, result)) {
-      err.write('Incomplete rehearsal evidence. Review the suite records in result.json.\n')
-      return 2
-    }
-    out.write('Rehearsal ' + result.verdict + '\n')
-    return exitCodeFor(result.verdict)
+    return rehearsalSummary(plan, result, out, err)
   } catch (error) {
     err.write('Rehearsal could not run. ' + (error instanceof Error ? error.message : String(error)) + '\n')
     return 4
   }
+}
+
+export function rehearsalSummary(plan: Plan, result: RunResult, out: Writer, err: Writer): number {
+  const network = result.egress
+  if (network) {
+    out.write('Stack network ' + network.containment + (network.reason ? ' (' + network.reason + ')' : '') + '\n')
+    if (network.capped || network.unread) err.write('The stack network record is incomplete. Review result.json.\n')
+  }
+  for (const criterion of result.criteria) {
+    out.write(criterion.id + ' ' + criterion.outcome + ('reason' in criterion ? ' (' + criterion.reason + ')' : '') + '\n')
+  }
+  if (result.egress?.undeclared?.length) {
+    err.write('Undeclared outbound traffic. Disable background requests or add a test stub for ' + result.egress.undeclared.join(', ') + '\n')
+    return 3
+  }
+  if (result.verdict === 'passed' && !complete(plan, result)) {
+    err.write('Incomplete rehearsal evidence. Review the suite records in result.json.\n')
+    return 2
+  }
+  out.write('Rehearsal ' + result.verdict + '\n')
+  return exitCodeFor(result.verdict)
 }

@@ -673,13 +673,17 @@ export function buildReadinessReport(inventory: ReadinessInventory): string {
     lines.push(`- skipped what git ignores: ${ignored.slice(0, IGNORED_NAMED).join(', ')}${ignored.length > IGNORED_NAMED ? `, and ${ignored.length - IGNORED_NAMED} more` : ''}`)
   lines.push('')
   lines.push('## Gaps')
-  const gaps = [...inventory.gaps, ...(inventory.setup ?? [])]
-  if (gaps.length === 0) {
+  if (inventory.gaps.length === 0) {
     lines.push('- none')
   } else {
-    for (const gap of gaps) lines.push(`- ${gap}`)
+    for (const gap of inventory.gaps) lines.push(`- ${gap}`)
   }
   lines.push('')
+  if (inventory.setup?.length) {
+    lines.push('## Workflow and image setup', '')
+    for (const item of inventory.setup) lines.push('- ' + item)
+    lines.push('')
+  }
   lines.push('For a trusted checkout without credentials, run qare rehearse to test the active ledger or use --suite NAME for one suite. This inventory ran no checks.', '')
   return lines.join('\n')
 }
