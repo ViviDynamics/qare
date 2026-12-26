@@ -50,8 +50,8 @@ RUN corepack enable \
 # needs, so no package toolchain is installed into the final image at all.
 FROM python:3.12-slim-bookworm@sha256:34386ef0cb081344d7ec1c103ba398e6e9f64e9ab3a1509accc92a4e24a07258
 
-ARG NARE_WHEEL=https://github.com/ViviDynamics/nare/releases/download/2026.12.17/nare-2026.12.17-py3-none-any.whl
-ARG NARE_SHA256=232a67edab6e44736d16b6a46a7c5e64155099849a9f10c27335990edd15f8d3
+ARG NARE_WHEEL=https://github.com/ViviDynamics/nare/releases/download/2026.12.18/nare-2026.12.18-py3-none-any.whl
+ARG NARE_SHA256=0c67f634a483d1aabf7dc5c27b798b4a9b3de1da5ae78b79a38f80de5f9bb26b
 ARG IMAGE_NAME=qare-core
 
 LABEL org.opencontainers.image.title=$IMAGE_NAME \
