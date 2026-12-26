@@ -209,7 +209,8 @@ so use the separate base and head check evidence for revision-specific claims.
 | `ephemeral-runners` | empty | `true` declares that each job gets a fresh machine destroyed afterwards, with no docker daemon, volume or cache shared between jobs. This caller declaration is recorded in `result.json` and posted evidence; qare cannot verify the lifecycle. See "Your own runners". |
 | `execute-vm` | empty | Empty, the default, is `block` on a GitHub-hosted runner and `off` on any other (#314). A run left on the default on a GitHub-hosted runner says so in its job summary, with how to declare hosts under `outbound.hosts` and how to opt out. An explicit `off` or `block` is honoured on any runner. `off` runs execute as described here, on the runner, and the evidence says the run had no VM boundary. `block` (#314, ADR-0014) runs the plan inside a Firecracker VM of its own on a GitHub-hosted Linux runner, built and attested by qare's release, and holds everything that leaves the VM to an allow list derived from the profile: the target and `target.hosts`, `client.hosts`, the mail source execute reads, and `outbound.hosts` for hosts a build or a suite fetches from. **Every package index and registry a build or a test installs from must be in `outbound.hosts`** (for example `registry.npmjs.org` for npm, or `pypi.org` and `files.pythonhosted.org` for pip), or the install's lookup is refused and the run with it. A stub's hosts, GitHub and registries are never on it: the images the run's stack starts and builds from are pulled on the runner and handed in, and a base a Dockerfile pins by digest is read from them. The runner enforces the list outside the VM: DNS reaches only qare's resolver, which answers the names the list declares and nothing else, and a TCP connection only an address it handed out. On ports 80 and 443 the connection also goes to qare's name proxy on the runner, which carries it on only for a declared name the resolver resolved to that address (see "The network boundary"). A connection on another port reaches only an address a declared host resolved to, and its name is not checked. Any other name, another name at a declared address, a connection on 80 or 443 that names no host (but one to a bare address the target or `outbound.hosts` declares), a literal address, the runner itself, metadata and private addresses, IPv6 and UDP are dropped, recorded in `boundary.json` (the list is `policy.json`), and refuse the whole run, each named in the comment and the job summary. It never sees what travels to a declared host. The android flavour and a profile that needs an emulator or an attached device are refused under it, naming `execute-vm: off`, and so is any runner that cannot boot the VM, an arm64 runner among them. main_execute, the main lane's run, reads the input and chooses the same way, and runs inside a VM of its own under `block` (phase 6), with the build cache going in and coming out by disk (see "The build cache"). Any other value stops the run by name. See "The guest image, `qare-vm`" in docs/images.md. |
 | `self-hosted` | empty | `allow` lets a public repository's pipeline run on self-hosted runners. Empty, collect, plan and execute stop there by name, before any checkout. It changes nothing for a private repository or on hosted runners. See "Your own runners". |
-| `planner-diff-exclude` | empty | Space-separated git pathspecs left out of the planner's copy of the diff, for a diff too large to plan from whole within the model's context window (`nare-context-window`). execute and judge still read the full diff. |
+| `planner-diff-exclude` | empty | Space-separated git pathspecs omitted from the diff used for planning and verification. These exclusions always win. |
+| `planner-diff-include-lockfiles` | empty | Exact repository-relative lockfile paths to retain in that diff, separated by spaces. Generated paths stay excluded by default. |
 | `planner-diff-default-exclude` | `true` | Whether the planner's copy of the diff also leaves out lockfiles and common generated paths, on top of `planner-diff-exclude`. `false` keeps them in. The evidence comment lists every path left out. See "Defaults for real repositories". |
 | `flake-attempts` | `2` | How many times execute runs a failing check before it judges it: one retry by default. A check that fails and then passes is quarantined and its criterion reported unverified, never proven. `1` turns retries off. See "Defaults for real repositories". |
 | `quarantine` | `.qa` | The directory, relative to the repository root, that holds the quarantine store (`quarantine.json`), the ledger directory by default. A pull request run reads the base revision's store, never the pull request's. Empty turns quarantine off. See "Defaults for real repositories". |
@@ -317,7 +318,22 @@ A pathspec's `*` matches across directories, so `*/dist/*` is any `dist`
 directory below the root. The evidence comment has a "Planner diff" section,
 collapsed by default, that names every pathspec applied and every path of the
 change it matched (the first 50, and a count of the rest), so a reviewer can
-see what the planner did not. execute and judge still read the full diff.
+see what the planner and verifier missed. Both use the same scrubbed diff.
+The full diff stays in the QA inputs.
+
+For a dependency check, name just the lockfiles that show the resolved versions.
+
+```yaml
+with:
+  planner-diff-include-lockfiles: 'Gemfile.lock apps/web/yarn.lock'
+```
+
+This keeps the root `Gemfile.lock` and the named nested `yarn.lock`. All other
+default exclusions still apply, including generated directories and any
+explicit `planner-diff-exclude` rules. Use exact paths with the lockfile names
+listed above. Directory components can contain letters, digits, dots, underscores,
+hyphens and `@`. Globs, absolute paths, `.` and `..` components are rejected.
+With default filtering off, lockfiles are already included.
 
 ### Blocked as a failing check
 

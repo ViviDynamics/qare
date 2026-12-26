@@ -624,7 +624,7 @@ test('qare-action post-evidence reports a blocked verdict as failing only when t
   }
 })
 
-test('the evidence comment lists what the planner diff left out, and says the full diff was still judged (#380)', async () => {
+test('the evidence comment lists what the planner diff left out, for both model steps (#380, #587)', async () => {
   process.env.QARE_TEST_TOKEN = FAKE_TOKEN
   const base = ['--pr', '12', '--sha', SHA, '--repository', 'octocat/qare', '--api-root', fake.url, '--token-env', 'QARE_TEST_TOKEN']
   try {
@@ -639,12 +639,12 @@ test('the evidence comment lists what the planner diff left out, and says the fu
     const comment = fake.issues.get(12)?.comments[0] ?? ''
     expect(comment).toContain('## Planner diff')
     // Collapsed by default (#472): the pathspecs are there for whoever opens it.
-    expect(comment).toMatch(/## Planner diff\n\n<details>\n<summary>The planner did not see 2 paths of this change; execute and judge read the whole diff\.<\/summary>\n\n/)
+    expect(comment).toMatch(/## Planner diff\n\n<details>\n<summary>The planner and verifier did not see 2 paths of this change\.<\/summary>\n\n/)
     expect(comment).toMatch(/\n<\/details>$/m)
     expect(comment).toContain('`*/pnpm-lock.yaml`')
     expect(comment).toContain('`packages/cli/test/a.test.ts`')
     expect(comment).toContain('2 paths')
-    expect(comment).toMatch(/execute and judge read the whole diff/)
+    expect(comment).toContain('The full diff remains in the QA inputs.')
   } finally {
     delete process.env.QARE_TEST_TOKEN
   }
