@@ -14,7 +14,7 @@ import {
 } from './locator.js'
 import { makeFlowRecorder, type FlowRecorder, type FlowRecordingOpts } from './flow-recording.js'
 import { DEFAULT_CHECK_TIMEOUT_MS, runCommandCheck } from './run.js'
-import { SNAPSHOT_SCHEMA_VERSION, nameFindings, trimToSubtree, type SnapshotNode } from './snapshot.js'
+import { SNAPSHOT_SCHEMA_VERSION, assertionRows, nameFindings, trimToSubtree, type SnapshotNode } from './snapshot.js'
 import { totpCode, totpWindow, windowRemaining } from './totp.js'
 
 /**
@@ -202,8 +202,9 @@ export interface FlowPage {
   type(element: FlowElement, value: string): Promise<void>
   choose(element: FlowElement, value: string): Promise<void>
   waitFor(element: FlowElement): Promise<void>
-  assertText(text: string): Promise<void>
-  assertElement(element: FlowElement): Promise<void>
+  /** A polling driver can report its first negative read before checking again. */
+  assertText(text: string, onFirstMiss?: () => void): Promise<void>
+  assertElement(element: FlowElement, onFirstMiss?: () => void): Promise<void>
   screenshot(path: string, capture?: FlowCaptureOpts): Promise<void>
   /**
    * Whether the driver blacks out the elements a capture is asked to conceal
@@ -906,7 +907,7 @@ export async function runFlowCheck(opts: FlowCheckOpts): Promise<FlowCheckResult
   // the subtree the assertion touched is written to the evidence (#82), so the
   // same criterion yields comparable snapshots across clients. A control in
   // that subtree with no accessible name is a named finding, not a silent pass.
-  const snapshotAt = async (index: number, trim?: string): Promise<void> => {
+  const snapshotAt = async (index: number, trim?: string, waiting?: SnapshotNode): Promise<void> => {
     if (stopped()) return
     if (page.snapshot === undefined) {
       log.push('snapshot not taken: the driver exposes no accessibility snapshot')
@@ -914,12 +915,14 @@ export async function runFlowCheck(opts: FlowCheckOpts): Promise<FlowCheckResult
     }
     try {
       const full = await page.snapshot()
+      const tableRows = trim ? assertionRows(full, trim, waiting) : []
       const trimmed = trim === undefined ? full : trimToSubtree(full, trim)
       const findings = nameFindings(trimmed)
       const name = `assert-${index}.json`
       const record = {
         schemaVersion: SNAPSHOT_SCHEMA_VERSION,
         ...(trim === undefined ? {} : { assertedText: trim }),
+        ...(tableRows.length === 0 ? {} : { tableRows }),
         snapshot: trimmed,
         findings,
       }
@@ -1014,13 +1017,27 @@ export async function runFlowCheck(opts: FlowCheckOpts): Promise<FlowCheckResult
         await page.waitFor(current.element)
         break
       case 'assertText':
-        await page.assertText(current.text)
-        await snapshotAt(index, current.text)
+      case 'assertElement': {
+        // A driver that polls can show what was visible while it waited.
+        // A missing snapshot never supplies a previous state (#587).
+        let missed = false
+        let waiting: SnapshotNode | undefined
+        const onFirstMiss = (): void => {
+          missed = true
+          log.push(`action ${index}: not visible on the first read, waiting`)
+          // Observe alongside the poll. A slow read must neither extend the
+          // deadline nor supply an earlier state after the assertion settles.
+          if (page.snapshot !== undefined) {
+            void page.snapshot().then((observed) => { waiting = observed }, () => { /* optional observation unavailable */ })
+          }
+        }
+        if (current.action === 'assertText') await page.assertText(current.text, onFirstMiss)
+        else await page.assertElement(current.element, onFirstMiss)
+        const text = current.action === 'assertText' ? current.text : 'name' in current.element ? current.element.name : undefined
+        await snapshotAt(index, text, waiting)
+        if (missed) return `${describeAction(current, index)} (appeared without another driver action)`
         break
-      case 'assertElement':
-        await page.assertElement(current.element)
-        await snapshotAt(index, 'name' in current.element ? current.element.name : undefined)
-        break
+      }
       case 'assertUrl': {
         // The driver only reports where the page is; whether that is where
         // the plan says is decided here, in code (#430). A redirect is waited

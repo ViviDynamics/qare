@@ -447,7 +447,7 @@ export async function makePlaywrightFlowSession(
   // bounded, so what never appears still fails.
   const assertTimeoutMs = opts.assertTimeoutMs ?? DEFAULT_ASSERT_TIMEOUT_MS
   const pollIntervalMs = opts.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS
-  const becomesVisible = async (locator: { isVisible: () => Promise<boolean> }): Promise<boolean> => {
+  const becomesVisible = async (locator: { isVisible: () => Promise<boolean> }, onFirstMiss?: () => void): Promise<boolean> => {
     const deadline = Date.now() + assertTimeoutMs
     for (;;) {
       let visible: boolean
@@ -460,6 +460,8 @@ export async function makePlaywrightFlowSession(
       }
       if (visible) return true
       if (Date.now() >= deadline) return false
+      onFirstMiss?.()
+      onFirstMiss = undefined
       await new Promise((resolve) => setTimeout(resolve, pollIntervalMs))
     }
   }
@@ -487,23 +489,23 @@ export async function makePlaywrightFlowSession(
       // Several elements may answer a reference: the wait is for the first that shows (#244).
       await firstVisible(resolveFlowElement(started.page, element)).waitFor({ state: 'visible' })
     },
-    assertText: async (text) => {
+    assertText: async (text, onFirstMiss) => {
       const started = await start()
       // The text holds with its letter case as written (#536).
-      if (!(await becomesVisible(firstVisible(started.page.getByText(textPattern(text)))))) {
+      if (!(await becomesVisible(firstVisible(started.page.getByText(textPattern(text))), onFirstMiss))) {
         const failed = `assert failed: the text ${JSON.stringify(text)} is not visible`
         const shown = await otherCaseShown(started.page, text)
         throw shown === undefined ? new Error(failed) : new FlowTextAssertError(`${failed}: ${shown}`)
       }
     },
-    assertElement: async (element) => {
+    assertElement: async (element, onFirstMiss) => {
       const started = await start()
       // A reference names an element by role and name, and a name matches
       // as part of a longer one: when several elements answer, the assertion
       // holds if one of them is visible, as a text assertion does. Read
       // strictly, a second match (a banner the site shows some visitors) was
       // an error, and the error read as the element missing (#236).
-      if (!(await becomesVisible(firstVisible(resolveFlowElement(started.page, element))))) {
+      if (!(await becomesVisible(firstVisible(resolveFlowElement(started.page, element)), onFirstMiss))) {
         throw new Error(`assert failed: the element is not visible`)
       }
     },

@@ -1,6 +1,9 @@
+import { mkdtemp, readFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { expect, test, vi } from 'vitest'
 import { attemptOf, BROWSER_FLOW_DRIVER, makePlaywrightFlowSession, markInPage, runAxeInPage, textPattern, unmarkInPage } from '../src/flow-playwright.js'
-import { FlowAssertUndecidedError, FlowTextAssertError } from '../src/flow.js'
+import { FlowAssertUndecidedError, FlowTextAssertError, runFlowCheck } from '../src/flow.js'
 import { failureOf, TEXT_CASES } from './text-case.js'
 
 const NOT_INSTALLED_MESSAGE =
@@ -11,7 +14,7 @@ const TRACE_PATH = '/tmp/qare-flow-trace.zip'
 
 function fakeChromium(
   events: string[],
-  opts: { visible?: boolean; visibleAfterReads?: number; ambiguous?: boolean; unreadable?: boolean; hiddenFirst?: boolean; subresources?: string[]; sockets?: string[]; texts?: string[] } = {},
+  opts: { snapshot?: (reads: number) => string | Promise<string>; visible?: boolean; visibleAfterReads?: number; ambiguous?: boolean; unreadable?: boolean; hiddenFirst?: boolean; subresources?: string[]; sockets?: string[]; texts?: string[] } = {},
 ) {
   let reads = 0
   const onSocket: Array<(socket: { url: () => string }) => void> = []
@@ -103,6 +106,7 @@ function fakeChromium(
                 locator(`${role}=${options.name}`),
               getByTestId: (testId: string) => locator(`testId=${testId}`),
               getByText,
+              ariaSnapshot: async () => opts.snapshot?.(reads) ?? '',
               screenshot: async (opts: { path: string }) => events.push(`screenshot ${opts.path}`),
               }
               for (const handler of onPage) handler(page)
@@ -824,4 +828,112 @@ test('the browser has a platform log too: console messages, page errors, a crash
   const entries = session.platformLog()
   expect(entries.map((entry) => entry.line)).toEqual(session.console())
   for (const entry of entries) expect(entry.at).toBeGreaterThan(0)
+})
+
+// The page updates its own table. The only user action after opening it
+// is the click that queues the work. The same flow must fail if it stalls.
+function exportTable(status: string, duplicate = false): string {
+  const row = `    - row "Export 4 ${status}":
+      - cell "Export 4"
+      - cell "${status}"
+      - cell "${status === 'Ready' ? '8 items' : 'sweep-me'}"`
+  return `- table:
+  - rowgroup:
+    - row "Job Status Count":
+      - columnheader "Job"
+      - columnheader "Status"
+      - columnheader "Count"
+  - rowgroup:
+    - row "Another job":
+      - cell "unrelated"
+${row}${duplicate ? '\n' + row : ''}`
+}
+
+async function exportFlow(visibleAfterReads: number, snapshot: (reads: number) => string | Promise<string>) {
+  const events: string[] = []
+  const dir = await mkdtemp(join(tmpdir(), 'qare-worker-'))
+  const session = await makePlaywrightFlowSession({
+    loadPlaywright: async () => ({ chromium: fakeChromium(events, { visibleAfterReads, snapshot }) }) as never,
+    assertTimeoutMs: visibleAfterReads === Infinity ? 30 : 2000,
+    pollIntervalMs: 2,
+  })
+  try {
+    const result = await runFlowCheck({
+      outDir: dir,
+      page: session.page,
+      redactLog: (line) => line.replaceAll('sweep-me', '[redacted]'),
+      actions: [
+        { action: 'open', url: APP_URL },
+        { action: 'click', element: { role: 'button', name: 'Start job' } },
+        { action: 'assertText', text: 'Ready' },
+      ],
+    })
+    const log = await readFile(join(dir, 'actions.log'), 'utf8')
+    const evidence = await readFile(join(dir, 'assert-2.json'), 'utf8')
+    return { result, log, evidence, record: JSON.parse(evidence), events }
+  } finally {
+    await session.dispose()
+  }
+}
+
+test('a delayed text records the earlier row and the final row with its column headers', async () => {
+  const snapshots: number[] = []
+  const run = await exportFlow(3, (reads) => {
+    snapshots.push(reads)
+    return exportTable(reads > 3 ? 'Ready' : 'Queued')
+  })
+  expect(run.result.outcome).toBe('passed')
+  expect(run.events.filter((event) => /^(open|click) /.test(event))).toEqual([`open ${APP_URL}`, 'click button=Start job'])
+  expect(snapshots).toEqual([1, 4])
+  expect(run.log).toContain('not visible on the first read')
+  expect(run.log).toContain('without another driver action')
+  expect(run.record.tableRows).toEqual([{
+    table: 'document/table',
+    headers: ['Job', 'Status', 'Count'],
+    whileWaiting: ['Export 4', 'Queued', '[redacted]'],
+    cells: ['Export 4', 'Ready', '8 items'],
+  }])
+  expect(run.evidence).not.toContain('sweep-me')
+  expect(run.evidence).not.toContain('unrelated')
+})
+
+test('a stalled update fails and never claims the text appeared', async () => {
+  const run = await exportFlow(Infinity, () => exportTable('Queued'))
+  expect(run.result.outcome).toBe('failed')
+  expect(run.log).not.toContain('without another driver action')
+  expect(run.evidence).toContain('Queued')
+})
+
+test('an already visible result has column context but no earlier state', async () => {
+  const run = await exportFlow(0, () => exportTable('Ready'))
+  expect(run.result.outcome).toBe('passed')
+  expect(run.log).not.toContain('not visible on the first read')
+  expect(run.record.tableRows[0].headers).toEqual(['Job', 'Status', 'Count'])
+  expect(run.evidence).not.toContain('whileWaiting')
+})
+
+test('a duplicate row key or a missing early snapshot cannot supply an earlier state', async () => {
+  for (const earlier of [() => exportTable('Queued', true), () => { throw new Error('snapshot unavailable') }]) {
+    const run = await exportFlow(1, (reads) => reads === 1 ? earlier() : exportTable('Ready'))
+    expect(run.result.outcome).toBe('passed')
+    expect(run.record.tableRows[0].cells).toEqual(['Export 4', 'Ready', '8 items'])
+    expect(run.evidence).not.toContain('whileWaiting')
+  }
+})
+
+test('a slow optional observation cannot stall the assertion or supply a late earlier state', async () => {
+  let finish!: () => void
+  const pending = new Promise<string>((resolve) => { finish = () => resolve(exportTable('Queued')) })
+  const readsSeen: number[] = []
+  try {
+    const run = await exportFlow(1, (reads) => {
+      readsSeen.push(reads)
+      return reads === 1 ? pending : exportTable('Ready')
+    })
+    expect(readsSeen).toEqual([1, 2])
+    expect(run.result.outcome).toBe('passed')
+    expect(run.evidence).not.toContain('whileWaiting')
+  } finally {
+    finish()
+  }
 })

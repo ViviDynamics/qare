@@ -1280,6 +1280,9 @@ function prompt(inputs: PlanInputs, correction?: string): string {
           'assertText asserts a visible text holds the planned text with its letter case as written, as part of a longer text and with white space',
           'normalized: "Ready" holds on a cell "Ready" and on "Ready to download", and "Ready" does not hold on "when it is ready.". Write the text',
           'with the letter case the criterion quotes, or, unquoted, the case the page shows it in.',
+          'When a result should appear automatically without another click, assert the final text directly after the triggering action.',
+          'The assertion waits for it. Do not add a waitFor that hides the initial state, and do not reopen the page or click to refresh it.',
+          'When the criterion names a table column, check its heading and its value in the intended row.',
           'assertElement asserts an element is visible: {"action":"assertElement","element":{...}}. capture takes a screenshot:',
           '{"action":"capture"}.',
           ...(flowActionKinds.includes('assertUrl')

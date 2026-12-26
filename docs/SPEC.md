@@ -1901,6 +1901,17 @@ driver, at load time and again before a run boots. The judge reads the same
 driver-independent results either way, so swapping the browser for another
 driver that declares the same actions changes nothing in a plan.
 
+For an automatic update, plan the final assertion directly after the
+triggering action. The browser logs the first miss of a text or element
+assertion and whether the result appeared during polling without another
+driver action (#587). It never clicks or refreshes to get that result.
+For simple tables, the assertion JSON includes matching rows and column
+headings. A `whileWaiting` row comes from an optional accessibility snapshot
+that completed during the wait. It requires the same table path, identical
+headers and a unique first cell on both reads. Missing or ambiguous
+observations supply no earlier state. Both reads use the same redaction
+as the rest of the assertion evidence.
+
 An assertion decides from what the page settles to, not from one read of it
 (#236). The browser and Electron drivers wait up to five seconds for the text
 or the element to become visible before the assertion fails, so a page that is
