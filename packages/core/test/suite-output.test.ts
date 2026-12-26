@@ -470,3 +470,23 @@ test('a long observation between short lines is not dropped when it fits the com
   expect(tail).toContain('final observation')
   expect((head.match(/a{100,}/)?.[0].length ?? 0) + (tail.match(/a{100,}/)?.[0].length ?? 0)).toBe(27000)
 })
+
+test('a middle excerpt keeps a complete observation that falls between the opening and summary', async () => {
+  const script = [
+    "process.stdout.write('start\\n' + 'a'.repeat(99).concat('\\n').repeat(170))",
+    "process.stdout.write('saved private-fixture for the owner\\n')",
+    "process.stdout.write('b'.repeat(99).concat('\\n').repeat(170) + 'summary\\n')",
+  ].join('\n')
+  const job = await suiteJob(script, { values: ['private-fixture'] })
+  const { result } = await runJob(job, BOOT)
+  const reports = result.criteria[0]!.evidence.filter((path) => path.includes('/stdout.'))
+  expect(reports.map((path) => path.split('/').pop())).toEqual(['stdout.txt', 'stdout.head.txt', 'stdout.middle.txt', 'stdout.tail.txt'])
+  const read = (file: string) => readFile(checkFile(job, file), 'utf8')
+  const head = await read('stdout.head.txt')
+  const middle = await read('stdout.middle.txt')
+  const tail = await read('stdout.tail.txt')
+  expect(head).not.toContain('bytes omitted')
+  expect(middle).toContain('saved [redacted] for the owner')
+  expect(Buffer.byteLength(middle)).toBeLessThanOrEqual(SUITE_TAIL_BYTES)
+  expect(head.slice(0, head.lastIndexOf('[')) + middle + tail.slice(tail.indexOf('\n') + 1)).toBe(await read('stdout.txt'))
+})

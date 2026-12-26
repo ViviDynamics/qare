@@ -8,7 +8,7 @@ Give the verifier the start and end of long test reports, let callers retain sel
 
 ## Assumptions
 
-- The saved suite stream is authoritative. Its existing capture limit still applies. Give each end up to 16 KiB after redaction and label any gap.
+- The saved suite stream is authoritative. Its existing capture limit still applies. Give each end up to 16 KiB after redaction. Keep a middle that fits in one more excerpt and label any gap.
 - An include can relax only a default lockfile exclusion. Explicit exclusions take priority.
 - Only a driver observation can show a state change. The evidence must distinguish an initially visible result from a result that appeared later. The driver never refreshes the page to make an assertion pass.
 

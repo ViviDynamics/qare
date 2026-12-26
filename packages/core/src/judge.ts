@@ -271,7 +271,7 @@ export function verifyBatchSize(env: Record<string, string | undefined> = proces
 }
 
 /**
- * A long suite stream has bounded head and tail files (#587). Keep both
+ * A long suite stream has bounded excerpts (#587). Keep those
  * instead of the complete stream. Older runs have just the tail (#275).
  * A short stream has no tail and is always read whole.
  */
@@ -315,7 +315,7 @@ const VERIFIER_INSTRUCTIONS = [
   'Report PROBLEMS ONLY: a finding names a criterion whose evidence does not actually show what the criterion says, or that the diff shows is not met. Report gaps against the criterion, never style.',
   'Say which kind of problem it is. kind "contradicted": an evidence file, or the diff, shows the criterion is NOT met; name that file (or "diff") in "evidence". It downgrades the criterion to failed. Omit kind when the evidence simply does not show the criterion, for example a check that looked for a name where the criterion states a relationship: that downgrades the criterion to unverified. Doubt about a check is never "contradicted".',
   'Findings naming criteria you were not given are dropped: your output can never upgrade a verdict or create a criterion.',
-  'For a long suite report read both the head and the tail when present. A gap between them is not evidence of what happened there. If the required observation is missing, report the gap.',
+  'For a long suite report read every available excerpt (head, middle and tail). A gap between them is not evidence of what happened there. If the required observation is missing, report the gap.',
   'When a criterion was proven by a filtered test command, check that the evidence shows the filter actually selecting tests: a report whose filter selected nothing, or the whole suite, exercised the criterion only by accident. Say so with kind "unexercised".',
   'For a criterion about order or position (first, second, sorted, newest first), evidence that each item is present shows nothing about where it sits: unless an assertOrder in the action log held the items in order, that is evidence too thin to show the criterion, so omit kind.',
   // #503: what a flow that does less than its criterion names leaves unshown.

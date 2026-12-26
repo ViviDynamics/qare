@@ -3819,9 +3819,11 @@ async function runFlowCheckJob(
     for (const stream of ['stdout', 'stderr'] as const) {
       const parts = suiteExcerpts(swept[stream], `${stream}.txt`)
       if (parts === undefined) continue
-      for (const part of ['head', 'tail'] as const) {
+      for (const part of ['head', 'middle', 'tail'] as const) {
+        const content = parts[part]
+        if (content === undefined) continue
         const name = `${stream}.${part}.txt`
-        await writeFile(join(dir, name), parts[part])
+        await writeFile(join(dir, name), content)
         excerpts.push(name)
       }
     }
@@ -5124,15 +5126,16 @@ function suiteStream(text: string, truncated: boolean | undefined): string {
   return `[the start was dropped: only the last 1 MiB is kept]\n${kept}`
 }
 
-/** Bytes of swept text per end of a long suite stream (#275, #587). */
+/** Bytes of swept text per excerpt of a long suite stream (#275, #587). */
 export const SUITE_TAIL_BYTES = 16 * 1024
 
 /**
- * Keep the opening observations as well as the summary. The two files
- * meet on a line boundary when possible. A report with a single very long
- * line (such as compact XML) still has two readable, labelled fragments.
+ * Prefer a whole report in two or three bounded reads. For larger reports
+ * keep the opening observations and the summary with a measured gap.
+ * Cut at line boundaries when possible. A report with a single very long
+ * line (such as compact XML) still has readable, labelled fragments.
  */
-function suiteExcerpts(saved: string, name: string): { head: string; tail: string } | undefined {
+function suiteExcerpts(saved: string, name: string): { head: string; middle?: string; tail: string } | undefined {
   const bytes = Buffer.from(saved, 'utf8')
   if (bytes.length <= SUITE_TAIL_BYTES) return undefined
   let start = bytes.length - SUITE_TAIL_BYTES
@@ -5141,8 +5144,8 @@ function suiteExcerpts(saved: string, name: string): { head: string; tail: strin
   const boundary = bytes[start - 1] === 10 || (bytes[start - 1] === 13 && bytes[start] !== 10)
   const line = /\r\n|\n|\r/.exec(suffix)
   const skip = boundary || line === null ? 0 : line.index + line[0].length
-  const fitsBoth = bytes.length <= 2 * SUITE_TAIL_BYTES
-  const splitLine = skip === suffix.length || (fitsBoth && start + Buffer.byteLength(suffix.slice(0, skip)) > SUITE_TAIL_BYTES)
+  const beforeTail = Math.ceil(bytes.length / SUITE_TAIL_BYTES) - 1
+  const splitLine = skip === suffix.length || (beforeTail <= 2 && start + Buffer.byteLength(suffix.slice(0, skip)) > beforeTail * SUITE_TAIL_BYTES)
   const tail = splitLine ? suffix : suffix.slice(skip)
   const tailPartial = !boundary && tail === suffix
   const tailStart = bytes.length - Buffer.byteLength(tail)
@@ -5151,13 +5154,17 @@ function suiteExcerpts(saved: string, name: string): { head: string; tail: strin
   while (((bytes[end] as number) & 0xc0) === 0x80) end -= 1
   const prefix = bytes.subarray(0, end).toString('utf8')
   const lastBreak = Math.max(prefix.lastIndexOf('\n'), prefix.lastIndexOf('\r'))
-  const head = !fitsBoth && lastBreak >= 0 ? prefix.slice(0, lastBreak + 1) : prefix
-  const omitted = tailStart - Buffer.byteLength(head)
-  const gap = omitted === 0 ? 'continues' : `${omitted} bytes omitted`
+  const lines = lastBreak < 0 ? prefix : prefix.slice(0, lastBreak + 1)
+  const head = end === tailStart || (beforeTail <= 2 && tailStart - Buffer.byteLength(lines) > SUITE_TAIL_BYTES) ? prefix : lines
+  const headEnd = Buffer.byteLength(head)
+  const between = tailStart - headEnd
+  const middle = between > 0 && between <= SUITE_TAIL_BYTES ? bytes.subarray(headEnd, tailStart).toString('utf8') : undefined
+  const gap = between === 0 ? 'continues' : middle === undefined ? `${between} bytes omitted` : 'continues in the middle excerpt'
   const headNote = /[\r\n]$/.test(head) ? '' : '\n[partial line]\n'
   const tailNote = tailPartial ? 'partial line at the start' : 'the end of a test run is where its result is'
   return {
     head: `${head}${headNote}[${name}: ${gap} before the tail]\n`,
+    middle,
     tail: `[the last ${SUITE_TAIL_BYTES / 1024} KiB of ${name}, which is ${bytes.length} bytes: ${tailNote}]\n${tail}`,
   }
 }
