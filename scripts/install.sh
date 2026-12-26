@@ -23,6 +23,10 @@ qare() {
 
 printf 'Setting up QAre %s in %s\n' "$release" "$root"
 qare init "$@"
+# The skill can be installed before the project has a QA profile.
+for arg do
+  if [ "$arg" = --author-only ]; then exit 0; fi
+done
 qare readiness
 cat <<'NEXT'
 

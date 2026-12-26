@@ -1,0 +1,111 @@
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { criteriaFromIssue, criteriaFromPullRequest } from '@qare/core'
+import { afterEach, beforeEach, expect, test } from 'vitest'
+import { main } from '../src/index.js'
+
+const agent = '.agents/skills/qare-author/SKILL.md'
+const claude = '.claude/skills/qare-author/SKILL.md'
+let root: string
+let repo: string
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'qare-author-'))
+  repo = join(root, 'project')
+  await mkdir(repo)
+})
+afterEach(async () => { await rm(root, { recursive: true, force: true }) })
+
+async function init(...flags: string[]) {
+  let out = ''
+  let err = ''
+  const code = await main(['init', repo, ...flags], { write: s => { out += s } }, { write: s => { err += s } })
+  return { code, out, err }
+}
+
+const target = ['--target', ['https:', '', 'example.test'].join('/')]
+const read = (path: string) => readFile(join(repo, path), 'utf8')
+
+test('install is opt-in during init and adds the same skill for Codex, OpenCode and Claude Code', async () => {
+  expect(await init(...target)).toMatchObject({ code: 0, err: '' })
+  expect(await readdir(repo)).not.toContain('.agents')
+  expect(await readdir(repo)).not.toContain('.claude')
+  const workflow = await read('.github/workflows/qare.yml')
+  expect(await init('--author-skill', ...target)).toMatchObject({ code: 0, err: '' })
+  expect(await read('.github/workflows/qare.yml')).toEqual(workflow)
+  expect(await read(agent)).toMatch(/^---\nname: qare-author\ndescription: /)
+  expect(await read(claude)).toEqual(await read(agent))
+})
+
+test('install on a new project adds the skill alongside the generated profile and workflow', async () => {
+  expect(await init(...target, '--author-skill')).toMatchObject({ code: 0, err: '' })
+  expect(await read('.qa/config.yml')).toContain('example.test')
+  expect(await read('.github/workflows/qare.yml')).toContain('pipeline.yml')
+  expect(await read(claude)).toEqual(await read(agent))
+})
+
+test('install with --author-only works without an app and leaves only skill directories', async () => {
+  const result = await init('--author-only')
+  expect(result).toMatchObject({ code: 0, err: '' })
+  expect(result.out).toContain('qare-author')
+  expect((await readdir(repo)).sort()).toEqual(['.agents', '.claude'])
+  expect(await read(claude)).toEqual(await read(agent))
+})
+
+test('install rejects unrelated options in skill-only mode', async () => {
+  for (const flags of [target, ['--author-skill'], ['--file-issues', 'owner/repo']]) {
+    expect(await init('--author-only', ...flags)).toMatchObject({ code: 4, err: expect.stringContaining('--author-only') })
+  }
+  expect(await readdir(repo)).toEqual([])
+})
+
+test('safety on reinstall keeps identical skills and never overwrites a local edit', async () => {
+  expect((await init('--author-only')).code).toBe(0)
+  expect((await init('--author-only')).out).not.toContain('wrote ')
+  await writeFile(join(repo, claude), 'team instructions')
+  await rm(join(repo, '.agents'), { recursive: true })
+  expect(await init('--author-skill', ...target)).toMatchObject({ code: 4, err: expect.stringContaining(claude) })
+  expect(await read(claude)).toBe('team instructions')
+  expect(await readdir(repo)).toEqual(['.claude'])
+})
+
+test('safety refuses a dangling link without creating its target', async () => {
+  await mkdir(dirname(join(repo, agent)), { recursive: true })
+  const missing = join(root, 'missing')
+  await symlink(missing, join(repo, agent), 'file')
+  expect(await init('--author-only')).toMatchObject({ code: 4, err: expect.stringContaining(agent) })
+  expect(await readdir(root)).toEqual(['project'])
+  expect(await readdir(repo)).toEqual(['.agents'])
+})
+
+test('safety accepts a shared Claude skills directory pointing at the project agent skills', async () => {
+  await mkdir(join(repo, '.claude'))
+  await symlink('../.agents/skills', join(repo, '.claude/skills'), 'dir')
+  expect((await init('--author-only')).code).toBe(0)
+  expect(await read(claude)).toEqual(await read(agent))
+})
+
+test.each(['.agents', '.claude/skills', dirname(agent), dirname(claude), agent, claude])(
+  'safety refuses a link at %s before writing either skill',
+  async path => {
+    const outside = join(root, 'outside')
+    await mkdir(outside)
+    await mkdir(dirname(join(repo, path)), { recursive: true })
+    await symlink(outside, join(repo, path), 'dir')
+    expect(await init('--author-only')).toMatchObject({ code: 4, err: expect.stringContaining(path) })
+    expect(await readdir(outside)).toEqual([])
+    if (path.startsWith('.claude')) expect(await readdir(repo)).toEqual(['.claude'])
+  },
+)
+
+test('example collects only the intended behavior from a PR or issue, excluding evidence notes', async () => {
+  expect((await init('--author-only')).code).toBe(0)
+  const skill = await read(agent)
+  const example = skill.split('```markdown\n')[1]?.split('```')[0] ?? ''
+  expect(example).toContain('## Evidence')
+  for (const collect of [criteriaFromIssue, criteriaFromPullRequest]) {
+    expect(collect(example).map(c => c.text)).toEqual([
+      'When a member stops a timer after 90 minutes, the draft list shows one new entry for 1 h 30 min.',
+    ])
+  }
+})

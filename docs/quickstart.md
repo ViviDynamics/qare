@@ -67,8 +67,8 @@ from, every package index included, under `outbound.hosts` in
 
 ## 3. Tell qare what to verify
 
-Commit `.qa/` and the workflow. In the pull request description, give
-each observable behavior its own bullet under this heading.
+For [agent help](writing-criteria.md#draft-with-a-coding-agent), add `--author-skill` to setup.
+Commit the profile and workflow. Give each behavior one bullet in the PR description.
 
 ```markdown
 ## Acceptance criteria

@@ -2909,6 +2909,13 @@ writes `.qa/` and the workflow that calls the pipeline
 ([pipeline.md](./pipeline.md)), and never overwrites: an existing `.qa/` or
 caller workflow is left alone, and init prints what it would have written.
 
+With `--author-skill`, init also installs the optional
+[qare-author skill](writing-criteria.md#draft-with-a-coding-agent) in the
+project's agent directories. `qare init [path] --author-only` installs just
+that skill, without scanning the app, generating a profile or calling GitHub.
+It accepts no setup options. Both modes check for conflicting files before
+writing. Neither changes existing skills.
+
 - A repository with a compose file gets a profile that boots it: the compose
   file, the service that is the application (the one built from the
   repository, or `--service <name>`), the health URL its healthcheck gives on

@@ -5,6 +5,7 @@ import { promisify } from 'node:util'
 import { GitHubClient, GitHubStubIssuePoster } from '@qare/action'
 import { INIT_WORKFLOW_PATH, planInit, readinessInventory, stubIssueDraft, stubIssueMarker } from '@qare/core'
 import type { InitFile, StubIssueDraft } from '@qare/core'
+import { planAuthorSkill } from './author-skill.js'
 
 interface Writer {
   write(chunk: string): void
@@ -20,7 +21,7 @@ export interface InitDeps {
   poster?: (repository: string) => InitIssuePoster
 }
 
-const USAGE = 'qare init [path] [--target <url>] [--health <path>] [--service <name>] [--model <name>] [--file-issues <owner/name>]'
+const USAGE = 'qare init [path] [--target <url>] [--health <path>] [--service <name>] [--model <name>] [--file-issues <owner/name>] [--author-skill | --author-only]'
 const VALUE_FLAGS = ['--target', '--health', '--service', '--model', '--file-issues']
 
 const HELP = `${USAGE}
@@ -34,6 +35,8 @@ const HELP = `${USAGE}
   --health <path>             the path the health check asks for, which must answer 200
   --service <name>            the compose service that is the application (a compose boot)
   --model <name>              the model the pipeline asks (the workflow's nare-model)
+  --author-skill              also install qare-author for Codex, Claude Code and OpenCode
+  --author-only               install just qare-author, without setup or GitHub access
   --file-issues <owner/name>  file an issue for every missing stub (needs GITHUB_TOKEN or GH_TOKEN)
 `
 
@@ -81,12 +84,18 @@ function show(file: InitFile, out: Writer): void {
 export async function initCommand(argv: string[], out: Writer, err: Writer, deps: InitDeps = {}): Promise<number> {
   try {
     const flags: Record<string, string> = {}
+    let author: string | undefined
     let path: string | undefined
     for (let i = 0; i < argv.length; i += 1) {
       const arg = argv[i] as string
       if (arg === '--help' || arg === '-h') {
         out.write(HELP)
         return 0
+      }
+      if (arg === '--author-skill' || arg === '--author-only') {
+        if (author) throw new Error('choose one of --author-skill or --author-only')
+        author = arg
+        continue
       }
       if (VALUE_FLAGS.includes(arg)) {
         const value = argv[i + 1]
@@ -101,7 +110,20 @@ export async function initCommand(argv: string[], out: Writer, err: Writer, deps
     }
     const repo = path === undefined ? process.cwd() : resolve(path)
 
-    // Everything that can refuse does so before the first file is written.
+    if (author === '--author-only' && Object.keys(flags).length > 0)
+      throw new Error('--author-only accepts a project path and no setup options')
+    const install = async () => {
+      const files = await planAuthorSkill(repo)
+      for (const file of files) await writeNew(repo, file, out)
+      if (files.length === 0) out.write('kept qare-author (already installed)\n')
+      out.write('Ask your coding agent to use qare-author to draft acceptance criteria for this change. Review the wording and destination before saving.\n')
+    }
+    if (author === '--author-only') {
+      await install()
+      return 0
+    }
+
+    // Validate the setup options and the repository before writing any files.
     const repository = flags['--file-issues']
     if (repository !== undefined && !/^[^/\s]+\/[^/\s]+$/.test(repository))
       throw new Error(`--file-issues takes the repository as owner/name, not ${JSON.stringify(repository)}`)
@@ -115,6 +137,7 @@ export async function initCommand(argv: string[], out: Writer, err: Writer, deps
       ...(branch === undefined ? {} : { defaultBranch: branch }),
     })
 
+    if (author === '--author-skill') await install()
     if (plan.kind === 'client') {
       // A client profile is written by hand (#75): there is nothing init
       // would have written in its place.
