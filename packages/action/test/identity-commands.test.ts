@@ -306,3 +306,31 @@ test('report-failure asks again as the identity when the run\'s own token may no
   const jobs = fake.calls.filter((call) => call.path.includes('/actions/runs/'))
   expect(jobs.map((call) => call.authorization)).toEqual([`Bearer ${FAKE_TOKEN}`, `Bearer ${PAT}`])
 })
+
+test('a skipped PR gets a reviewable draft for the affected area without quoting untrusted text or issuing a verdict', async () => {
+  const body = 'Closes #47\n@someone private title'
+  configure({ ...ACTIONS, QARE_PR_BODY: body })
+  fake.pullRecords.set(12, {
+    title: 'private', body, headSha: SHA, merged: false, reviews: [],
+    files: ['app/controllers/sessions_controller.rb', 'notes/@someone/secret.md'],
+  })
+  expect(await skip()).toBe(0)
+  const notice = evidenceComments()[0]?.body
+  expect(notice).toContain('linked issue')
+  expect(notice).toContain('Draft for review')
+  expect(notice).toContain('invalid credentials')
+  expect(notice).toContain('no verdict')
+  expect(notice).not.toMatch(/@someone|private|secret|controller|qare checked/)
+  expect(fake.checkRuns).toHaveLength(0)
+  expect(fake.pullRecords.get(12)?.body).toBe(body)
+})
+
+test('skip suggestions distinguish an empty description from a dependency change with no criteria', async () => {
+  configure({ ...ACTIONS, QARE_PR_BODY: '' })
+  fake.pullRecords.set(12, { title: 'test', body: null, headSha: SHA, merged: false, files: ['Gemfile.lock'], reviews: [] })
+  expect(await skip()).toBe(0)
+  expect(evidenceComments()[0]?.body).toContain('description is empty')
+  expect(evidenceComments()[0]?.body).toContain('lockfile')
+  expect(evidenceComments()[0]?.body).toContain('## Acceptance criteria')
+  expect(fake.checkRuns).toHaveLength(0)
+})
