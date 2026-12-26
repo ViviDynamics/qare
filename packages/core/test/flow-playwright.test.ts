@@ -830,8 +830,9 @@ test('the browser has a platform log too: console messages, page errors, a crash
   for (const entry of entries) expect(entry.at).toBeGreaterThan(0)
 })
 
-// The page updates its own table. The only user action after opening it
-// is the click that queues the work. The same flow must fail if it stalls.
+// These driver doubles cover polling and ambiguous rows. The real Chromium
+// replay, including actions.log and the control with automatic updates off,
+// runs in the web image with node -- .qa/checks/automatic-update.mjs.
 function exportTable(status: string, duplicate = false): string {
   const row = `    - row "Export 4 ${status}":
       - cell "Export 4"

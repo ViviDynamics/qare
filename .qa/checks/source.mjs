@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { createRequire, registerHooks, stripTypeScriptTypes } from 'node:module'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { registerHooks, stripTypeScriptTypes } from 'node:module'
+import { fileURLToPath } from 'node:url'
 
 // Execute the checkout's source, never the image's compiled qare. Node's
 // transformer handles parameter properties too; strip-only mode cannot.
@@ -14,11 +14,12 @@ registerHooks({
     try {
       return next(specifier, context)
     } catch (error) {
-      // The raw checkout has no dependencies. YAML is a production dependency
-      // the published image already ships; no test runner or install is needed.
-      if (specifier !== 'yaml' || error.code !== 'ERR_MODULE_NOT_FOUND') throw error
-      const yaml = createRequire('/opt/qare/lib/packages/core/package.json').resolve('yaml')
-      return next(pathToFileURL(yaml).href, context)
+      // A raw checkout has no node_modules. Resolve only these dependencies
+      // from core, preserving the import condition for Playwright's ESM entry.
+      if (!['yaml', 'playwright-core'].includes(specifier) || error.code !== 'ERR_MODULE_NOT_FOUND') throw error
+      const local = new URL('../node_modules/', source)
+      const parentURL = existsSync(local) ? new URL('../package.json', source).href : 'file:///opt/qare/lib/packages/core/package.json'
+      return next(specifier, { ...context, parentURL })
     }
   },
   load(url, context, next) {

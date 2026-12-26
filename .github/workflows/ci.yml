@@ -240,6 +240,11 @@ jobs:
         run: docker build -f images/core/Dockerfile -t qare-core:ci .
       - name: Build the web flavour from it
         run: docker build -f images/web/Dockerfile --build-arg QARE_IMAGE=qare-core:ci -t qare-web:ci .
+      - name: Check a queued row in Chromium with automatic updates on and off
+        run: |
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges -e HOME=/tmp \
+            -v "$PWD/.qa/checks:/work/.qa/checks:ro" -v "$PWD/packages/core/src:/work/packages/core/src:ro" \
+            -w /work qare-web:ci node -- .qa/checks/automatic-update.mjs
       - name: Drive the example desktop build with the browser's flow
         run: scripts/electron-driver.sh qare-web:ci
       - name: Provision prebuilt base and head builds, and block on a failed install
