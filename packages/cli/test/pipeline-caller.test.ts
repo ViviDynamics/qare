@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { expect, test } from 'vitest'
 import { parse } from 'yaml'
 import { INIT_DEFAULT_MODEL, INIT_MODEL_SECRET, PIPELINE_WORKFLOW, VERSION, callerWorkflow } from '@qare/core'
-import { evaluate } from './actions-expression.js'
+import { evaluate } from '../../core/test/actions-expression.js'
 
 // #145: the pipeline ships as a reusable workflow, and a repository calls it
 // in about ten lines. These tests hold the two sides together: what the
@@ -53,31 +53,47 @@ const pipeline = load(PIPELINE)
 // Evaluate both callers with distinct Actions runs. A group keyed by run id,
 // head SHA or a constant would miss replacements or cancel a different PR.
 test.each([
-  ['generated caller', callerWorkflow({ model: 'test' }), 'qare-7', 'qare-8'],
-  ['repository caller', readFileSync(join(repoRoot, '.github/workflows/qare.yml'), 'utf8'), 'qare-refs/pull/7/merge', 'qare-refs/pull/8/merge'],
-] as const)('%s runs pushes and body edits in one cancellation group per PR and isolates title-only edits', (_name, source, group7, group8) => {
+  ['generated caller', callerWorkflow({ model: 'test' })],
+  ['repository caller', readFileSync(join(repoRoot, '.github/workflows/qare.yml'), 'utf8')],
+] as const)('%s groups pushes and body edits by PR number apart from main and comments, skipping closed PRs and title-only edits', (_name, source) => {
   const caller = parse(source)
   expect(caller.concurrency['cancel-in-progress']).toBe(true)
   let runId = 80
-  const dispatch = (number: number, action: string, sha: string, changes?: object) => {
-    const event = { action, changes, pull_request: { number, head: { sha } } }
-    const context = { github: { event, event_name: 'pull_request', run_id: ++runId, ref: `refs/pull/${number}/merge`, sha } }
-    expect(caller.on.pull_request.types).toContain(action)
+  const trigger = (name: string, event: object, ref = 'refs/heads/main') => {
+    const context = { github: { event, event_name: name, run_id: ++runId, ref } }
     const run = evaluate(caller.jobs.qare.if, context)
+    if (caller.jobs.build) {
+      expect(evaluate(caller.jobs.build.if, context)).toBe(name === 'pull_request' ? run : 'false')
+      if (name !== 'issue_comment') expect(evaluate(caller.jobs.qare.if, context, true)).toBe('false')
+    }
     const group = caller.concurrency.group.replace(/\$\{\{.*\}\}/, (expr: string) => evaluate(expr, context))
     return { run, group }
+  }
+  const dispatch = (number: number, action: string, sha: string, changes?: object) => {
+    expect(caller.on.pull_request.types).toContain(action)
+    const event = { number, action, changes, pull_request: { number, state: 'open', head: { sha } } }
+    return trigger('pull_request', event, `refs/pull/${number}/merge`)
   }
   const before = 'a'.repeat(40)
   const after = 'b'.repeat(40)
   const opened = dispatch(7, 'opened', before)
-  expect(opened).toEqual({ run: 'true', group: group7 })
+  expect(opened).toEqual({ run: 'true', group: 'qare-pr-7' })
   expect(dispatch(7, 'reopened', before)).toEqual(opened)
   expect(dispatch(7, 'synchronize', after)).toEqual(opened)
   expect(dispatch(7, 'edited', after, { body: { from: null } })).toEqual(opened)
   expect(dispatch(7, 'edited', after, { body: { from: 'Draft' }, title: { from: 'Old title' } })).toEqual(opened)
-  expect(dispatch(8, 'opened', after)).toEqual({ run: 'true', group: group8 })
+  expect(dispatch(8, 'opened', after)).toEqual({ run: 'true', group: 'qare-pr-8' })
   const title = dispatch(7, 'edited', after, { title: { from: 'Draft' } })
   expect(title).toEqual({ run: 'false', group: `qare-metadata-${runId}` })
+  // GitHub can supply the default branch ref for an edit after merge.
+  const closed = trigger('pull_request', {
+    number: 7, action: 'edited', changes: { body: { from: '' } }, pull_request: { number: 7, state: 'closed', merged: true },
+  })
+  expect(closed).toEqual({ run: 'false', group: 'qare-pr-7' })
+  for (const event of ['push', 'schedule', 'workflow_dispatch'])
+    expect(trigger(event, {})).toEqual({ run: 'true', group: 'qare-refs/heads/main' })
+  if (caller.on.issue_comment)
+    expect(trigger('issue_comment', { comment: { id: 7 } })).toEqual({ run: 'true', group: 'qare-7' })
 })
 
 const call = pipeline.on.workflow_call as { inputs: Record<string, Input>; secrets: Record<string, { required?: boolean }> }
@@ -560,7 +576,7 @@ test("qare's own build job builds the pull request's workspace holding no secret
   const build = caller.jobs.build as Job
   const job = caller.jobs.qare as Job
   // Pull request code: only on a pull request, reading the repository and nothing more.
-  expect(build.if).toBe("github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.body != null)")
+  expect(build.if).toBe("github.event_name == 'pull_request' && github.event.pull_request.state == 'open' && (github.event.action != 'edited' || github.event.changes.body != null)")
   expect(build.permissions).toEqual({ contents: 'read' })
   expect(build['runs-on']).toBe('ubuntu-latest')
   expect(JSON.stringify(build)).not.toContain('secrets.')
@@ -596,7 +612,7 @@ test("qare's own build job builds the pull request's workspace holding no secret
   // build over only when there is one: a workspace that does not build
   // still gets its QARE run, with no build.
   expect(job.needs).toBe('build')
-  expect(job.if).toBe("${{ !cancelled() && (github.event.action != 'edited' || github.event.changes.body != null) }}")
+  expect(job.if).toBe("${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.state == 'open' && (github.event.action != 'edited' || github.event.changes.body != null))) }}")
   expect(job.with?.artefacts).toBe("${{ needs.build.result == 'success' && 'qare-workspace' || '' }}")
   // The planner sees the tests a change adds: they are what the check names.
   expect(String(job.with?.['planner-diff-exclude']).split(/\s+/)).not.toContain('packages/*/test/*')

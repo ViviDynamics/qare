@@ -188,11 +188,11 @@ export function callerWorkflow(opts: { model: string; requeue?: { branch: string
     // otherwise run to the end and be paid for (#374).
     'concurrency:',
     // Isolate title-only edits before GitHub applies workflow concurrency.
-    "  group: qare-${{ github.event.action == 'edited' && github.event.changes.body == null && format('metadata-{0}', github.run_id) || github.event.pull_request.number || github.ref }}",
+    "  group: qare-${{ github.event.action == 'edited' && github.event.changes.body == null && format('metadata-{0}', github.run_id) || github.event_name == 'pull_request' && format('pr-{0}', github.event.number) || github.ref }}",
     '  cancel-in-progress: true',
     'jobs:',
     '  qare:',
-    "    if: github.event.action != 'edited' || github.event.changes.body != null",
+    "    if: github.event_name != 'pull_request' || (github.event.pull_request.state == 'open' && (github.event.action != 'edited' || github.event.changes.body != null))",
     '    permissions: { actions: read, checks: write, contents: write, issues: write, pull-requests: write }',
     `    uses: ${PIPELINE_WORKFLOW}@${VERSION}`,
     '    with:',
