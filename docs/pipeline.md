@@ -39,11 +39,11 @@ on:
   pull_request:
     types: [opened, reopened, synchronize, edited]
 concurrency:
-  group: qare-${{ github.event.action == 'edited' && github.event.changes.body == null && format('metadata-{0}', github.run_id) || github.event.pull_request.number || github.ref }}
+  group: qare-${{ github.event.action == 'edited' && github.event.changes.body == null && format('metadata-{0}', github.run_id) || github.event_name == 'pull_request' && format('pr-{0}', github.event.number) || github.ref }}
   cancel-in-progress: true
 jobs:
   qare:
-    if: github.event.action != 'edited' || github.event.changes.body != null
+    if: github.event_name != 'pull_request' || (github.event.pull_request.state == 'open' && (github.event.action != 'edited' || github.event.changes.body != null))
     permissions: { actions: read, checks: write, contents: write, issues: write, pull-requests: write }
     uses: ViviDynamics/qare/.github/workflows/pipeline.yml@2026.10.53
     with:
@@ -57,10 +57,15 @@ That is the whole installation, beside the profile in `.qa/` that says how
 your application boots and what its suites are. `qare init` writes both: this
 workflow, pinned to the release of the qare that ran it, and a starting
 profile, and it lists what is left for you to fill in, ending with the
-`gh secret set` command for the model key the workflow reads. The
-concurrency group lets a newer push to a pull request cancel the run of the
-older one instead of paying for both. It adds the push
-trigger described under "Triggers" when the profile boots an application.
+`gh secret set` command for the model key the workflow reads. When the profile
+boots an application, the workflow also includes the push trigger described
+under "Triggers".
+
+Each open pull request has its own concurrency group. A push or a description
+edit replaces the previous run for that PR. Title edits skip verification
+without interrupting it. An edit after merge also skips verification and
+stays separate from checks on the default branch, even when the two events
+share a ref.
 On GitHub-hosted runners, no extra runner setup is needed.
 
 A repository with its own runners, a model behind an OpenAI-compatible
@@ -78,11 +83,11 @@ on:
   issue_comment:
     types: [created]
 concurrency:
-  group: qare-${{ github.event.action == 'edited' && github.event.changes.body == null && format('metadata-{0}', github.run_id) || github.event.comment.id || github.ref }}
+  group: qare-${{ github.event.action == 'edited' && github.event.changes.body == null && format('metadata-{0}', github.run_id) || github.event_name == 'pull_request' && format('pr-{0}', github.event.number) || github.event.comment.id || github.ref }}
   cancel-in-progress: true
 jobs:
   qare:
-    if: github.event.action != 'edited' || github.event.changes.body != null
+    if: github.event_name != 'pull_request' || (github.event.pull_request.state == 'open' && (github.event.action != 'edited' || github.event.changes.body != null))
     permissions:
       actions: read
       checks: write
