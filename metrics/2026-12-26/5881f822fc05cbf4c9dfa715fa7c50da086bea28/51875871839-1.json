@@ -1,0 +1,77 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-26T01:20:16.863Z",
+  "runId": "pr-588",
+  "startedAt": "2026-12-26T01:18:24.349Z",
+  "finishedAt": "2026-12-26T01:19:02.030Z",
+  "wallMs": 37681,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-40096a6865c5db73",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-0f9879af7b9e84e9",
+        "outcome": "unverified",
+        "reason": "verifier: The evidence shows the planner's scrubbed diff keeps the root Gemfile.lock, but nothing shows the verifier receives that same filtered diff. The check only exercises the collect step's change-planner.diff. The verifier's diff source is not exercised by any of the evidence files, so the 'for planning and verification' part of the criterion is only claimed in the workflow summary text, not shown by a run."
+      },
+      {
+        "id": "c-5d87f7b7abf71d19",
+        "outcome": "unverified",
+        "reason": "verifier: The evidence does not show the criterion's claim that a queued row becomes ready in its named column. Both checks are vitest runs against a fake Chromium driver in packages/core/test/flow-playwright.test.ts, not a browser flow on a real page. The saved stdout shows only that the test named 'a delayed text records the earlier row and the final row with its column headers' passed. The column placement and the 'no extra click' result sit in the test source and in assert-2.json, and neither is among the listed evidence files. The test's assertion is assertText 'Ready', which matches the text anywhere on the page and does not check a named column. The stalled-update check (c-…/1) shows only that a stalled update fails, not a replay with automatic updates disabled in a browser. Nothing in the listed files shows a live browser run or the actions.log contents."
+      }
+    ],
+    "counts": {
+      "proven": 1,
+      "unverified": 2
+    }
+  },
+  "qareVersion": "2026.12.64",
+  "model": {
+    "plan": {
+      "inputTokens": 166483,
+      "outputTokens": 5290
+    },
+    "judge": {
+      "inputTokens": 268561,
+      "outputTokens": 7289
+    }
+  },
+  "context": {
+    "pr": 588
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-26T01:13:02Z",
+      "completedAt": "2026-12-26T01:14:44Z",
+      "wallMs": 102000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-26T01:14:49Z",
+      "completedAt": "2026-12-26T01:15:11Z",
+      "wallMs": 22000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-26T01:15:33Z",
+      "completedAt": "2026-12-26T01:16:57Z",
+      "wallMs": 84000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-26T01:17:03Z",
+      "completedAt": "2026-12-26T01:19:13Z",
+      "wallMs": 130000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-26T01:19:27Z",
+      "completedAt": "2026-12-26T01:20:19Z",
+      "wallMs": 52000
+    }
+  ]
+}
