@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { lstat, readFile, readdir, stat } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
 import { parse as parseYaml } from 'yaml'
+import { setupAdvice } from './setup.js'
 import { matchesStub } from './egress.js'
 import { clientExecutableName, isCommandBoot, loadProfile } from './profile.js'
 import { hasContainedCommand, UNCONTAINED_COMMAND_NOTICE } from './placement.js'
@@ -128,6 +129,8 @@ export interface ReadinessInventory {
   coverage: Array<{ origin: string; coveredBy?: string }>
   scan: ReadinessScanStats
   gaps: string[]
+  /** Static CI and test image advice, separate from profile gaps. */
+  setup?: string[]
   /** The gaps that are a missing stub, one per host (#146). */
   stubGaps: ReadinessStubGap[]
 }
@@ -171,6 +174,7 @@ export async function readinessInventory(
     profile,
     coverage,
     scan,
+    setup: await setupAdvice(repo, profile.boot),
     gaps: gapsOf(boot, profile, coverage, placeholders, profileBoot),
     stubGaps: stubGapsOf(origins, profile, profileBoot),
   }
@@ -667,11 +671,13 @@ export function buildReadinessReport(inventory: ReadinessInventory): string {
     lines.push(`- skipped what git ignores: ${ignored.slice(0, IGNORED_NAMED).join(', ')}${ignored.length > IGNORED_NAMED ? `, and ${ignored.length - IGNORED_NAMED} more` : ''}`)
   lines.push('')
   lines.push('## Gaps')
-  if (inventory.gaps.length === 0) {
+  const gaps = [...inventory.gaps, ...(inventory.setup ?? [])]
+  if (gaps.length === 0) {
     lines.push('- none')
   } else {
-    for (const gap of inventory.gaps) lines.push(`- ${gap}`)
+    for (const gap of gaps) lines.push(`- ${gap}`)
   }
   lines.push('')
+  lines.push('For a trusted checkout without credentials, run qare rehearse to test the active ledger or use --suite NAME for one suite. This inventory ran no checks.', '')
   return lines.join('\n')
 }

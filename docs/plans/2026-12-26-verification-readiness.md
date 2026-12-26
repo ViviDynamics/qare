@@ -22,7 +22,7 @@ approval of new criteria stay with the maintainer.
 
 - [x] Exercise a skipped PR and an edit in the fake GitHub server. Verify the
   draft stays separate from checks, decisions and issue text.
-- [ ] Exercise incomplete workflow wiring, browser configuration and unwanted
+- [x] Exercise incomplete workflow wiring, browser configuration and unwanted
   network calls through init and readiness on disposable repositories.
 - [ ] Run a real local check and failing, missing and unverified controls.
   Check evidence and ensure a rehearsal cannot record a pass on main.

@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { parse as parseYaml } from 'yaml'
 import { ProfileValidationError, validateProfileConfig } from './profile.js'
 import { INIT_PLACEHOLDER, readinessInventory, type ReadinessInventory } from './readiness.js'
+import { PIPELINE_WORKFLOW } from './setup.js'
 import { VERSION } from './version.js'
 
 /**
@@ -17,7 +18,7 @@ import { VERSION } from './version.js'
 
 export const INIT_WORKFLOW_PATH = '.github/workflows/qare.yml'
 /** The reusable pipeline a caller names in `uses:`, before the release tag. */
-export const PIPELINE_WORKFLOW = 'ViviDynamics/qare/.github/workflows/pipeline.yml'
+export { PIPELINE_WORKFLOW }
 export const INIT_DEFAULT_MODEL = 'gpt-4.1-mini'
 /** The repository secret the generated caller reads the model key from. */
 export const INIT_MODEL_SECRET = 'OPENAI_API_KEY'

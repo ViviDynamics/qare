@@ -165,6 +165,7 @@ export async function initCommand(argv: string[], out: Writer, err: Writer, deps
     const inventory = await readinessInventory(repo)
     const steps = [
       ...inventory.gaps,
+      ...(inventory.setup ?? []),
       ...(caller === undefined
         ? [`add the repository secret ${plan.secret}, which the workflow reads the model key from: gh secret set ${plan.secret}`]
         : []),
@@ -173,6 +174,7 @@ export async function initCommand(argv: string[], out: Writer, err: Writer, deps
     for (const step of steps) out.write(`- ${step}\n`)
     if (steps.length === 0) out.write('- none: qare readiness finds no gaps\n')
 
+    out.write('In a trusted checkout without credentials, run qare rehearse for the active ledger or qare rehearse --suite NAME for a single suite. Nothing is published.\n')
     if (inventory.stubGaps.length === 0) return 0
     const drafts = inventory.stubGaps.map((gap) =>
       stubIssueDraft(
