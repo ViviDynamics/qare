@@ -81,8 +81,8 @@ test('the mail suite links message.json after cleanup with inbox placement, DKIM
   expect(observed.readBack).toEqual({ path: 'checks/mail/0/message.json', bytes: bytes.length })
   expect(observed.nestedRun).toMatchObject({ outcome: 'unverified', reason: expect.stringContaining('carries no one-time code') })
 
-  // Keep the checkout runner's observations in the selected Vitest result.
-  // A separate flow may use an older runner that only saves the streams.
+  // Vitest keeps these observations after the temporary job is removed.
+  // The separate mail-missing-code flow retains the file in the PR run.
   const { outcome, reason } = observed.nestedRun
   Object.assign(task.meta, {
     checkoutSuite: {

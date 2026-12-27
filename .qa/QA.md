@@ -45,15 +45,29 @@ manifest against the read-only checkout.
 Mail evidence (#290, #597) uses a synthetic message. Never use a real
 mailbox or a Wikipedia password reset.
 
-For a PR changing how the runner retains `message.json` after cleanup, use
-the checkout's integration test through `unit-test`.
+To verify that the saved message survives cleanup, plan both checks for
+the same criterion. Run the declared flow first so the verifier can open
+`message.json` in the run's own evidence.
+
+    {"kind":"flow","name":"inspect the saved delivery","suite":"mail-missing-code"}
+
+Check inbox placement and the aligned DKIM pass in that file. Compare
+its digest and length with `sha256` and `readBack.bytes` in `stderr.txt`.
+The diagnostic's `nestedRun` explains why the missing code stayed
+unverified. `stdout.txt` only points to the attachment.
+
+Then exercise the checkout's runner with the integration test.
 
     node -- .qa/checks/unit-test.mjs packages/core/test/qa-self-check.test.ts the.mail.suite.*
 
-This runs `mail-missing-code` with the checkout's runner. Read
-`meta.checkoutSuite` in the Vitest result for the verifier link, digest,
-delivery and nested outcome after redaction. A direct flow uses the
-published runner, which in 2026.12.69 saves only streams.
+The test follows the link after cleanup and upload redaction.
+`meta.checkoutSuite` reports what it read. Running the test alone leaves
+the message inside a temporary test directory that Vitest removes.
+
+For invalid or missing JSON and the redaction of valid records, use the
+following check when the test file is among the declared run inputs.
+
+    node -- .qa/checks/unit-test.mjs packages/core/test/suite-json.test.ts suite.JSON.*
 
 For the parser or the nested job, use the declared `mail-self-check`
 commands. Both run the checkout's source offline without a build. Scratch
@@ -64,11 +78,6 @@ is restricted to `.qa/checks/scratch`.
 - `node -- .qa/checks/mail-evidence.mjs missing-code` follows the link
   from the unverified mail check in `result.json` to its saved message.
   Compare `nestedRun` and `readBack` with `message` and `proof`.
-
-The nightly suite adds `--message-json` to send the saved bytes to QARE.
-Inspect the attached `message.json` for inbox placement and DKIM pass.
-Compare its digest with `sha256` in `stderr.txt`, where `nestedRun` records
-why the code check stayed unverified.
 
 For pipeline defaults (#380), use the pipeline-defaults-check command
 `node -- .qa/checks/pipeline-defaults.mjs <check>` with `flake` (retries and
