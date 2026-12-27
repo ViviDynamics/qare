@@ -50,10 +50,10 @@ the checkout's integration test through `unit-test`.
 
     node -- .qa/checks/unit-test.mjs packages/core/test/qa-self-check.test.ts the.mail.suite.*
 
-It runs `mail-missing-code` with the checkout's runner, reopens the redacted
-result and follows the verifier's link. Running the suite directly uses the
-published runner. Version 2026.12.69 leaves the message inline in `stdout.txt`
-and cannot exercise the new attachment handling.
+This runs `mail-missing-code` with the checkout's runner. Read
+`meta.checkoutSuite` in the Vitest result for the verifier link, digest,
+delivery and nested outcome after redaction. A direct flow uses the
+published runner, which in 2026.12.69 saves only streams.
 
 For the parser or the nested job, use the declared `mail-self-check`
 commands. Both run the checkout's source offline without a build. Scratch

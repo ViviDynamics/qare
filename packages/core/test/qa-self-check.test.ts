@@ -42,7 +42,7 @@ test.each(['quoted-auth', 'missing-code'])('the raw-checkout mail self-check exe
   }
 })
 
-test('the mail suite links message.json after cleanup with inbox placement, DKIM pass and the missing code still unverified', async () => {
+test('the mail suite links message.json after cleanup with inbox placement, DKIM pass and the missing code still unverified', async ({ task }) => {
   const evidenceDir = await mkdtemp(join(tmpdir(), 'qare-mail-suite-'))
   onTestFinished(() => rm(evidenceDir, { recursive: true, force: true }))
   // Keep the actual suites, without provisioning the unrelated command cells.
@@ -68,16 +68,28 @@ test('the mail suite links message.json after cleanup with inbox placement, DKIM
   const stdout = await readFile(join(evidenceDir, 'checks/delivery/0/stdout.txt'), 'utf8')
   expect(stdout).toBe('Saved as message.json\n')
   const bytes = await readFile(join(evidenceDir, message))
-  expect(JSON.parse(bytes.toString())).toMatchObject({
+  const saved = JSON.parse(bytes.toString())
+  expect(saved).toMatchObject({
     placement: 'inbox',
     authentication: { authserv: 'mx.receiver.example', results: [{ method: 'dkim', result: 'pass', aligned: true }] },
   })
   const diagnostics = await readFile(join(evidenceDir, 'checks/delivery/0/stderr.txt'), 'utf8')
   const observed = JSON.parse(diagnostics.split('\n').find((line) => line.startsWith('{'))!)
   expect(observed.attachment).toBe('message.json')
-  expect(observed.sha256).toBe(createHash('sha256').update(bytes).digest('hex'))
+  const sha256 = createHash('sha256').update(bytes).digest('hex')
+  expect(observed.sha256).toBe(sha256)
   expect(observed.readBack).toEqual({ path: 'checks/mail/0/message.json', bytes: bytes.length })
   expect(observed.nestedRun).toMatchObject({ outcome: 'unverified', reason: expect.stringContaining('carries no one-time code') })
+
+  // Keep the checkout runner's observations in the selected Vitest result.
+  // A separate flow may use an older runner that only saves the streams.
+  const { outcome, reason } = observed.nestedRun
+  Object.assign(task.meta, {
+    checkoutSuite: {
+      verifierLink: message, stdout: stdout.trim(), sha256, readBack: observed.readBack,
+      placement: saved.placement, results: saved.authentication.results, nestedRun: { outcome, reason },
+    },
+  })
 })
 
 test('the mail self-check refuses an unknown check rather than passing without assertions', async () => {
