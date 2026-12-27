@@ -71,7 +71,9 @@ the full pipeline, pinned to the release, on scenarios whose right verdict is
 known (a real fix, a planted regression, an undeclared host and more), and
 publishes the score per release on its
 [scoreboard](https://github.com/ViviDynamics/qare-proving-ground/blob/main/results/README.md).
-A release becomes `latest` only once that score has no false proven
+To become `latest`, a release must catch the planted regression in a strict
+majority of at least three distinct runs. The score must cover every scenario.
+Any false proof requires an explicit owner override
 ([docs/pipeline.md](docs/pipeline.md#releases-and-the-gate)).
 
 ## Writing criteria

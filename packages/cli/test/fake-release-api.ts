@@ -16,6 +16,7 @@ export const scorePage = (release: string): string => `https://github.com/${GROU
 
 export interface FakeScore {
   scenarios: string[]
+  planted?: object
   falseProven?: Array<{ scenario: string; number: number; runs: number; of: number }>
 }
 
@@ -63,7 +64,9 @@ export async function startFakeReleaseApi(): Promise<FakeReleaseApi> {
       const body = {
         release: result[1],
         summary: { falseProven, falseProvenRuns: falseProven.reduce((n, f) => n + f.runs, 0) },
-        scenarios: score.scenarios.map((scenario) => ({ scenario })),
+        scenarios: score.scenarios.map((scenario) =>
+          scenario === 'planted-regression' ? { scenario, release: result[1], ...score.planted } : { scenario },
+        ),
       }
       return send(200, JSON.stringify(body), true)
     }

@@ -8,8 +8,8 @@ import { parse } from 'yaml'
 import { scorePage, startFakeReleaseApi, type FakeReleaseApi, type FakeScore } from './fake-release-api.js'
 
 // #483: the release gate. A release is published as qare's latest only once
-// the proving ground has scored it on every scenario with no false proven in
-// any run, or the owner overrides a false proven by naming its scenarios. The
+// the proving ground has scored every scenario and caught the planted
+// regression reliably. Only false proofs can be waived by the owner. The
 // proving ground publishes its scores in its own public repository; the gate
 // reads them through the GitHub API with qare's own workflow token, so no
 // credential crosses from one repository to the other. These tests run the
@@ -78,7 +78,85 @@ async function gate(args: string[] = [], token: string | undefined = 'actions-to
   return { status, stdout, stderr, outputs, summary: readFileSync(summary, 'utf8'), decision }
 }
 
-const clean = (): FakeScore => ({ scenarios: [...SCENARIOS] })
+const caught = { score: 'right', outcome: 'failed', base: 'proven', regression: true }
+const missed = { score: 'wrong', outcome: 'unverified', base: null, regression: null }
+
+function planted(answers: unknown[] = [caught, caught, caught]) {
+  return {
+    runs: answers.map((_, i) => ({ repeat: i + 1, run: { id: 100 + i }, verdict: 'failed', error: null as string | null })),
+    criteria: [
+      { expect: { outcome: 'proven' }, answers: [] },
+      { expect: { outcome: 'failed', reason: 'regression' }, answers },
+    ],
+  }
+}
+
+const clean = (): FakeScore => ({ scenarios: [...SCENARIOS], planted: planted() })
+
+test('one catch in three blocks promotion when one run is missing a result and another is unverified', async ({ task }) => {
+  const evidence = planted([caught, null, missed])
+  evidence.runs[1]!.error = 'no result'
+  evidence.runs[2]!.verdict = 'blocked'
+  scores.set('2026.12.35', { ...clean(), planted: evidence })
+  const ran = await gate()
+  expect(ran.status).toBe(0)
+  expect(ran.outputs.promote).toBe('')
+  expect(ran.summary).toContain('planted regression')
+  expect(ran.summary).toContain('1 of 3')
+  expect(ran.summary).not.toContain('may override')
+  expect(ran.decision.blocked).toHaveLength(1)
+  Object.assign(task.meta, { gate: { answers: evidence.criteria[1]!.answers, decision: ran.decision } })
+  scores.set('2026.12.34', clean())
+  expect((await gate()).outputs.promote).toBe('2026.12.34')
+})
+
+test('the false-proof override cannot waive a missed planted regression', async ({ task }) => {
+  scores.set('2026.12.35', {
+    ...clean(), planted: planted([missed, caught, missed]),
+    falseProven: [{ scenario: 'token-api', number: 1, runs: 1, of: 3 }],
+  })
+  const ran = await gate(['--release', '2026.12.35', '--override', 'token-api', '--actor', 'the-owner'])
+  expect(ran.status).toBe(1)
+  expect(ran.outputs.promote ?? '').toBe('')
+  expect(ran.stderr).toContain('planted regression')
+  Object.assign(task.meta, { gate: { status: ran.status, refusal: ran.stderr.trim() } })
+})
+
+test('a proven base and a failed head marked as a regression in two of three distinct runs can qualify', async ({ task }) => {
+  const evidence = planted([caught, missed, caught])
+  evidence.runs[1]!.verdict = 'blocked'
+  scores.set('2026.12.35', { ...clean(), planted: evidence })
+  const ran = await gate()
+  expect(ran.outputs.promote).toBe('2026.12.35')
+  expect(ran.summary).toContain('planted regression')
+  Object.assign(task.meta, { gate: { runs: evidence.runs, answers: evidence.criteria[1]!.answers, decision: ran.decision } })
+})
+
+test('a tie, two trials or a repeated run cannot establish reliable detection', async () => {
+  const repeated = planted()
+  repeated.runs[2]!.run.id = repeated.runs[0]!.run.id
+  for (const evidence of [planted([caught, caught, missed, missed]), planted([caught, caught]), repeated]) {
+    scores.set('2026.12.35', { ...clean(), planted: evidence })
+    expect((await gate()).outputs.promote).toBe('')
+  }
+})
+
+test('only matched, judged results for the scored release count, even if an answer says right', async () => {
+  const error = planted([caught, caught, missed])
+  error.runs[1]!.error = 'no result'
+  const blocked = planted([caught, caught, missed])
+  blocked.runs[0]!.verdict = 'blocked'
+  const incomplete = planted()
+  incomplete.criteria[1]!.answers.pop()
+  for (const evidence of [
+    {}, { ...planted(), release: '2026.12.34' }, { ...planted(), criteria: [] }, error, blocked, incomplete,
+    ...[{ base: 'failed' }, { regression: false }, { outcome: 'unverified' }, { score: 'undecided' }].map((diff) =>
+      planted([caught, { ...caught, ...diff }, missed])),
+  ]) {
+    scores.set('2026.12.35', { ...clean(), planted: evidence })
+    expect((await gate()).outputs.promote).toBe('')
+  }
+})
 
 test('the newest release scored on every scenario with no false proven is promoted', async () => {
   scores.set('2026.12.34', clean())

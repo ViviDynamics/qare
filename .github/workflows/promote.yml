@@ -1,8 +1,8 @@
 name: Promote
 
 # The release gate (#483): a release becomes qare's latest only once the
-# proving ground has scored it on every scenario with no false proven in any
-# run, or the owner overrides a false proven by naming its scenarios.
+# proving ground has scored every scenario and a majority of at least three
+# runs caught the planted regression. Only false proofs can be overridden.
 #
 # The release workflow publishes each release with --latest=false and moves
 # no shared image alias. This workflow reads the proving ground's public

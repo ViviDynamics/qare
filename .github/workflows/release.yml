@@ -29,8 +29,8 @@ jobs:
   # sees. The core image builds first; web, android and desktop-linux build
   # FROM it. Each is published under the version tag, for amd64 and arm64
   # where supported. The shared aliases (latest and the month line) are not
-  # moved here: the Promote workflow moves them once the proving ground has
-  # scored the release with no false proven (#483). The pipeline pulls
+  # moved here: the Promote workflow moves them once the release gate clears
+  # coverage, regression detection and false proofs. The pipeline pulls
   # version tags, so a missing release image fails by name.
   images:
     name: images (the family)
@@ -358,8 +358,7 @@ jobs:
       - name: Exercise setup on a fresh repository using the published image
         run: sh scripts/test-install.sh "$GITHUB_REF_NAME"
       # Published, not latest (#483): the Promote workflow marks a release
-      # latest once the proving ground has scored it on every scenario with
-      # no false proven, or the owner overrides one naming its scenarios.
+      # latest once the proving ground score clears the release gate.
       - name: Create the GitHub release
         run: gh release create "$GITHUB_REF_NAME" scripts/install.sh --verify-tag --generate-notes --latest=false
         env:

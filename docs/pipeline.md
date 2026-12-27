@@ -2581,7 +2581,15 @@ repository. A release clears the gate when that score covers every scenario
 the proving ground holds and lists no false proven: no criterion came out
 `proven` that a correct run does not prove, in any of a scenario's runs. A
 false proven is never outvoted by the runs that got it right. A score that
-leaves out a scenario clears nothing; a release with no score waits.
+leaves out a scenario clears nothing. A release with no score waits.
+
+**Detecting a regression.** The `planted-regression` scenario needs at least
+three distinct runs. A strict majority must prove the base and mark the
+failing head as a regression in the same run. With three runs, two catches
+qualify and one does not. A blocked run or a run without a judged result
+still counts towards the total. Missing or mismatched run records prevent
+promotion. This requirement also applies when an admin overrides a false
+proof.
 
 **Who decides.** The Promote workflow (`.github/workflows/promote.yml`) runs
 `scripts/release-gate.mjs` hourly. Among the published releases newer than
@@ -2590,11 +2598,10 @@ latest and moves the image aliases to it. Releases it passes over stay
 published and pinnable. It reads the proving ground's score through the GitHub
 API with its own workflow token, and the proving ground reads qare's public
 releases on its own schedule (it scores the newest once a day), so neither
-repository holds a credential for the other. Latest therefore trails the
-newest release by up to a day, the time the proving ground takes to score it.
-The run's summary says which release it promoted, which it passed over
-for a false proven (naming the scenario and the criterion), and which wait
-for a score.
+repository holds a credential for the other. A release that misses the regression
+threshold remains available by its version tag. The run's summary lists
+the promoted release, any blocked candidates with their reasons and any
+that are waiting for a score.
 
 **The override.** A false proven blocks the release until the owner overrides
 it. A repository admin runs the Promote workflow by hand with `release` set to
