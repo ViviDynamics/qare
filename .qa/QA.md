@@ -60,16 +60,28 @@ Node image, without a build, test runner, network, model or credentials:
   `nestedRun` identifies the job, mail check, missing-code reason and linked
   evidence. `readBack` gives the path and byte count read from that link.
   `message` contains the saved delivery details and `proof` the mail proof.
-  The nightly suite adds `--message-json` to send the bytes from that link
-  to QARE on stdout. Open the attached `message.json` for placement and
-  authentication. In `stderr.txt`, the same job's `nestedRun` names the
-  missing code and `sha256` identifies the saved message before cleanup.
 
 Choose the declared mail-self-check command with the matching check name for
-these behaviours. The source loader uses Node's TypeScript transformer and the
-image's shipped production YAML dependency; it does not use the image's built
-qare as the thing under test. Scratch is restricted to .qa/checks/scratch.
+these two checks. The source loader uses Node's TypeScript transformer and
+the image's production YAML dependency to run the source from the checkout.
+Scratch is restricted to .qa/checks/scratch.
 The profile has no mailbox for mail checks against its target.
+
+For a pull request changing how the runner **retains the message after
+cleanup**, use the checkout's integration test through `unit-test`.
+
+    node -- .qa/checks/unit-test.mjs packages/core/test/qa-self-check.test.ts the.mail.suite.*
+
+It runs the `mail-missing-code` suite with the checkout's runner, reopens
+the redacted result and follows the verifier's link to `message.json`.
+Running the suite directly uses the published runner. Versions through
+2026.12.69 leave the message inline in `stdout.txt` and cannot exercise
+the new attachment handling.
+
+On the nightly run, the suite adds `--message-json` to send the saved
+bytes to QARE on stdout. Inspect `message.json` for inbox placement and
+the DKIM result. Compare its digest with `sha256` in `stderr.txt`, where
+`nestedRun` records why the code check stayed unverified.
 
 For pipeline defaults (#380), use the pipeline-defaults-check command
 `node -- .qa/checks/pipeline-defaults.mjs <check>` with `flake` (retries and

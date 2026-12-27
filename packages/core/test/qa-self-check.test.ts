@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { expect, onTestFinished, test } from 'vitest'
-import { evidenceOf, loadProfile, prepareVerifierInputs, redactEvidenceDir, runJob, type Job } from '../src/index.js'
+import { evidenceOf, loadProfile, loadResult, prepareVerifierInputs, redactEvidenceDir, runJob, type Job } from '../src/index.js'
 import { redactText } from '../src/redact.js'
 
 const exec = promisify(execFile)
@@ -42,7 +42,7 @@ test.each(['quoted-auth', 'missing-code'])('the raw-checkout mail self-check exe
   }
 })
 
-test('the mail suite gives the verifier the saved message after cleanup while the missing code stays unverified', async () => {
+test('the mail suite links message.json after cleanup with inbox placement, DKIM pass and the missing code still unverified', async () => {
   const evidenceDir = await mkdtemp(join(tmpdir(), 'qare-mail-suite-'))
   onTestFinished(() => rm(evidenceDir, { recursive: true, force: true }))
   // Keep the actual suites, without provisioning the unrelated command cells.
@@ -51,17 +51,22 @@ test('the mail suite gives the verifier the saved message after cleanup while th
     id: 'outer', repoPath: checkout, baseRef: 'main', headRef: 'HEAD', profile: { inline: { suites, target, stubs, visual } }, evidenceDir, post: 'none',
     criteria: [{ id: 'delivery', text: 'mail retains delivery evidence', checks: [{ kind: 'flow', suite: 'mail-missing-code' }] }],
   }
-  const { result } = await runJob(job, { probe: async () => ({ ok: true }) })
+  await runJob(job, { probe: async () => ({ ok: true }) })
+  // The judge gets the uploaded result, after cleanup and the redaction sweep.
+  const uploaded = await redactEvidenceDir(evidenceDir)
+  const result = loadResult(await readFile(join(evidenceDir, 'result.json'), 'utf8'))
   const criterion = result.criteria[0]!
   expect(criterion.outcome, criterion.reason).toBe('proven')
   const { claims } = prepareVerifierInputs({
     criteria: [{ criterionId: criterion.id, outcome: criterion.outcome, regression: false }],
     texts: { delivery: job.criteria[0]!.text }, evidence: { delivery: evidenceOf(criterion) }, diff: '',
   })
-  const message = 'checks/delivery/0/message.json'
-  expect(claims[0]?.evidence).toContain(message)
-  const uploaded = await redactEvidenceDir(evidenceDir)
+  const message = claims[0]?.evidence.find((file) => file.endsWith('/message.json'))
+  if (message === undefined) throw new Error('missing message link')
+  expect(message).toBe('checks/delivery/0/message.json')
   expect(uploaded.files).toContain(message)
+  const stdout = await readFile(join(evidenceDir, 'checks/delivery/0/stdout.txt'), 'utf8')
+  expect(stdout).toBe('Saved as message.json\n')
   const bytes = await readFile(join(evidenceDir, message))
   expect(JSON.parse(bytes.toString())).toMatchObject({
     placement: 'inbox',
