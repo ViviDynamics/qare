@@ -1,0 +1,72 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-27T08:45:07.519Z",
+  "runId": "pr-598",
+  "startedAt": "2026-12-27T08:44:05.390Z",
+  "finishedAt": "2026-12-27T08:44:15.305Z",
+  "wallMs": 9915,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-5954b77f08f50917",
+        "outcome": "unverified",
+        "reason": "verifier: The evidence does not include the saved message.json itself. The files listed for this criterion are selected.txt, stdout.txt, stderr.txt, outbound.json and command.json. stdout.txt only says 'Saved as message.json'. The inbox placement and DKIM pass come from the Vitest task meta (checkoutSuite.placement and results) that the test copied from the file it read, not from a readable message.json in the evidence. The mail-missing-code suite and the nested missing-code outcome ('carries no one-time code') are shown in the same meta and stderr.txt. The criterion requires the saved message.json to be present in the verifier-readable evidence, and that is not shown."
+      },
+      {
+        "id": "c-0cd5f996e3ef8de3",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it: planning failed (PlanStepError: the model could not produce a usable plan: criterion c-0cd5f996e3ef8de3 command check \"suite-json invalid or missing JSON cannot prove its criterion\": packages/core/test/suite-json.test.ts is not among the declared run inputs. A command check may read only the declared run inputs (.qa, .qa/QA.md, .qa/checks/mail-evidence.mjs, .qa/config.yml, docs/plans/2026-12-27-mail-suite-evidence.md, packages/cli/test/self-main-lane.test.ts, packages/core/test/qa-self-check.test.ts, packages/core/test/repo-profile.test.ts); rewrite the command against them, or mark the criterion unplannable.)"
+      }
+    ],
+    "counts": {
+      "unverified": 2
+    }
+  },
+  "qareVersion": "2026.12.70",
+  "model": {
+    "plan": {
+      "inputTokens": 89380,
+      "outputTokens": 4797
+    },
+    "judge": {
+      "inputTokens": 19669,
+      "outputTokens": 1701
+    }
+  },
+  "context": {
+    "pr": 598
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-27T08:38:50Z",
+      "completedAt": "2026-12-27T08:40:06Z",
+      "wallMs": 76000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-27T08:40:24Z",
+      "completedAt": "2026-12-27T08:40:55Z",
+      "wallMs": 31000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-27T08:41:12Z",
+      "completedAt": "2026-12-27T08:42:30Z",
+      "wallMs": 78000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-27T08:42:37Z",
+      "completedAt": "2026-12-27T08:44:29Z",
+      "wallMs": 112000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-27T08:44:37Z",
+      "completedAt": "2026-12-27T08:45:11Z",
+      "wallMs": 34000
+    }
+  ]
+}
