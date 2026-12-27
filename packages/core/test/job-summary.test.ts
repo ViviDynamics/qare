@@ -77,7 +77,7 @@ test('the execute summary gives the counts and, per criterion, its words and the
   expect(summary.split('\n')[0]).toBe('## QARE run, before the judge reviews it: blocked')
   expect(summary).toContain('Criteria: 1 proven, 0 failed, 1 unverified.')
   const table = rows(summary)
-  expect(table[1]).toBe('| `The judge never quotes a provider error` (`c-51d4fa0ed05be1dc`) | unverified | `the planner could not plan it: no declared command runs this test` |  |')
+  expect(table[1]).toBe('| `The judge never quotes a provider error` (`c-51d4fa0ed05be1dc`) | unverified | `the planner could not plan it: no declared command runs this test`<br>**Next** Identify a runnable check and declare it in the QA profile. |  |')
   expect(table[2]).toContain(`[1 file](<${ARTIFACT}>) in \`checks/c-0/0/\``)
   expect(summary).not.toContain('every criterion left unverified')
   expect(summary).toContain('The judge reviews this evidence next')
