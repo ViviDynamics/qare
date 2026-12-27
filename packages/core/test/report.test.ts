@@ -244,7 +244,14 @@ test('a failed model call during planning gets different guidance from a missing
   ])
   const before = structuredClone(result)
   const links = { kind: 'artifact', url: ARTIFACT } as const
-  for (const markdown of [renderReport(result, links), renderCheckRun(result, { links }).summary]) {
+  const comment = renderComment(result, links)
+  const report = renderReport(result, links)
+  const check = renderCheckRun(result, { links })
+  expect(comment.split('\n')).toContain('## QARE run: blocked')
+  expect(report.split('\n')[0]).toBe('## QARE verdict: blocked')
+  expect(check.summary.split('\n')[0]).toBe('verdict blocked: 0 proven, 0 failed, 3 unverified')
+  expect(check.conclusion).toBe('neutral')
+  for (const markdown of [comment, report, check.summary]) {
     const rows = tableRows(markdown)
     expect(rows[1]).toContain(reason)
     expect(rows[1]).toContain('**Next** Check model availability')

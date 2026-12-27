@@ -480,8 +480,11 @@ const PLANNING_PROFILE: Record<PlanProfileSource, string> = {
   none: 'Planning profile: none could be read, so the planner saw no declared suites, commands, app address or QA.md.',
 }
 
-export function renderComment(result: RunResult, links: EvidenceLinks = { kind: 'relative' }): string {
+export function renderComment(input: RunResult, links: EvidenceLinks = { kind: 'relative' }): string {
   const posted = links.kind === 'artifact'
+  // Apply the same baseline as the check run even when a caller renders
+  // the public comment directly, outside the action's redaction step.
+  const result = posted ? redactResult(input) : input
   const cell = posted ? cellSpan : escapeCell
   const text = posted ? codeSpan : (value: string): string => value
   const baseRan = result.base?.status === 'executed'
