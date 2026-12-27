@@ -3795,7 +3795,9 @@ async function runFlowCheckJob(
     const stepGap = suiteStepGap(suite, ran)
     const attachment = suite.stdoutJson === undefined ? undefined : suiteJson(ran, rules)
     const missing = suite.stdoutJson !== undefined && attachment === undefined && ran.outcome === 'passed'
-      ? `expected a complete nonempty JSON object on stdout for ${suite.stdoutJson} (at most 16 KiB)`
+      ? ran.stdoutTruncated
+        ? `stdout was truncated at the capture limit, so ${suite.stdoutJson} could not be saved`
+        : `expected a complete nonempty JSON object on stdout for ${suite.stdoutJson} (at most 16 KiB)`
       : undefined
     const gap = stepGap ?? missing ?? (counted?.status === 'unverified' ? counted.reason : undefined)
     const outcome = gap === undefined ? ran : { ...ran, outcome: 'unverified' as const, reason: `suite ${suite.name}: ${gap}` }

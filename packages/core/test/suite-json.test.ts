@@ -58,17 +58,33 @@ test.each([
   ['missing', ''],
   ['empty', 'console.log("{}")'],
   ['malformed', 'console.log("hidden-value")'],
+  ['a truncated JSON object', `process.stdout.write('{"ok":')`],
   ['a sensitive key', 'console.log(JSON.stringify({"private-fixture": "hidden-value"}))'],
   ['too deeply nested', 'console.log(JSON.stringify({items: JSON.parse("[".repeat(40) + "0" + "]".repeat(40))}))'],
   ['a list', 'console.log("[1]")'],
   ['invalid UTF-8', 'process.stdout.write(Buffer.from([123,34,120,34,58,34,255,34,125]))'],
   ['oversized', 'console.log(JSON.stringify({text:"x".repeat(16384)}))'],
-  ['truncated to a valid tail', 'console.log(" ".repeat(1100000) + JSON.stringify({ok:true}))'],
 ])('suite JSON left unverified when output is %s', async (_, script) => {
   const saved = await run(script)
   expect(saved.criterion).toMatchObject({ outcome: 'unverified', reason: expect.stringContaining('receipt.json') })
   expect(saved.files).not.toContain('receipt.json')
   expect(saved.contents).not.toMatch(/hidden-value|private-fixture/)
+  const record = JSON.parse(await saved.read('suite.txt'))
+  expect(record.exit_code).toBe(0)
+  expect(record.reason).not.toContain('stdout was truncated')
+})
+
+test('suite JSON left unverified when stdout is truncated to a valid tail by the capture limit', async ({ task }) => {
+  // Exceed the 1 MiB stream capture, independently of the 16 KiB record limit.
+  const saved = await run('console.log(" ".repeat(1100000) + JSON.stringify({ok:true}))')
+  expect(saved.criterion).toMatchObject({ outcome: 'unverified', reason: expect.stringContaining('receipt.json') })
+  expect(saved.files).not.toContain('receipt.json')
+  const { exit_code, outcome, reason } = JSON.parse(await saved.read('suite.txt'))
+  expect(exit_code).toBe(0)
+  expect(outcome).toBe('unverified')
+  expect(reason).toContain('stdout was truncated')
+  expect(await saved.read('stdout.txt')).toBe('No complete JSON record saved.\n')
+  Object.assign(task.meta, { capture: { exit_code, outcome, reason } })
 })
 
 test('suite JSON keeps a complete compact record that would exceed the limit with indentation', async () => {
