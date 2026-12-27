@@ -3793,7 +3793,13 @@ async function runFlowCheckJob(
     // A failed JUnit testcase can describe a hook, even when the runner
     // skipped every step of the scenario (#463).
     const stepGap = suiteStepGap(suite, ran)
-    const gap = stepGap ?? (counted?.status === 'unverified' ? counted.reason : undefined)
+    const attachment = suite.stdoutJson === undefined ? undefined : suiteJson(ran, rules)
+    const missing = suite.stdoutJson !== undefined && attachment === undefined && ran.outcome === 'passed'
+      ? ran.stdoutTruncated
+        ? `stdout was truncated at the capture limit, so ${suite.stdoutJson} could not be saved`
+        : `expected a complete nonempty JSON object on stdout for ${suite.stdoutJson} (at most 16 KiB)`
+      : undefined
+    const gap = stepGap ?? missing ?? (counted?.status === 'unverified' ? counted.reason : undefined)
     const outcome = gap === undefined ? ran : { ...ran, outcome: 'unverified' as const, reason: `suite ${suite.name}: ${gap}` }
     const selection = check.filter === undefined ? {} : { filter: check.filter, ...(counted?.selected === undefined ? {} : { selected: counted.selected }) }
     const dir = join(evidenceDir, checkDir)
@@ -3807,10 +3813,20 @@ async function runFlowCheckJob(
     // Output that is not text keeps its text and has its binary spans saved
     // as notes (#470, #524), like a command check's.
     const who = `suite ${suite.name} at ${checkDir}`
-    const swept = {
-      stdout: redactText(suiteSaved(outcome, 'stdout', who), rules),
-      stderr: redactText(suiteSaved(outcome, 'stderr', who), rules),
+    // A partial JSON stream may expose a secret without its key. Keep only
+    // the structured, redacted record, including on failure and in excerpts.
+    const attachments: string[] = []
+    let stdout: string
+    if (suite.stdoutJson === undefined) {
+      stdout = redactText(suiteSaved(outcome, 'stdout', who), rules)
+    } else if (attachment === undefined) {
+      stdout = 'No complete JSON record saved.\n'
+    } else {
+      await writeFile(join(dir, suite.stdoutJson), attachment)
+      attachments.push(suite.stdoutJson)
+      stdout = `Saved as ${suite.stdoutJson}\n`
     }
+    const swept = { stdout, stderr: redactText(suiteSaved(outcome, 'stderr', who), rules) }
     await writeFile(join(dir, 'stdout.txt'), swept.stdout)
     await writeFile(join(dir, 'stderr.txt'), swept.stderr)
     // Cut only after the sweep. The paired excerpts also travel with a
@@ -3859,7 +3875,7 @@ async function runFlowCheckJob(
     return {
       status: outcome.outcome,
       ...(reason === undefined ? {} : { reason }),
-      evidence: inEvidence(['suite.txt', 'stdout.txt', 'stderr.txt', ...excerpts]),
+      evidence: inEvidence(['suite.txt', 'stdout.txt', 'stderr.txt', ...attachments, ...excerpts]),
     }
   }
   // The masks are the profile's own (#119): they black out their page regions
@@ -4763,6 +4779,39 @@ function failedFilteredSuiteRun(
     reason: `the filter ${filter} ran no test and the suite exited ${code ?? 'unknown'}, so nothing it names was exercised`,
     selected: [],
   }
+}
+
+// Only the runner's captured stdout can supply the record. Never follow
+// a path supplied in the output or interpret a truncated tail as a report.
+function suiteJson(ran: SuiteCheckOutcome, rules: readonly RedactionRule[]): string | undefined {
+  if (ran.stdoutTruncated || !ran.stdoutBytes || ran.stdoutBytes.length > SUITE_TAIL_BYTES) return undefined
+  const text = decodeText(ran.stdoutBytes)
+  if (text === undefined) return undefined
+  let record: unknown
+  try {
+    record = JSON.parse(text)
+  } catch {
+    // A parser diagnostic may include the unredacted input.
+    return undefined
+  }
+  if (!record || typeof record !== 'object' || Array.isArray(record) || Object.keys(record).length === 0) return undefined
+  // Redaction covers values. Refuse keys that would expose secrets and
+  // bound the depth before walking and serializing the object recursively.
+  const pending = [{ node: record, depth: 1 }]
+  while (pending.length) {
+    const { node, depth } = pending.pop()!
+    if (depth > 32) return undefined
+    for (const [key, value] of Object.entries(node)) {
+      if (redactText(key, rules) !== key) return undefined
+      if (typeof value === 'number' && !Number.isFinite(value)) return undefined
+      if (value && typeof value === 'object') pending.push({ node: value, depth: depth + 1 })
+    }
+  }
+  const swept = redactValue(record, rules)
+  const pretty = `${JSON.stringify(swept, null, 2)}\n`
+  if (Buffer.byteLength(pretty) <= SUITE_TAIL_BYTES) return pretty
+  const saved = JSON.stringify(swept)
+  return Buffer.byteLength(saved) <= SUITE_TAIL_BYTES ? saved : undefined
 }
 
 /**

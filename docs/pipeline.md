@@ -821,6 +821,31 @@ things hold:
   against the base. When the exit code itself is the assertion, use
   `kind: command`. A command suite can fail silently.
 
+  To give the verifier a small structured record, have a command suite
+  print one JSON object on stdout. Send diagnostics to stderr.
+
+  ```yaml
+  suites:
+    - name: purchase
+      kind: command
+      command: node checks/purchase.mjs
+      stdoutJson: receipt.json
+  ```
+
+  QARE redacts the object and links the file beside `suite.txt`. It puts
+  a pointer in `stdout.txt` so the unswept stream never appears in a
+  failure summary. The filename must start with a lowercase letter,
+  followed by up to 62 lowercase letters, digits, underscores or hyphens
+  and then `.json`. QARE reserves `result.json`.
+
+  Use a nonempty UTF-8 object with at most 32 levels of nesting. Keep
+  both the output and the redacted record within 16 KiB. Use fixed field
+  names and put sensitive values only in fields, never in their names.
+  A missing, invalid, truncated or unsafe record leaves a successful
+  command unverified. The verifier still decides whether the evidence
+  supports the claim. A filtered suite needs stdout for its test report
+  and cannot set `stdoutJson`.
+
   A suite that runs your project's own tests can take a filter, so one
   criterion runs one test. `filter` names the placeholder of the command that
   takes a test name or path, and `report` the machine-readable format the

@@ -280,6 +280,8 @@ export interface ProfileSuite {
   name: string
   command: string
   kind: ProfileSuiteKind
+  /** Save the whole stdout object under this basename, redacted as JSON (#599). */
+  stdoutJson?: string
   /**
    * True when the suite's command mutates shared state of the app (#48), so
    * a criterion the ledger verifies by this suite runs against an app
@@ -1565,7 +1567,15 @@ function parseSuite(value: unknown, index: number): ProfileSuite {
   if (value.isolated !== undefined && typeof value.isolated !== 'boolean')
     fail(`${base}.isolated`, 'isolated must be a boolean')
   const command = nonEmptyString(value.command, `${base}.command`, 'command')
+  const { stdoutJson } = value
+  if (stdoutJson !== undefined) {
+    if (kind !== 'command' || value.filter !== undefined || value.report !== undefined)
+      fail(`${base}.stdoutJson`, 'stdoutJson requires a command suite without a filter or report')
+    if (typeof stdoutJson !== 'string' || !/^[a-z][a-z0-9_-]{0,62}\.json$/.test(stdoutJson) || stdoutJson === 'result.json')
+      fail(`${base}.stdoutJson`, 'use a lowercase JSON filename such as receipt.json, without a path or the reserved name result.json')
+  }
   return {
+    ...(stdoutJson === undefined ? {} : { stdoutJson }),
     name: nonEmptyString(value.name, `${base}.name`, 'name'),
     command,
     kind: kind as ProfileSuiteKind,
