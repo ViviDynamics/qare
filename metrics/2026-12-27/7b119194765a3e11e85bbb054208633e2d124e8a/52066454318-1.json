@@ -1,0 +1,72 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-27T06:10:11.416Z",
+  "runId": "pr-598",
+  "startedAt": "2026-12-27T06:09:07.641Z",
+  "finishedAt": "2026-12-27T06:09:20.794Z",
+  "wallMs": 13153,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-5954b77f08f50917",
+        "outcome": "unverified",
+        "reason": "verifier: The criterion needs the saved message.json in the readable evidence. The listed evidence does not include it: suite.txt, stdout.txt and stderr.txt are the only files given, and none of them is message.json. stdout.txt also holds the full message record inline, not the 'Saved as message.json' pointer that the diff's stdoutJson handling writes for this suite. So the run's evidence does not match the code under review, and the saved-message claim is not shown. The inbox placement and DKIM pass appear only inside that inline record, and the nested missing-code result is in stderr.txt."
+      },
+      {
+        "id": "c-0cd5f996e3ef8de3",
+        "outcome": "proven"
+      }
+    ],
+    "counts": {
+      "unverified": 1,
+      "proven": 1
+    }
+  },
+  "qareVersion": "2026.12.69",
+  "model": {
+    "plan": {
+      "inputTokens": 72701,
+      "outputTokens": 2128
+    },
+    "judge": {
+      "inputTokens": 71727,
+      "outputTokens": 3469
+    }
+  },
+  "context": {
+    "pr": 598
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-27T06:04:29Z",
+      "completedAt": "2026-12-27T06:05:45Z",
+      "wallMs": 76000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-27T06:05:59Z",
+      "completedAt": "2026-12-27T06:06:31Z",
+      "wallMs": 32000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-27T06:06:37Z",
+      "completedAt": "2026-12-27T06:07:50Z",
+      "wallMs": 73000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-27T06:07:57Z",
+      "completedAt": "2026-12-27T06:09:32Z",
+      "wallMs": 95000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-27T06:09:38Z",
+      "completedAt": "2026-12-27T06:10:13Z",
+      "wallMs": 35000
+    }
+  ]
+}
