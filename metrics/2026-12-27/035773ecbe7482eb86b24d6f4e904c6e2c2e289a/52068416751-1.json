@@ -1,0 +1,72 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-27T06:29:29.753Z",
+  "runId": "pr-598",
+  "startedAt": "2026-12-27T06:28:18.380Z",
+  "finishedAt": "2026-12-27T06:28:32.908Z",
+  "wallMs": 14528,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-5954b77f08f50917",
+        "outcome": "unverified",
+        "reason": "verifier: The run's own suite output does not show a saved message.json. The suite's stdout.txt holds the full message inline (address, excerpt, authentication block, placement \"inbox\") instead of the \"Saved as message.json\" pointer that the new stdoutJson handling writes. No message.json file appears in the criterion's evidence list, so the verifier cannot read the message the criterion names. The inline output matches the pre-attachment behaviour the diff itself describes. The inbox placement and DKIM pass do appear in that inline text, and the nested unverified result (\"carries no one-time code\") is in stderr.txt, but the attachment the criterion requires is not shown."
+      },
+      {
+        "id": "c-0cd5f996e3ef8de3",
+        "outcome": "proven"
+      }
+    ],
+    "counts": {
+      "unverified": 1,
+      "proven": 1
+    }
+  },
+  "qareVersion": "2026.12.69",
+  "model": {
+    "plan": {
+      "inputTokens": 75109,
+      "outputTokens": 3359
+    },
+    "judge": {
+      "inputTokens": 75680,
+      "outputTokens": 3970
+    }
+  },
+  "context": {
+    "pr": 598
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-27T06:23:24Z",
+      "completedAt": "2026-12-27T06:24:48Z",
+      "wallMs": 84000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-27T06:25:04Z",
+      "completedAt": "2026-12-27T06:25:31Z",
+      "wallMs": 27000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-27T06:25:39Z",
+      "completedAt": "2026-12-27T06:26:49Z",
+      "wallMs": 70000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-27T06:26:56Z",
+      "completedAt": "2026-12-27T06:28:49Z",
+      "wallMs": 113000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-27T06:28:56Z",
+      "completedAt": "2026-12-27T06:29:32Z",
+      "wallMs": 36000
+    }
+  ]
+}
