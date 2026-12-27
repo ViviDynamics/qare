@@ -42,46 +42,33 @@ manifest against the read-only checkout.
 - When the run has no build (a pull request whose workspace does not
   build), the command says so, exits 77, and the criterion is unverified.
 
-Executable mail self-checks (#290): these criteria describe qare's source,
-not the Wikipedia application. Never substitute a Wikipedia password-reset
-flow or a real mailbox for a check of the harness's parser or evidence writer.
-The profile declares two checks that run the changed checkout in the published
-Node image, without a build, test runner, network, model or credentials:
+Mail evidence (#290, #597) uses a synthetic message. Never use a real
+mailbox or a Wikipedia password reset.
 
-- Quoted Authentication-Results values: `node -- .qa/checks/mail-evidence.mjs quoted-auth`.
-  It invokes the checkout's parser and asserts that spaces around equals signs
-  in quoted reason and selector values survive. Its output contains the actual
-  parsed values.
-- A mail check whose message carries no code: `node -- .qa/checks/mail-evidence.mjs missing-code`.
-  It invokes the checkout's runJob with a controlled message and boot adapters,
-  opens that job's `result.json` and follows the single evidence link from
-  the unverified mail criterion to its redacted `message.json`. It checks the
-  message and the delivery proof against the same named check. In the output,
-  `nestedRun` identifies the job, mail check, missing-code reason and linked
-  evidence. `readBack` gives the path and byte count read from that link.
-  `message` contains the saved delivery details and `proof` the mail proof.
-
-Choose the declared mail-self-check command with the matching check name for
-these two checks. The source loader uses Node's TypeScript transformer and
-the image's production YAML dependency to run the source from the checkout.
-Scratch is restricted to .qa/checks/scratch.
-The profile has no mailbox for mail checks against its target.
-
-For a pull request changing how the runner **retains the message after
-cleanup**, use the checkout's integration test through `unit-test`.
+For a PR changing how the runner retains `message.json` after cleanup, use
+the checkout's integration test through `unit-test`.
 
     node -- .qa/checks/unit-test.mjs packages/core/test/qa-self-check.test.ts the.mail.suite.*
 
-It runs the `mail-missing-code` suite with the checkout's runner, reopens
-the redacted result and follows the verifier's link to `message.json`.
-Running the suite directly uses the published runner. Versions through
-2026.12.69 leave the message inline in `stdout.txt` and cannot exercise
-the new attachment handling.
+It runs `mail-missing-code` with the checkout's runner, reopens the redacted
+result and follows the verifier's link. Running the suite directly uses the
+published runner. Version 2026.12.69 leaves the message inline in `stdout.txt`
+and cannot exercise the new attachment handling.
 
-On the nightly run, the suite adds `--message-json` to send the saved
-bytes to QARE on stdout. Inspect `message.json` for inbox placement and
-the DKIM result. Compare its digest with `sha256` in `stderr.txt`, where
-`nestedRun` records why the code check stayed unverified.
+For the parser or the nested job, use the declared `mail-self-check`
+commands. Both run the checkout's source offline without a build. Scratch
+is restricted to `.qa/checks/scratch`.
+
+- `node -- .qa/checks/mail-evidence.mjs quoted-auth` checks that quoted
+  Authentication-Results reasons and selectors keep spaces around equals signs.
+- `node -- .qa/checks/mail-evidence.mjs missing-code` follows the link
+  from the unverified mail check in `result.json` to its saved message.
+  Compare `nestedRun` and `readBack` with `message` and `proof`.
+
+The nightly suite adds `--message-json` to send the saved bytes to QARE.
+Inspect the attached `message.json` for inbox placement and DKIM pass.
+Compare its digest with `sha256` in `stderr.txt`, where `nestedRun` records
+why the code check stayed unverified.
 
 For pipeline defaults (#380), use the pipeline-defaults-check command
 `node -- .qa/checks/pipeline-defaults.mjs <check>` with `flake` (retries and
