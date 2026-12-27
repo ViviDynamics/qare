@@ -1,0 +1,72 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-27T07:03:42.185Z",
+  "runId": "pr-600",
+  "startedAt": "2026-12-27T07:02:35.009Z",
+  "finishedAt": "2026-12-27T07:02:47.560Z",
+  "wallMs": 12551,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-f500990476a7fabd",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-2da7f060ef55c6d8",
+        "outcome": "unverified",
+        "reason": "verifier: The evidence does not show truncated JSON being left unverified. No test feeds an incomplete record such as `{\"ok\":` to a successful command. The closest case, 'truncated to a valid tail', pads about 1.1 MB of spaces before a complete valid object, so it exercises oversize, not truncation. The truncation path (`stdoutTruncated`) is never exercised by a test. The missing, empty, malformed, sensitive-key, nested, list, UTF-8, and oversized cases are covered and pass in the selected tests and the 21-test run."
+      }
+    ],
+    "counts": {
+      "proven": 1,
+      "unverified": 1
+    }
+  },
+  "qareVersion": "2026.12.69",
+  "model": {
+    "plan": {
+      "inputTokens": 65072,
+      "outputTokens": 2252
+    },
+    "judge": {
+      "inputTokens": 60472,
+      "outputTokens": 3772
+    }
+  },
+  "context": {
+    "pr": 600
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-27T06:58:04Z",
+      "completedAt": "2026-12-27T06:59:43Z",
+      "wallMs": 99000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-27T06:59:49Z",
+      "completedAt": "2026-12-27T07:00:12Z",
+      "wallMs": 23000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-27T07:00:18Z",
+      "completedAt": "2026-12-27T07:01:07Z",
+      "wallMs": 49000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-27T07:01:17Z",
+      "completedAt": "2026-12-27T07:03:02Z",
+      "wallMs": 105000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-27T07:03:07Z",
+      "completedAt": "2026-12-27T07:03:45Z",
+      "wallMs": 38000
+    }
+  ]
+}
