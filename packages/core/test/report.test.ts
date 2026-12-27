@@ -63,7 +63,7 @@ test('a run that recorded no criterion has no table, only the verdict and the co
 test('a criterion with no text is named by its id, and one with no evidence has an empty evidence cell', () => {
   const report = renderReport(run('blocked', [{ id: 'boot', outcome: 'unverified', reason: 'compose never came up' }]), { kind: 'artifact' })
   const row = tableRows(report)[1] ?? ''
-  expect(cells(row).map((cell) => cell.trim())).toEqual(['`boot`', 'unverified', '`could not verify (environment): compose never came up`', ''])
+  expect(cells(row).map((cell) => cell.trim())).toEqual(['`boot`', 'unverified', '`could not verify (environment): compose never came up`<br>**Next** Inspect the run log and restore the missing prerequisite before rerunning.', ''])
 })
 
 test('a hostile criterion text cannot break the table, inject HTML, links or mentions, or end its code span (#472)', () => {
@@ -207,4 +207,77 @@ test('a blocked run whose comment was not posted says where the report is instea
 test('workflow command data escapes %, CR and LF, and a property also escapes : and , (#476)', () => {
   expect(escapeWorkflowData('100% a\r\nb')).toBe('100%25 a%0D%0Ab')
   expect(escapeWorkflowProperty('a: b, c%\n')).toBe('a%3A b%2C c%25%0A')
+})
+
+test('a posted comment and job report give each unverified criterion its own next step for empty selection and thin evidence (#603)', () => {
+  const selection = 'the check ran nothing: filter matched zero tests'
+  const finding = 'the receipt does not show the amount'
+  const result = run('blocked', [
+    { id: 'filter', outcome: 'unverified', reason: selection },
+    { id: 'receipt', outcome: 'unverified', reason: 'verifier: ' + finding, evidence: ['receipt/page.png'] },
+    { id: 'paid', outcome: 'proven', evidence: ['paid/response.json'] },
+  ])
+  const before = structuredClone(result)
+  const links = { kind: 'artifact', url: ARTIFACT } as const
+  const check = renderCheckRun(result, { links })
+  for (const markdown of [renderComment(result, links), renderReport(result, links), check.summary]) {
+    const rows = tableRows(markdown)
+    expect(rows[1]).toContain(selection)
+    expect(rows[1]).toContain('**Next** Check the test filter')
+    expect(rows[2]).toContain(finding)
+    expect(rows[2]).toContain('**Next** Add an assertion')
+    expect(rows[2]).toContain('[1 file](<' + ARTIFACT + '>)')
+    expect(rows[3]).not.toContain('**Next**')
+    expect(rows.slice(1).map(row => cells(row).length)).toEqual([4, 4, 4])
+  }
+  expect(check.conclusion).toBe('neutral')
+  expect(result).toEqual(before)
+})
+
+test('a failed model call during planning gets different guidance from a missing check and preserves redaction and evidence (#603)', () => {
+  const reason = 'the planner could not plan it: planning failed (the model call failed)'
+  const token = ['ghp_', 'abcdefghijklmnopqrstuvwxyz0123456789'].join('')
+  const result = run('blocked', [
+    { id: 'model', outcome: 'unverified', reason },
+    { id: 'command', outcome: 'unverified', reason: 'the planner could not plan it: no declared command runs this test' },
+    { id: 'review', outcome: 'unverified', reason: 'verifier did not answer: ' + token, evidence: ['review/stdout.txt'] },
+  ])
+  const before = structuredClone(result)
+  const links = { kind: 'artifact', url: ARTIFACT } as const
+  const comment = renderComment(result, links)
+  const report = renderReport(result, links)
+  const check = renderCheckRun(result, { links })
+  expect(comment.split('\n')).toContain('## QARE run: blocked')
+  expect(report.split('\n')[0]).toBe('## QARE verdict: blocked')
+  expect(check.summary.split('\n')[0]).toBe('verdict blocked: 0 proven, 0 failed, 3 unverified')
+  expect(check.conclusion).toBe('neutral')
+  for (const markdown of [comment, report, check.summary]) {
+    const rows = tableRows(markdown)
+    expect(rows[1]).toContain(reason)
+    expect(rows[1]).toContain('**Next** Check model availability')
+    expect(rows[2]).toContain('**Next** Identify a runnable check')
+    expect(rows[3]).toContain('**Next** Check the judge log')
+    expect(rows[3]).toContain('[1 file](<' + ARTIFACT + '>)')
+    expect(markdown).not.toContain(token)
+    expect(markdown).toContain('[redacted]')
+  }
+  expect(result).toEqual(before)
+})
+
+test.each([
+  ['compose build exited 1: the model call failed', 'build log'],
+  ['the planner could not plan it: planning failed (PlanStepError: the planning run did not complete (stop reason max_tokens))', 'smaller batch'],
+  ["the planner could not plan it (outside a pull request's reach: release): requires publishing", 'named stage'],
+  ['  ', 'original run log'],
+  ['check timed out after 90000ms', 'last completed step'],
+  ["the planner could not plan it: its only check is another criterion's, after one correction", 'distinct assertion'],
+  ['refused: missing stub', 'declared boundary'],
+  ['the check ran nothing: the model call failed', 'test filter'],
+  ['verifier: the model call failed to show the value', 'Add an assertion'],
+  ['quarantined (flaky)', 'flaky check'],
+  ['waived by reviewer', 'human confirmation'],
+])('next steps follow the recorded cause of %s (#603)', (reason, fragment) => {
+  const result = run('blocked', [{ id: 'one', outcome: 'unverified', reason }])
+  const row = tableRows(renderReport(result, { kind: 'artifact' }))[1]!
+  expect(row.split('**Next** ')[1]).toContain(fragment)
 })

@@ -4,10 +4,11 @@ import type { ModelUsage } from './metrics.js'
 import type { PlanProfileSource } from './plan.js'
 import { missingStubReason } from './egress.js'
 import { OUT_OF_REACH, REACH_CLASSES, outOfReachClassOf, outOfReachDetail, type ReachClass } from './reach.js'
+import { unverifiedReasonClass, type UnverifiedReasonClass } from './reason-class.js'
 import { redactResult } from './redact.js'
 import { BOUNDARY_REFUSAL } from './vm-record.js'
 import type { RunBoundary } from './vm-boundary.js'
-import { serviceFailed, VERIFIER_FINDING, verifierHold, type CriterionResult, type RunBootFailure, type RunBootService, type RunEgress, type RunResult, type RunVerdict } from './result.js'
+import { serviceFailed, VERIFIER_FINDING, verifierHold, type CriterionResult, type UnverifiedCriterionResult, type RunBootFailure, type RunBootService, type RunEgress, type RunResult, type RunVerdict } from './result.js'
 
 export interface CheckRunPayload {
   title: string
@@ -60,52 +61,60 @@ function failedReason(criterion: CriterionResult): string {
   return ''
 }
 
-type UnverifiedCause = 'waived' | 'quarantine' | 'verifier' | 'thin' | 'out-of-reach' | 'planning' | 'ran-nothing' | 'environment'
-
-/**
- * How a run starts the reason of a criterion that nothing could check because
- * of how it was planned (#64, #472): the planner could not plan it, its planned
- * command needs a shell, or its check named something the runner does not
- * have. The pipeline's execute job reads the same three openings.
- */
-const PLANNING_PREFIXES = ['the planner could not plan it', 'the planned command cannot run', 'check could not start']
-
-/**
- * How a run starts the reason of a criterion whose check said, by the exit
- * its declared command names, that it ran nothing (#529). The pipeline's
- * execute job reads the same opening.
- */
-const RAN_NOTHING_PREFIX = 'the check ran nothing'
-
-// judge names the cause at the start of the reason: a human waiver, the
-// verifier being unable to check what the checks proved, or the verifier
-// finding the evidence too thin to prove it (#373), which is a gap in the
-// check. Anything else is the environment, which is where every other
-// unverified criterion comes from.
-function unverifiedCause(criterion: CriterionResult): UnverifiedCause {
+// The judge distinguishes a missing review from a finding. A check's log
+// may itself quote a model error, so reserve planning advice for a planner
+// failure. Historical metrics keep their original classification.
+function unverifiedCause(criterion: CriterionResult): UnverifiedReasonClass | 'thin' {
   const reason = 'reason' in criterion && typeof criterion.reason === 'string' ? criterion.reason : ''
-  if (reason.startsWith('waived by ')) return 'waived'
-  if (reason.startsWith('quarantined (')) return 'quarantine'
   const hold = verifierHold(reason)
   if (hold !== undefined) return hold
-  // Before planning, whose opening it shares (#546).
-  if (outOfReachClassOf(reason) !== undefined) return 'out-of-reach'
-  if (PLANNING_PREFIXES.some((prefix) => reason.startsWith(prefix))) return 'planning'
-  if (reason.startsWith(RAN_NOTHING_PREFIX)) return 'ran-nothing'
+  const cause = unverifiedReasonClass(reason)
+  if (cause !== 'model') return cause
+  if (reason.startsWith('the planner could not plan it: ')) return 'model'
+  if (reason.startsWith('the check ran nothing')) return 'ran-nothing'
+  if (reason.startsWith('refused: ')) return 'refused'
   return 'environment'
+}
+
+// Only fixed guidance enters Markdown here. Keep the original observation
+// in its code span and never turn recorded output into a suggested command.
+function nextStep(criterion: UnverifiedCriterionResult): string {
+  const reason = criterion.reason
+  switch (unverifiedCause(criterion)) {
+    case 'thin': return 'Add an assertion that shows the missing observation and save its output.'
+    case 'verifier': return 'Check the judge log and retry verification on the saved evidence.'
+    case 'model': return 'Check model availability and the planning log, then rerun planning.'
+    case 'ran-nothing': return 'Check the test filter and prerequisites. Confirm the intended test runs.'
+    case 'planning':
+      if (reason.startsWith("the planner could not plan it: its only check is another criterion's"))
+        return 'Give this criterion a distinct assertion or test selector.'
+      if (reason.startsWith('the planner could not plan it: planning failed (PlanStepError: the planning run did not complete'))
+        return 'Check the planning log for the stop reason and retry with a smaller batch.'
+      return 'Identify a runnable check and declare it in the QA profile.'
+    case 'out-of-reach': return 'Track this in the issue and verify it at the named stage.'
+    case 'quarantined': return 'Stabilize the flaky check and review its quarantine before rerunning.'
+    case 'waived': return 'Record human confirmation before relying on this waiver.'
+    case 'refused': return 'Review the declared boundary and supply the missing test dependency safely.'
+    case 'unrecorded': return 'Look for the original run log or collect fresh evidence.'
+    case 'environment':
+      if (reason.startsWith('compose build exited')) return 'Inspect the build log and fix the first failing image step.'
+      if (reason.startsWith('check timed out')) return 'Find the last completed step in the check log and reproduce the stall.'
+      return 'Inspect the run log and restore the missing prerequisite before rerunning.'
+  }
 }
 
 function outcomeReason(criterion: CriterionResult): string {
   if (criterion.outcome === 'unverified') {
     const cause = unverifiedCause(criterion)
     if (cause === 'waived') return `waived (human): ${criterion.reason}`
-    if (cause === 'quarantine') return `quarantined (flake): ${criterion.reason}`
+    if (cause === 'quarantined') return `quarantined (flake): ${criterion.reason}`
     if (cause === 'verifier') return `not independently checked: ${criterion.reason}`
     if (cause === 'thin') return `thin evidence: ${criterion.reason.slice(VERIFIER_FINDING.length)}`
     // The class is in the outcome cell (#546); the reason is the planner's own.
     if (cause === 'out-of-reach') return outOfReachDetail(criterion.reason)
     // The reason already says it in plain words (#472).
-    if (cause === 'planning' || cause === 'ran-nothing') return criterion.reason
+    if (cause === 'unrecorded') return 'reason not recorded'
+    if (cause !== 'environment') return criterion.reason
     return `could not verify (environment): ${criterion.reason}`
   }
   return failedReason(criterion)
@@ -341,9 +350,11 @@ const POSTED_TABLE_HEADER = ['| criterion | outcome | reason | evidence |', '| -
 
 /** One row per criterion of the published table (#472); every piece of run or issue text is a code span. */
 function postedRows(criteria: readonly CriterionResult[], links: Extract<EvidenceLinks, { kind: 'artifact' }>, baseRan: boolean): string[] {
-  return inReachOrder(criteria).map(
-    (criterion) => `| ${postedCriterionCell(criterion)} | ${outcomeCell(criterion)} | ${cellSpan(reasonCell(criterion, baseRan))} | ${evidenceCell(criterion, links)} |`,
-  )
+  return inReachOrder(criteria).map((criterion) => {
+    const reason = cellSpan(reasonCell(criterion, baseRan))
+    const guidance = criterion.outcome === 'unverified' ? `<br>**Next** ${nextStep(criterion)}` : ''
+    return `| ${postedCriterionCell(criterion)} | ${outcomeCell(criterion)} | ${reason}${guidance} | ${evidenceCell(criterion, links)} |`
+  })
 }
 
 /**
@@ -469,8 +480,11 @@ const PLANNING_PROFILE: Record<PlanProfileSource, string> = {
   none: 'Planning profile: none could be read, so the planner saw no declared suites, commands, app address or QA.md.',
 }
 
-export function renderComment(result: RunResult, links: EvidenceLinks = { kind: 'relative' }): string {
+export function renderComment(input: RunResult, links: EvidenceLinks = { kind: 'relative' }): string {
   const posted = links.kind === 'artifact'
+  // Apply the same baseline as the check run even when a caller renders
+  // the public comment directly, outside the action's redaction step.
+  const result = posted ? redactResult(input) : input
   const cell = posted ? cellSpan : escapeCell
   const text = posted ? codeSpan : (value: string): string => value
   const baseRan = result.base?.status === 'executed'
@@ -702,7 +716,7 @@ export function renderComment(result: RunResult, links: EvidenceLinks = { kind: 
   }
   const unverified = result.criteria.filter(criterion => criterion.outcome === 'unverified')
   const causes = new Set(unverified.map(unverifiedCause))
-  if (causes.has('quarantine'))
+  if (causes.has('quarantined'))
     lines.push(
       '',
       'Quarantined checks failed and passed across the attempts this run gave them, so they decided nothing: their criteria are unverified, and the checks are skipped, with the reason and date they were quarantined, until someone removes them from the quarantine.',

@@ -48,7 +48,7 @@ test('job-summary run prints the counts and each criterion with its reason, link
   expect(await main(['job-summary', 'run', '--result', result, '--artifact-url', ARTIFACT], out.writer, capture().writer)).toBe(0)
   expect(out.text()).toContain('## QARE run, before the judge reviews it: blocked')
   expect(out.text()).toContain('Criteria: 0 proven, 0 failed, 1 unverified.')
-  expect(out.text()).toContain('| `The export is pleasant` (`c-2`) | unverified | `the planner could not plan it: pleasant is not something a check can show` | [1 file](<')
+  expect(out.text()).toContain('| `The export is pleasant` (`c-2`) | unverified | `the planner could not plan it: pleasant is not something a check can show`<br>**Next** Identify a runnable check and declare it in the QA profile. | [1 file](<')
   // An empty artifact URL is what a workflow expression gives for no upload: no link.
   const bare = capture()
   expect(await main(['job-summary', 'run', '--result', result, '--artifact-url', ''], bare.writer, capture().writer)).toBe(0)

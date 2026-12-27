@@ -356,6 +356,14 @@ Only blocked moves: passed is still a success, failed a failure, and refused
 and waived stay neutral. The opt-in needs a qare whose image knows it; an
 older image stops the publish step by name rather than posting neutral.
 
+Look for **Next** in the reason cell of each unverified row in the comment,
+job summary or check run. A filter that selected no tests needs a check of
+the selector and prerequisites. A verifier finding calls for a stronger
+observation, while a missing answer calls for checking the judge log. A
+model error during planning calls for restoring the model and replanning.
+These hints come from the recorded reason and leave the verdict and evidence
+unchanged.
+
 ### A check that ran nothing
 
 ```yaml
