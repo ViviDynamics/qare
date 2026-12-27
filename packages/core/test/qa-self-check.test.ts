@@ -1,7 +1,12 @@
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { expect, test } from 'vitest'
+import { expect, onTestFinished, test } from 'vitest'
+import { evidenceOf, loadProfile, prepareVerifierInputs, redactEvidenceDir, runJob, type Job } from '../src/index.js'
 import { redactText } from '../src/redact.js'
 
 const exec = promisify(execFile)
@@ -35,6 +40,39 @@ test.each(['quoted-auth', 'missing-code'])('the raw-checkout mail self-check exe
     expect(observed.message.receiver).toBe('mx.receiver.example')
     expect(observed.proof.delivery).toContain('dkim=pass')
   }
+})
+
+test('the mail suite gives the verifier the saved message after cleanup while the missing code stays unverified', async () => {
+  const evidenceDir = await mkdtemp(join(tmpdir(), 'qare-mail-suite-'))
+  onTestFinished(() => rm(evidenceDir, { recursive: true, force: true }))
+  // Keep the actual suites, without provisioning the unrelated command cells.
+  const { suites, target, stubs, visual } = await loadProfile(join(checkout, '.qa'))
+  const job: Job = {
+    id: 'outer', repoPath: checkout, baseRef: 'main', headRef: 'HEAD', profile: { inline: { suites, target, stubs, visual } }, evidenceDir, post: 'none',
+    criteria: [{ id: 'delivery', text: 'mail retains delivery evidence', checks: [{ kind: 'flow', suite: 'mail-missing-code' }] }],
+  }
+  const { result } = await runJob(job, { probe: async () => ({ ok: true }) })
+  const criterion = result.criteria[0]!
+  expect(criterion.outcome, criterion.reason).toBe('proven')
+  const { claims } = prepareVerifierInputs({
+    criteria: [{ criterionId: criterion.id, outcome: criterion.outcome, regression: false }],
+    texts: { delivery: job.criteria[0]!.text }, evidence: { delivery: evidenceOf(criterion) }, diff: '',
+  })
+  const message = 'checks/delivery/0/message.json'
+  expect(claims[0]?.evidence).toContain(message)
+  const uploaded = await redactEvidenceDir(evidenceDir)
+  expect(uploaded.files).toContain(message)
+  const bytes = await readFile(join(evidenceDir, message))
+  expect(JSON.parse(bytes.toString())).toMatchObject({
+    placement: 'inbox',
+    authentication: { authserv: 'mx.receiver.example', results: [{ method: 'dkim', result: 'pass', aligned: true }] },
+  })
+  const diagnostics = await readFile(join(evidenceDir, 'checks/delivery/0/stderr.txt'), 'utf8')
+  const observed = JSON.parse(diagnostics.split('\n').find((line) => line.startsWith('{'))!)
+  expect(observed.attachment).toBe('message.json')
+  expect(observed.sha256).toBe(createHash('sha256').update(bytes).digest('hex'))
+  expect(observed.readBack).toEqual({ path: 'checks/mail/0/message.json', bytes: bytes.length })
+  expect(observed.nestedRun).toMatchObject({ outcome: 'unverified', reason: expect.stringContaining('carries no one-time code') })
 })
 
 test('the mail self-check refuses an unknown check rather than passing without assertions', async () => {

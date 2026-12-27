@@ -29,7 +29,7 @@ test("the repository's own profile loads as a target profile", async () => {
   // the mail self-checks, and nothing that runs the repository's test suites.
   expect(profile.suites).toEqual([
     { name: 'mail-quoted-auth', command: 'node -- .qa/checks/mail-evidence.mjs quoted-auth', kind: 'command' },
-    { name: 'mail-missing-code', command: 'node -- .qa/checks/mail-evidence.mjs missing-code', kind: 'command' },
+    { name: 'mail-missing-code', command: 'node -- .qa/checks/mail-evidence.mjs missing-code --message-json', kind: 'command', stdoutJson: 'message.json' },
   ])
 })
 

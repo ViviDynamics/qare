@@ -60,6 +60,10 @@ Node image, without a build, test runner, network, model or credentials:
   `nestedRun` identifies the job, mail check, missing-code reason and linked
   evidence. `readBack` gives the path and byte count read from that link.
   `message` contains the saved delivery details and `proof` the mail proof.
+  The nightly suite adds `--message-json` to send the bytes from that link
+  to QARE on stdout. Open the attached `message.json` for placement and
+  authentication. In `stderr.txt`, the same job's `nestedRun` names the
+  missing code and `sha256` identifies the saved message before cleanup.
 
 Choose the declared mail-self-check command with the matching check name for
 these behaviours. The source loader uses Node's TypeScript transformer and the
