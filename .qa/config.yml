@@ -111,7 +111,7 @@ commands:
 # three mail criteria (#290) are proven on the default branch every day.
 suites:
   - { name: mail-quoted-auth, command: "node -- .qa/checks/mail-evidence.mjs quoted-auth", kind: command }
-  - { name: mail-missing-code, command: "node -- .qa/checks/mail-evidence.mjs missing-code", kind: command }
+  - { name: mail-missing-code, command: "node -- .qa/checks/mail-evidence.mjs missing-code --message-json", kind: command, stdoutJson: message.json }
 
 # Who hears of a finding on main that no change can be blamed for (#154).
 findings:

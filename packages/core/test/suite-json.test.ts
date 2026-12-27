@@ -74,6 +74,24 @@ test.each([
   expect(record.reason).not.toContain('stdout was truncated')
 })
 
+test('suite JSON leaves missing stdout unverified even when a diagnostic names a real message file', async ({ task }) => {
+  // The mail suite names its attachment on stderr. Only stdout can supply the record.
+  const saved = await run(`
+    require('node:fs').writeFileSync('message.json', JSON.stringify({ placement: 'inbox' }))
+    console.error(JSON.stringify({ attachment: 'message.json' }))
+  `, { ...suite, stdoutJson: 'message.json' })
+  const { exit_code, outcome, reason } = JSON.parse(await saved.read('suite.txt'))
+  expect(exit_code).toBe(0)
+  expect(outcome).toBe('unverified')
+  expect(reason).toContain('stdout for message.json')
+  expect(saved.criterion).toMatchObject({ outcome, reason })
+  expect(JSON.parse(await saved.read('stderr.txt'))).toEqual({ attachment: 'message.json' })
+  expect(await saved.read('stdout.txt')).toBe('No complete JSON record saved.\n')
+  expect(saved.files).not.toContain('message.json')
+  expect(evidenceOf(saved.criterion)).not.toContain('checks/sale/0/message.json')
+  Object.assign(task.meta, { missingMessage: { exit_code, outcome, reason } })
+})
+
 test('suite JSON left unverified when stdout is truncated to a valid tail by the capture limit', async ({ task }) => {
   // Exceed the 1 MiB stream capture, independently of the 16 KiB record limit.
   const saved = await run('console.log(" ".repeat(1100000) + JSON.stringify({ok:true}))')

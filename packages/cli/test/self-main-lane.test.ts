@@ -56,7 +56,8 @@ test("every active criterion in qare's own ledger is planned with a suite its pr
   }
   // The mail suites run the declared mail self-checks, nothing else.
   expect(declared.get('mail-quoted-auth')).toBe('node -- .qa/checks/mail-evidence.mjs quoted-auth')
-  expect(declared.get('mail-missing-code')).toBe('node -- .qa/checks/mail-evidence.mjs missing-code')
+  expect(declared.get('mail-missing-code')).toBe('node -- .qa/checks/mail-evidence.mjs missing-code --message-json')
+  expect(profile.suites.find((suite) => suite.name === 'mail-missing-code')?.stdoutJson).toBe('message.json')
 })
 
 test("qare's own profile names who hears of a finding on main that no change can be blamed for", async () => {

@@ -42,30 +42,42 @@ manifest against the read-only checkout.
 - When the run has no build (a pull request whose workspace does not
   build), the command says so, exits 77, and the criterion is unverified.
 
-Executable mail self-checks (#290): these criteria describe qare's source,
-not the Wikipedia application. Never substitute a Wikipedia password-reset
-flow or a real mailbox for a check of the harness's parser or evidence writer.
-The profile declares two checks that run the changed checkout in the published
-Node image, without a build, test runner, network, model or credentials:
+Mail evidence (#290, #597) uses a synthetic message. Never use a real
+mailbox or a Wikipedia password reset.
 
-- Quoted Authentication-Results values: `node -- .qa/checks/mail-evidence.mjs quoted-auth`.
-  It invokes the checkout's parser and asserts that spaces around equals signs
-  in quoted reason and selector values survive. Its output contains the actual
-  parsed values.
-- A mail check whose message carries no code: `node -- .qa/checks/mail-evidence.mjs missing-code`.
-  It invokes the checkout's runJob with a controlled message and boot adapters,
-  opens that job's `result.json` and follows the single evidence link from
-  the unverified mail criterion to its redacted `message.json`. It checks the
-  message and the delivery proof against the same named check. In the output,
-  `nestedRun` identifies the job, mail check, missing-code reason and linked
-  evidence. `readBack` gives the path and byte count read from that link.
-  `message` contains the saved delivery details and `proof` the mail proof.
+To verify that the saved message survives cleanup, plan both checks for
+the same criterion. Run the declared flow first so the verifier can open
+`message.json` in the run's own evidence.
 
-Choose the declared mail-self-check command with the matching check name for
-these behaviours. The source loader uses Node's TypeScript transformer and the
-image's shipped production YAML dependency; it does not use the image's built
-qare as the thing under test. Scratch is restricted to .qa/checks/scratch.
-The profile has no mailbox for mail checks against its target.
+    {"kind":"flow","name":"inspect the saved delivery","suite":"mail-missing-code"}
+
+Check inbox placement and the aligned DKIM pass in that file. Compare
+its digest and length with `sha256` and `readBack.bytes` in `stderr.txt`.
+The diagnostic's `nestedRun` explains why the missing code stayed
+unverified. `stdout.txt` only points to the attachment.
+
+Then exercise the checkout's runner with the integration test.
+
+    node -- .qa/checks/unit-test.mjs packages/core/test/qa-self-check.test.ts the.mail.suite.*
+
+The test follows the link after cleanup and upload redaction.
+`meta.checkoutSuite` reports what it read. Running the test alone leaves
+the message inside a temporary test directory that Vitest removes.
+
+For invalid or missing JSON and the redaction of valid records, use the
+following check when the test file is among the declared run inputs.
+
+    node -- .qa/checks/unit-test.mjs packages/core/test/suite-json.test.ts suite.JSON.*
+
+For the parser or the nested job, use the declared `mail-self-check`
+commands. Both run the checkout's source offline without a build. Scratch
+is restricted to `.qa/checks/scratch`.
+
+- `node -- .qa/checks/mail-evidence.mjs quoted-auth` checks that quoted
+  Authentication-Results reasons and selectors keep spaces around equals signs.
+- `node -- .qa/checks/mail-evidence.mjs missing-code` follows the link
+  from the unverified mail check in `result.json` to its saved message.
+  Compare `nestedRun` and `readBack` with `message` and `proof`.
 
 For pipeline defaults (#380), use the pipeline-defaults-check command
 `node -- .qa/checks/pipeline-defaults.mjs <check>` with `flake` (retries and

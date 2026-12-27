@@ -1,7 +1,12 @@
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { expect, test } from 'vitest'
+import { expect, onTestFinished, test } from 'vitest'
+import { evidenceOf, loadProfile, loadResult, prepareVerifierInputs, redactEvidenceDir, runJob, type Job } from '../src/index.js'
 import { redactText } from '../src/redact.js'
 
 const exec = promisify(execFile)
@@ -35,6 +40,56 @@ test.each(['quoted-auth', 'missing-code'])('the raw-checkout mail self-check exe
     expect(observed.message.receiver).toBe('mx.receiver.example')
     expect(observed.proof.delivery).toContain('dkim=pass')
   }
+})
+
+test('the mail suite links message.json after cleanup with inbox placement, DKIM pass and the missing code still unverified', async ({ task }) => {
+  const evidenceDir = await mkdtemp(join(tmpdir(), 'qare-mail-suite-'))
+  onTestFinished(() => rm(evidenceDir, { recursive: true, force: true }))
+  // Keep the actual suites, without provisioning the unrelated command cells.
+  const { suites, target, stubs, visual } = await loadProfile(join(checkout, '.qa'))
+  const job: Job = {
+    id: 'outer', repoPath: checkout, baseRef: 'main', headRef: 'HEAD', profile: { inline: { suites, target, stubs, visual } }, evidenceDir, post: 'none',
+    criteria: [{ id: 'delivery', text: 'mail retains delivery evidence', checks: [{ kind: 'flow', suite: 'mail-missing-code' }] }],
+  }
+  await runJob(job, { probe: async () => ({ ok: true }) })
+  // The judge gets the uploaded result, after cleanup and the redaction sweep.
+  const uploaded = await redactEvidenceDir(evidenceDir)
+  const result = loadResult(await readFile(join(evidenceDir, 'result.json'), 'utf8'))
+  const criterion = result.criteria[0]!
+  expect(criterion.outcome, criterion.reason).toBe('proven')
+  const { claims } = prepareVerifierInputs({
+    criteria: [{ criterionId: criterion.id, outcome: criterion.outcome, regression: false }],
+    texts: { delivery: job.criteria[0]!.text }, evidence: { delivery: evidenceOf(criterion) }, diff: '',
+  })
+  const message = claims[0]?.evidence.find((file) => file.endsWith('/message.json'))
+  if (message === undefined) throw new Error('missing message link')
+  expect(message).toBe('checks/delivery/0/message.json')
+  expect(uploaded.files).toContain(message)
+  const stdout = await readFile(join(evidenceDir, 'checks/delivery/0/stdout.txt'), 'utf8')
+  expect(stdout).toBe('Saved as message.json\n')
+  const bytes = await readFile(join(evidenceDir, message))
+  const saved = JSON.parse(bytes.toString())
+  expect(saved).toMatchObject({
+    placement: 'inbox',
+    authentication: { authserv: 'mx.receiver.example', results: [{ method: 'dkim', result: 'pass', aligned: true }] },
+  })
+  const diagnostics = await readFile(join(evidenceDir, 'checks/delivery/0/stderr.txt'), 'utf8')
+  const observed = JSON.parse(diagnostics.split('\n').find((line) => line.startsWith('{'))!)
+  expect(observed.attachment).toBe('message.json')
+  const sha256 = createHash('sha256').update(bytes).digest('hex')
+  expect(observed.sha256).toBe(sha256)
+  expect(observed.readBack).toEqual({ path: 'checks/mail/0/message.json', bytes: bytes.length })
+  expect(observed.nestedRun).toMatchObject({ outcome: 'unverified', reason: expect.stringContaining('carries no one-time code') })
+
+  // Vitest keeps these observations after the temporary job is removed.
+  // The separate mail-missing-code flow retains the file in the PR run.
+  const { outcome, reason } = observed.nestedRun
+  Object.assign(task.meta, {
+    checkoutSuite: {
+      verifierLink: message, stdout: stdout.trim(), sha256, readBack: observed.readBack,
+      placement: saved.placement, results: saved.authentication.results, nestedRun: { outcome, reason },
+    },
+  })
 })
 
 test('the mail self-check refuses an unknown check rather than passing without assertions', async () => {

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,6 +13,8 @@ delete process.env.QARE_IMAGE_DIGEST
 delete process.env.QARE_IMAGE_TAG
 
 const check = process.argv[2]
+const attachMessage = check === 'missing-code' && process.argv[3] === '--message-json'
+if (process.argv.length > (attachMessage ? 4 : 3)) throw new Error('unexpected mail self-check option')
 if (check === 'quoted-auth') {
   const { parseAuthenticationResults } = await import('../../packages/core/src/mail-auth.ts')
   const parsed = parseAuthenticationResults('mx.receiver.example; dkim = fail reason = "policy = reject; spf = pass" header.s = "key = one" header.d = sender.example')
@@ -79,11 +82,7 @@ if (check === 'quoted-auth') {
     assert.equal(proof.address, message.address)
     assert.equal(proof.subject, message.subject)
     assert.match(proof.delivery, /dkim=pass/)
-    // The stream redactor treats keys starting with "auth" as credentials.
-    // Emit the observed receiver/results under neutral names so it cannot
-    // consume the remaining JSON; the actual message.json stays untouched.
-    const { authentication, ...record } = message
-    console.log(JSON.stringify({
+    const observed = {
       check,
       nestedRun: {
         job: saved.job.id, resultFile,
@@ -91,8 +90,17 @@ if (check === 'quoted-auth') {
         criterion: criterion.id, outcome: criterion.outcome, reason: criterion.reason, evidence: criterion.evidence,
       },
       readBack: { path: messagePath, bytes: bytes.length },
-      message: { ...record, receiver: authentication.authserv, evaluatedResults: authentication.results }, proof,
-    }))
+      proof,
+    }
+    if (attachMessage) {
+      // Hand the runner the bytes read from this job's link before cleanup.
+      console.error(JSON.stringify({ ...observed, attachment: 'message.json', sha256: createHash('sha256').update(bytes).digest('hex') }))
+      process.stdout.write(bytes)
+    } else {
+      // Plain stream redaction treats keys starting with "auth" as credentials.
+      const { authentication, ...record } = message
+      console.log(JSON.stringify({ ...observed, message: { ...record, receiver: authentication.authserv, evaluatedResults: authentication.results } }))
+    }
   } finally {
     await rm(repo, { recursive: true, force: true })
   }
