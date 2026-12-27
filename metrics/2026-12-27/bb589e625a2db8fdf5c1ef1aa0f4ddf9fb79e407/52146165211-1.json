@@ -1,0 +1,72 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-27T17:42:15.471Z",
+  "runId": "pr-604",
+  "startedAt": "2026-12-27T17:41:04.976Z",
+  "finishedAt": "2026-12-27T17:41:17.999Z",
+  "wallMs": 13023,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-044d5cf9b69d54ed",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-9fbd3022d8844bfd",
+        "outcome": "unverified",
+        "reason": "verifier: The test for the failed-model-call criterion never asserts the verdict in its output. It checks that the input result is unchanged (structuredClone equality), which shows the guidance did not mutate the run. It does not check the rendered verdict line or the check-run conclusion for this blocked run. The criterion's 'preserves the verdict' is therefore only shown on the input side, not the presented output."
+      }
+    ],
+    "counts": {
+      "proven": 1,
+      "unverified": 1
+    }
+  },
+  "qareVersion": "2026.12.72",
+  "model": {
+    "plan": {
+      "inputTokens": 61306,
+      "outputTokens": 3047
+    },
+    "judge": {
+      "inputTokens": 60498,
+      "outputTokens": 4536
+    }
+  },
+  "context": {
+    "pr": 604
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-27T17:36:50Z",
+      "completedAt": "2026-12-27T17:38:00Z",
+      "wallMs": 70000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-27T17:38:07Z",
+      "completedAt": "2026-12-27T17:38:31Z",
+      "wallMs": 24000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-27T17:38:38Z",
+      "completedAt": "2026-12-27T17:39:42Z",
+      "wallMs": 64000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-27T17:39:48Z",
+      "completedAt": "2026-12-27T17:41:29Z",
+      "wallMs": 101000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-27T17:41:34Z",
+      "completedAt": "2026-12-27T17:42:17Z",
+      "wallMs": 43000
+    }
+  ]
+}
