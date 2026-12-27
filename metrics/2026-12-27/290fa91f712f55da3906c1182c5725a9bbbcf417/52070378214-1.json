@@ -1,0 +1,72 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-27T06:48:46.199Z",
+  "runId": "pr-598",
+  "startedAt": "2026-12-27T06:47:19.965Z",
+  "finishedAt": "2026-12-27T06:47:33.594Z",
+  "wallMs": 13629,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-5954b77f08f50917",
+        "outcome": "unverified",
+        "reason": "verifier: The suite's saved stdout does not match the stated contract. The diff says the runner replaces the captured stdout with a pointer (\"Saved as message.json\") so the unswept stream never reaches the evidence. The criterion's stdout file, checks/c-5954b77f08f50917/1/stdout.txt, instead holds the whole message object (address, excerpt, authentication, placement). That undercuts the claim that the message reaches the verifier only through the attached record."
+      },
+      {
+        "id": "c-0cd5f996e3ef8de3",
+        "outcome": "proven"
+      }
+    ],
+    "counts": {
+      "unverified": 1,
+      "proven": 1
+    }
+  },
+  "qareVersion": "2026.12.69",
+  "model": {
+    "plan": {
+      "inputTokens": 75529,
+      "outputTokens": 2887
+    },
+    "judge": {
+      "inputTokens": 101933,
+      "outputTokens": 7192
+    }
+  },
+  "context": {
+    "pr": 598
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-27T06:42:18Z",
+      "completedAt": "2026-12-27T06:44:05Z",
+      "wallMs": 107000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-27T06:44:17Z",
+      "completedAt": "2026-12-27T06:44:39Z",
+      "wallMs": 22000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-27T06:44:50Z",
+      "completedAt": "2026-12-27T06:45:59Z",
+      "wallMs": 69000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-27T06:46:04Z",
+      "completedAt": "2026-12-27T06:47:49Z",
+      "wallMs": 105000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-27T06:47:54Z",
+      "completedAt": "2026-12-27T06:48:48Z",
+      "wallMs": 54000
+    }
+  ]
+}
