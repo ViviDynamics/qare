@@ -2,6 +2,7 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
+import { withExampleSite } from '../../../examples/target-sets/site.mjs'
 import {
   ProfileValidationError,
   bootApp,
@@ -518,18 +519,42 @@ const namedChecks: JobCriterion[] = [
   { id: 'address', text: 'the address is correct', checks: [{ kind: 'command', run: 'node echo-args.mjs {{run.target_url}}' }] },
 ]
 
-// Run the published HTTPS profiles as written. The CLI examples also exercise
-// both over real HTTP on loopback, where they must substitute a local port.
-test('the documented target examples run a claimed pool slot and a pull request preview (#609)', async () => {
+const documentedTargets = [
+  ['pool', 'green', 'green.example.test', 'static.example.test'],
+  ['pool', 'blue', 'blue.example.test', 'blue-static.example.test'],
+  ['preview', 'pr-42', 'qa-pr-42.example.test', 'static.example.test'],
+] as const
+
+test('the documented target examples reach a claimed pool slot and a pull request preview over real HTTP (#609)', async () => {
   const spec = await readFile(new URL('../../../docs/SPEC.md', import.meta.url), 'utf8')
-  for (const [example, targetName, host, asset] of [
-    ['pool', 'green', 'green.example.test', 'static.example.test'],
-    ['pool', 'blue', 'blue.example.test', 'blue-static.example.test'],
-    ['preview', 'pr-42', 'qa-pr-42.example.test', 'static.example.test'],
-  ] as const) {
+  for (const [example, targetName, host, asset] of documentedTargets) {
     const source = new URL(`../../../examples/target-sets/${example}/.qa/`, import.meta.url)
     const config = await readFile(new URL('config.yml', source), 'utf8')
     expect(spec).toContain('```yaml\n' + config.trimEnd() + '\n```')
+    await withExampleSite(config, host, async ({ config: local, url, requests }) => {
+      const job = await makeJob([{
+        id: 'site', text: 'The selected site answers', checks: [{
+          kind: 'http', method: 'GET', path: '/site',
+          expect: { status: 200, json: [{ path: 'hostname', equals: host }] },
+        }],
+      }])
+      const dir = join(job.repoPath, '.qa')
+      await cp(source, dir, { recursive: true })
+      await writeFile(join(dir, 'config.yml'), local)
+      const { result } = await runJob({ ...job, profile: { path: '.qa' }, targetName }, NEVER_COMPOSE)
+      expect(result.verdict).toBe('passed')
+      expect(result.criteria).toMatchObject([{ id: 'site', outcome: 'proven' }])
+      expect(result.target).toEqual({ name: targetName, url, hosts: [host, asset], comparison: 'none' })
+      expect(requests).toEqual([['GET', '/up', host, 200], ['GET', '/site', host, 200]])
+      for (const [method, path, hostname, status] of requests)
+        console.info(`${method} ${path} at ${hostname} returned ${status}`)
+    })
+  }
+})
+
+test('the original HTTPS addresses and asset hosts reach the browser and command checks (#609)', async () => {
+  for (const [example, targetName, host, asset] of documentedTargets) {
+    const source = new URL(`../../../examples/target-sets/${example}/.qa/`, import.meta.url)
     const job = await makeJob(namedChecks)
     await cp(source, join(job.repoPath, '.qa'), { recursive: true })
     const selected = { ...job, profile: { path: '.qa' }, targetName }

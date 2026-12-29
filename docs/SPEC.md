@@ -2905,7 +2905,14 @@ run went. They do not attest which revision the site served.
 
 Both example profiles live under [examples/target-sets](../examples/target-sets).
 After `pnpm build`, run `node --test examples/test/target-sets.test.mjs`
-to exercise them against a local server.
+to exercise the built CLI against a local HTTP server. The server sees
+the selected hostname on both the health probe (`GET /up`) and the
+application request (`GET /site`). The response names the site that answered.
+
+CI runs the CLI examples and the core tests with `pnpm test`. To see
+the requests for both pool members and the pull request preview, run
+`pnpm --filter @qare/core exec vitest run test/target.test.ts -t 'the documented target examples' --reporter=verbose`.
+Both suites use loopback and need no deployed environment.
 
 ## Triggers
 
