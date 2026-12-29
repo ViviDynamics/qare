@@ -75,6 +75,7 @@ export interface ReadinessProfileInfo {
   healthUrl?: string
   /** The running app a target profile checks (#122); such a profile boots nothing. */
   target?: { url: string; hosts: string[] }
+  targetSet?: boolean
   /** The build a client profile launches (#72); such a profile boots nothing either. */
   client?: { driver: string; executable: string; artefact?: { kind: string; head: string; base?: string } }
   /** The compose file and service a booted profile names (#146). */
@@ -227,7 +228,7 @@ function isLoopback(host: string): boolean {
 
 function stubGapsOf(origins: ReadinessOriginHit[], profile: ReadinessProfileInfo, profileBoot: ProfileBoot): ReadinessStubGap[] {
   // Only a booted profile that loads has stubs to be missing.
-  if (!profile.present || profile.loadError !== undefined || profile.target !== undefined || profile.client !== undefined) return []
+  if (!profile.present || profile.loadError !== undefined || profile.target !== undefined || profile.targetSet || profile.client !== undefined) return []
   const byHost = new Map<string, ReadinessStubGap>()
   for (const hit of origins) {
     const host = originHost(hit.origin)
@@ -472,6 +473,7 @@ async function loadProfileInfo(repo: string): Promise<ReadinessProfileInfo> {
       present: true,
       ...(!hasContainedCommand(profile) ? { commandNotice: UNCONTAINED_COMMAND_NOTICE } : {}),
       healthUrl: typeof healthUrl === 'string' ? healthUrl : undefined,
+      ...(profile.targets === undefined ? {} : { targetSet: true }),
       ...(profile.target === undefined ? {} : { target: { url: profile.target.url, hosts: [...profile.target.hosts] } }),
       ...(profile.client === undefined
         ? {}
@@ -534,7 +536,7 @@ function gapsOf(
   // A target profile checks an app that is already running: qare boots
   // nothing and stubs nothing, so neither a compose file nor stub coverage is
   // a gap (#122). What the profile itself needs, loading already checked.
-  if (profile.present && profile.loadError === undefined && profile.target !== undefined) return gaps
+  if (profile.present && profile.loadError === undefined && (profile.target !== undefined || profile.targetSet)) return gaps
   // A client profile launches a build the project made (#72): nothing boots
   // and nothing is stubbed there either.
   if (profile.present && profile.loadError === undefined && profile.client !== undefined) return gaps
@@ -597,6 +599,8 @@ export function buildReadinessReport(inventory: ReadinessInventory): string {
   if (target !== undefined) {
     lines.push(`- target ${target.url}: already running, so qare boots nothing`)
     lines.push(target.hosts.length === 0 ? '- other hosts its checks may reach: none' : `- other hosts its checks may reach: ${target.hosts.join(', ')}`)
+  } else if (inventory.profile.targetSet) {
+    lines.push('- select a running target with --target-name. QARE boots nothing.')
   } else if (inventory.profile.client !== undefined) {
     const client = inventory.profile.client
     if (client.artefact === undefined) {
@@ -643,7 +647,7 @@ export function buildReadinessReport(inventory: ReadinessInventory): string {
   }
   lines.push('')
   lines.push('## Stub coverage')
-  if (target !== undefined) {
+  if (target !== undefined || inventory.profile.targetSet) {
     lines.push('- a target profile has no stubs: the app runs elsewhere, with its real dependencies')
     lines.push(inventory.profile.healthUrl ? `- profile health URL: ${inventory.profile.healthUrl}` : '- profile health URL: none')
   } else if (!inventory.profile.present) {

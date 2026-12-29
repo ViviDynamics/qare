@@ -11,6 +11,7 @@ import {
   pathOnTarget,
   readinessInventory,
   renderComment,
+  selectTarget,
   runJob,
   stopApp,
   validateProfileConfig,
@@ -436,4 +437,68 @@ test('{{run.target_url}} carries no trailing slash, so a path after it never dou
   await runJob(job, { ...NEVER_COMPOSE, ...UP, flowSession: fakeSession(opened) })
 
   expect(opened).toEqual([PAGE_URL])
+})
+
+const pool = {
+  health: { http: '/up', timeout: '2s' },
+  hosts: ['shared.example.test'],
+  pool: [
+    { name: 'one', url: TARGET_URL },
+    { name: 'two', url: TARGET_URL.replace('wiki', 'two') + '/site', hosts: ['two-cdn.example.test'] },
+  ],
+}
+const previews = {
+  health: pool.health,
+  urlTemplate: TARGET_URL.replace('wiki', 'qa-{{target.name}}'),
+  namePattern: '^[a-z0-9-]{1,20}$',
+}
+
+test('a reviewed pool requires an exact name and never shares member overrides (#609)', () => {
+  const profile = validateProfileConfig({ targets: pool })
+  expect(() => selectTarget(profile)).toThrow(/--target-name.*one.*two/)
+  expect(() => selectTarget(profile, 'third')).toThrow(/third.*one.*two/)
+  expect(selectTarget(profile, 'one').target?.hosts).toEqual(pool.hosts)
+  const chosen = selectTarget(profile, 'two')
+  expect(chosen.targets).toBeUndefined()
+  expect(chosen.target).toEqual({ name: 'two', url: pool.pool[1]!.url, hosts: ['two-cdn.example.test'], health: { http: pool.pool[1]!.url + '/up', timeout: '2s' } })
+  expect(profile.target).toBeUndefined()
+  const single = validateProfileConfig(TARGET_CONFIG)
+  expect(selectTarget(single)).toBe(single)
+  expect(() => selectTarget(single, 'one')).toThrow(/one.*no target set/)
+})
+
+test('only a bounded name inside the reviewed DNS suffix can select a preview (#609)', () => {
+  const profile = validateProfileConfig({ targets: previews })
+  expect(selectTarget(profile, 'pr-31').target?.url).toBe(TARGET_URL.replace('wiki', 'qa-pr-31'))
+  for (const name of ['a.b', 'a@evil', 'a:b', 'a/b', 'a\n', 'X', 'a'.repeat(21), '']) {
+    expect(() => selectTarget(profile, name)).toThrow(/namePattern/)
+  }
+  const numbered = validateProfileConfig({ targets: { ...previews, namePattern: '^pr-[0-9]+$' } })
+  expect(() => selectTarget(numbered, 'pr-a')).toThrow(/pr-a/)
+  expect(selectTarget(numbered, 'pr-7').target?.name).toBe('pr-7')
+})
+
+test('invalid or ambiguous sets fail at profile load including unused members (#609)', () => {
+  for (const targets of [
+    { ...pool, pool: [] }, { ...pool, pool: [...pool.pool, pool.pool[0]] },
+    { ...pool, pool: [...pool.pool, { name: 'bad', url: 'invalid' }] },
+    { ...pool, health: TARGET_CONFIG.target.health.timeout }, { ...pool, health: { http: HEALTH_URL, timeout: '2s' } },
+    { ...previews, ...pool }, { ...previews, namePattern: '^(a+)+$' },
+    ...[TARGET_URL, previews.urlTemplate + '/{{target.name}}', TARGET_URL + '/{{target.name}}',
+      TARGET_URL + ':{{target.name}}', TARGET_URL.replace('wiki.example.test', '{{target.name}}'),
+      previews.urlTemplate.replace('qa-', 'user@qa-')].map((urlTemplate) => ({ ...previews, urlTemplate })),
+  ]) expect(() => validateProfileConfig({ targets })).toThrow(ProfileValidationError)
+  for (const other of [TARGET_CONFIG, { client: {} }, { app: {} }]) {
+    expect(() => validateProfileConfig({ targets: pool, ...other })).toThrow(ProfileValidationError)
+  }
+})
+
+test('readiness reports a set without choosing a default or looking for a stack (#609)', async () => {
+  const repo = await tempDir('qare-target-ready-')
+  await mkdir(join(repo, '.qa'))
+  await writeFile(join(repo, '.qa', 'QA.md'), '# QA\n')
+  await writeFile(join(repo, '.qa', 'config.yml'), JSON.stringify({ targets: pool }))
+  const inventory = await readinessInventory(repo)
+  expect(inventory.gaps).toEqual([])
+  expect(buildReadinessReport(inventory)).toContain('--target-name')
 })

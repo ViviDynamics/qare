@@ -41,7 +41,7 @@ export {
   loadResult,
   parseResult,
 } from './result.js'
-export { ProfileMissingError, ProfileValidationError, isCommandBoot, loadProfile, loginSecrets, mailCatcherInStack, pathOnTarget, validateProfileConfig } from './profile.js'
+export { ProfileMissingError, ProfileValidationError, TargetSelectionError, selectTarget, isCommandBoot, loadProfile, loginSecrets, mailCatcherInStack, pathOnTarget, validateProfileConfig } from './profile.js'
 export type { CommandBoot, ComposeBoot, ProfileBoot } from './profile.js'
 export {
   BUILTIN_REDACTION_RULES,
@@ -63,6 +63,7 @@ export type {
   ProfileLogin,
   ProfileLoginAccount,
   ProfileTarget,
+  ProfileTargets,
   ProfileStub,
   ProfileVisual,
   ProfileSuite,
