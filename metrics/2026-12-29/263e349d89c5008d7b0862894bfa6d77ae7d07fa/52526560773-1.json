@@ -1,0 +1,81 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-29T13:16:22.998Z",
+  "runId": "pr-606",
+  "startedAt": "2026-12-29T13:13:52.223Z",
+  "finishedAt": "2026-12-29T13:15:10.819Z",
+  "wallMs": 78596,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-8f1fa320066c71a3",
+        "outcome": "unverified",
+        "reason": "verifier: The check asserts the Dockerfile's release URL against the installed version, but it does not assert the Dockerfile's NARE_SHA256 against anything. The line 'Verified images/core/Dockerfile pin: ... NARE_SHA256=...' prints the SHA taken from the installed distribution (installed.sha256), not a value read from the Dockerfile. Agreement of the SHA with the Dockerfile ARG is therefore shown only by the diff's hardcoded value in images-family.test.mjs, which is not in the evidence files, not by this check's assertions. The derived-image lines show nare 2026.12.23 and FROM $QARE_IMAGE, but they do not show each derived image's SHA pin."
+      },
+      {
+        "id": "c-0c4c19b695b91afb",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-2eeb245634d2b379",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-821d6b69f0f13633",
+        "outcome": "unverified",
+        "reason": "verifier: The evidence covers only the nare compatibility check (`node -- .qa/checks/nare.mjs compat`, exit 0). It does not show the full local gates passing (for example the images-family test or the repo's lint, typecheck and unit suites) or GitHub-hosted CI passing. The retry and model-failure checks are shown as passing in stdout.txt, but the criterion's other parts are unevidenced."
+      }
+    ],
+    "counts": {
+      "unverified": 2,
+      "proven": 2
+    }
+  },
+  "qareVersion": "2026.12.73",
+  "model": {
+    "plan": {
+      "inputTokens": 115944,
+      "outputTokens": 4496
+    },
+    "judge": {
+      "inputTokens": 67000,
+      "outputTokens": 5524
+    }
+  },
+  "context": {
+    "pr": 606
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-29T13:04:07Z",
+      "completedAt": "2026-12-29T13:10:29Z",
+      "wallMs": 382000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-29T13:10:36Z",
+      "completedAt": "2026-12-29T13:11:02Z",
+      "wallMs": 26000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-29T13:11:09Z",
+      "completedAt": "2026-12-29T13:12:16Z",
+      "wallMs": 67000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-29T13:12:22Z",
+      "completedAt": "2026-12-29T13:15:23Z",
+      "wallMs": 181000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-29T13:15:30Z",
+      "completedAt": "2026-12-29T13:16:27Z",
+      "wallMs": 57000
+    }
+  ]
+}
