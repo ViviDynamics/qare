@@ -18,4 +18,4 @@ Let a caller name a member of a reviewed pool or supply a constrained preview na
 - [x] 1. Validate the two profile forms and test selection, missing names and attempts to change the destination.
 - [x] 2. Resolve jobs before execution and planning. Test refusal, isolation, outbound policy, results and evidence.
 - [x] 3. Pass the name through the CLI and workflow, including the VM path. Test each entry point.
-- [ ] 4. Exercise both example profiles in CI and document how to choose a target and inspect the proof.
+- [x] 4. Exercise both example profiles in CI and document how to choose a target and inspect the proof.

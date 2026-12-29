@@ -2848,6 +2848,65 @@ sources exist only in this mode, never in the sandboxed step that executes pull
 request code, and anything that cannot be reached is reported as `unverified`
 with the reason named, never as a failed criterion.
 
+### Choosing a target for one run
+
+A single-profile job can use `targets` in place of `target` (#609). An
+orchestrator can reserve a slot from a shared pool, wait for its deployment,
+pass its name to QARE, and release the slot when the run finishes.
+
+```yaml
+targets:
+  health: { http: /up, timeout: 5s }
+  hosts: [static.example.test]
+  pool:
+    - name: green
+      url: https://green.example.test
+    - name: blue
+      url: https://blue.example.test
+      hosts: [blue-static.example.test]
+```
+
+Here `green` can reach its own host and `static.example.test`. The list on
+`blue` replaces the shared list. An empty list allows just the target's
+own host. The health path resolves under the selected URL, including any
+path prefix. Pool names are unique lower-case DNS labels.
+
+A preview per pull request can vary the first DNS label under a fixed
+suffix. For pull request 42 the caller supplies `pr-42`.
+
+```yaml
+targets:
+  health: { http: /up, timeout: 5s }
+  hosts: [static.example.test]
+  urlTemplate: https://qa-{{target.name}}.example.test
+  namePattern: '^pr-[0-9]{1,8}$'
+```
+
+The template takes one `{{target.name}}`. Both the name and the completed
+label use 1 to 63 lower-case ASCII letters, digits or interior hyphens.
+The pattern must have anchors, an optional literal prefix, one character
+class using those characters or the ranges `a-z` and `0-9`, and one
+quantifier (`+`, `{n}` or `{min,max}` with bounds from 1 to 63). For
+example, `^[a-z0-9-]{1,20}$` permits short slot names. A caller cannot
+supply a scheme, suffix, port, path or extra host.
+
+Pass `targetName: blue` in the job, or use `--target-name blue` with
+`qare plan`, `qare run`, `qare check` or `qare boundary policy`. The name
+belongs to the run. A job and a flag must agree. A set requires a name
+even when the pool has one member. A missing name or a name outside the
+set stops selection before the model or the health probe. Omit the input
+for a fixed `target.url`.
+
+The selected URL becomes `{{run.target_url}}`. Only that target contributes
+hosts to the VM policy. Separately declared mail sources and `outbound.hosts`
+still apply. The [result](schemas.md#resultjson-schemaversion-1), `target.json`
+and pull request comment identify the choice. These identify where the
+run went. They do not attest which revision the site served.
+
+Both example profiles live under [examples/target-sets](../examples/target-sets).
+After `pnpm build`, run `node --test examples/test/target-sets.test.mjs`
+to exercise them against a local server.
+
 ## Triggers
 
 - CI completes green on a PR (`workflow_run`), once per head SHA.

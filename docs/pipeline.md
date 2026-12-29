@@ -1609,9 +1609,34 @@ prompt and every evidence file, as it does the password:
   "credential": "login", "expect": { "status": 422 } }
 ```
 
+### Choosing a target for one run
+
+Use a reviewed [pool or preview template](SPEC.md#choosing-a-target-for-one-run)
+for an app that is already running. If a separate job called `claim`
+reserves the slot and outputs its name, add the dependency and forward
+that name in your existing caller. Keep its other inputs and secrets.
+
+```yaml
+needs: claim
+# In the job that calls the QARE pipeline
+with:
+  target-name: ${{ needs.claim.outputs.slot }}
+```
+
+Keep the reservation through execution and release it in the caller's
+cleanup job even when verification stops. For a preview named by pull
+request number, pass `target-name: pr-${{ github.event.pull_request.number }}`
+on pull request events. For scheduled runs, provide a name that exists
+for that event. No slot is claimed or released by QARE.
+
+The pipeline passes the name to target exploration, planning, VM policy
+and execution. A set requires an explicit name. The profile supplies the
+URL, health path and extra hosts. A fixed target continues to use the
+empty input.
+
 ### Planning against a running target
 
-A target profile (one with a `target` section instead of `app`) boots
+A target profile (one with `target` or `targets` in place of `app`) boots
 nothing, so there is no base app to explore. It can have the planner look at
 the running target instead (#464):
 
