@@ -1,0 +1,91 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-29T23:18:14.015Z",
+  "runId": "pr-612",
+  "startedAt": "2026-12-29T23:15:36.578Z",
+  "finishedAt": "2026-12-29T23:16:51.375Z",
+  "wallMs": 74797,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-ad7bb41b927e9f98",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-12ceec4370e79a03",
+        "outcome": "unverified",
+        "reason": "verifier: The refusal of a name outside the set is shown for the job and run path only by a test that asserts the reason contains the rejected name ('elsewhere'). It never asserts that the reason names the set. The set-naming assertions in the evidence cover qare check and plan (check 0, /elsewhere.*one.*two/) and core selectTarget (target.test, /third.*one.*two/), not the qare run or job refusal the criterion also covers. The pipeline workflow is shown only by structural assertions on the YAML steps (pipeline-defaults), with no run of an out-of-set name through the workflow."
+      },
+      {
+        "id": "c-2edadd730cf0c992",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-4f555e8c577e6e82",
+        "outcome": "unverified",
+        "reason": "the filter run.exploration.and.boundary.policy.* selected none of the 14 tests the command ran, so nothing it names was exercised"
+      },
+      {
+        "id": "c-1f438f808bb2f5e1",
+        "outcome": "unverified",
+        "reason": "verifier: The only check for this criterion is a filtered run of packages/core/test/target.test.ts with the pattern `carries.no.trailing.slash.*`. The report says the filter selected 1 of the 39 tests, and that one test covers only the trailing-slash behaviour of {{run.target_url}}. The other 38 tests, which include the single-target loading and run tests, are recorded as context, not as the proof. Nothing in the evidence shows that a profile with a single target.url behaves as it does today in general, and no check compares against prior behaviour. The criterion is not shown by this filter."
+      },
+      {
+        "id": "c-246635e290dfc9a0",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it (outside a pull request's reach: ci): The second half of the criterion says CI proves both forms against example targets. The only proof is examples/test/target-sets.test.mjs, which is a node --test file and not a vitest file, so it does not run in this job. Its own command needs a built CLI and the examples run in CI, so only real CI can show that proof. The docs wording itself is text, and a grep of it would show only that the text exists."
+      }
+    ],
+    "counts": {
+      "proven": 2,
+      "unverified": 4
+    }
+  },
+  "qareVersion": "2026.12.74",
+  "model": {
+    "plan": {
+      "inputTokens": 447272,
+      "outputTokens": 12570
+    },
+    "judge": {
+      "inputTokens": 563466,
+      "outputTokens": 9481
+    }
+  },
+  "context": {
+    "pr": 612
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-29T23:09:33Z",
+      "completedAt": "2026-12-29T23:11:17Z",
+      "wallMs": 104000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-29T23:11:23Z",
+      "completedAt": "2026-12-29T23:11:51Z",
+      "wallMs": 28000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-29T23:11:58Z",
+      "completedAt": "2026-12-29T23:14:01Z",
+      "wallMs": 123000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-29T23:14:08Z",
+      "completedAt": "2026-12-29T23:17:05Z",
+      "wallMs": 177000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-29T23:17:12Z",
+      "completedAt": "2026-12-29T23:18:16Z",
+      "wallMs": 64000
+    }
+  ]
+}
