@@ -331,3 +331,32 @@ test('qare boundary collect with a policy blocks when the resolver left no recor
   expect(await main([...args, '--policy', join(dir, 'policy.json')], capture().writer, err.writer)).toBe(4)
   expect(err.lines.join('')).toContain('boundary policy')
 })
+
+test('run, exploration and boundary policy use one caller-selected preview and reject ambiguity (#609)', async () => {
+  const urlTemplate = ['https:', '//pr-{{target.name}}.example.test'].join('')
+  const targets = { health: { http: '/up', timeout: '1s' }, urlTemplate, namePattern: '^[0-9]{1,5}$' }
+  const { dir, runArgs } = await repo(JSON.stringify({ targets, explore: 'target', flavour: 'web' }))
+  const out = capture()
+  const err = capture()
+  const choice = ['--target-name', '42']
+  const boot = { probe: async () => ({ ok: true }) }
+  expect(await main(['boundary', 'policy', ...runArgs, ...choice], out.writer, err.writer)).toBe(0)
+  expect(JSON.parse(out.lines.join('')).allowed.map((it: { host: string }) => it.host)).toEqual(['pr-42.example.test'])
+  expect(await main(['run', ...runArgs], out.writer, err.writer, boot)).toBe(3)
+  expect(err.lines.join('')).toMatch(/--target-name.*namePattern/)
+  expect(await main(['run', ...runArgs, ...choice], out.writer, err.writer, boot)).toBe(0)
+  const result = JSON.parse(await readFile(join(dir, 'evidence', 'result.json'), 'utf8'))
+  expect(result.target).toMatchObject({ name: '42', hosts: ['pr-42.example.test'] })
+  expect(await main(['explore', 'boot', '--profile', join(dir, '.qa'), '--out', join(dir, 'explore'), ...choice], out.writer, err.writer)).toBe(0)
+  expect(await readFile(join(dir, 'explore', 'app.json'), 'utf8')).toContain('pr-42.example.test')
+  const job = { id: 'test', repoPath: dir, baseRef: 'main', headRef: 'HEAD', profile: { path: '.qa' },
+    criteria: [{ id: 'c1', text: 'address', checks: [{ kind: 'command', run: 'node --version' }] }],
+    evidenceDir: join(dir, 'job-evidence'), post: 'none' }
+  const path = join(dir, 'job.json')
+  await writeFile(path, JSON.stringify(job))
+  expect(await main(['run', '--job', path, ...choice], out.writer, err.writer, boot)).toBe(0)
+  await writeFile(path, JSON.stringify({ ...job, targetName: '43' }))
+  expect(await main(['run', '--job', path, ...choice], out.writer, err.writer, boot)).toBe(4)
+  expect(await main(['run', ...runArgs, ...choice, ...choice], out.writer, err.writer, boot)).toBe(4)
+  expect(await main(['run', ...runArgs, '--target-name', '--version'], out.writer, err.writer, boot)).toBe(4)
+})

@@ -52,6 +52,7 @@ import {
   BUILTIN_REDACTION_RULES,
   BROWSER_FLOW_DRIVER,
   loadProfile,
+  selectTarget,
   loginSecrets,
   mailCatcherInStack,
   browserlessFlavour,
@@ -155,6 +156,15 @@ export async function main(
   // harness's version and exit 0 without ever running (#286).
   const separator = argv.indexOf('--')
   const own = separator === -1 ? argv : argv.slice(0, separator)
+  // A workflow input is data, even if a caller supplies a flag such as --version.
+  const targetAt = own.indexOf('--target-name')
+  if (targetAt !== -1 && ['check', 'plan', 'run', 'boundary', 'explore'].includes(own[0] ?? '')) {
+    const name = own[targetAt + 1]
+    if (targetAt !== own.lastIndexOf('--target-name') || !name || name.startsWith('-')) {
+      err.write('--target-name needs one target name, given once\n')
+      return 4
+    }
+  }
   if (own.includes('--version') || own.includes('-v')) {
     out.write(`${VERSION}\n`)
     return 0
@@ -187,12 +197,12 @@ export async function main(
   // the image it is in, never by a person, so the usage below does not list it.
   if (argv[0] === 'cell') return runCellCommand(argv.slice(1), { out: (line) => out.write(`${line}\n`), err: (line) => err.write(`${line}\n`) })
   out.write(
-    `qare ${VERSION}\nusage: qare --version | qare check "<criterion>"... [--file <path>] [--profile <dir>] [--repo <dir>] [--evidence <dir>] [--nare <binary> | --runner none] | qare linked-issues --body <path> | qare issue-criteria --out <file> (<issue.md>... | --pr-body <path>) | qare plan (--issue <path> | --criteria <path>) --diff <path> [--allow-no-criteria] [--out <file>] [--suites a,b] [--nare <binary>] [--profile <dir> | --pr-profile <dir>] | qare run (--job <path|-> | --plan <path> --id <id> --repo <dir> --base <ref> --head <ref> [--profile <dir>] --evidence <dir> | --criteria <ids> --id <id> --repo <dir> --base <ref> --head <ref> --profile <dir> --evidence <dir> [--ledger <dir>]) [--base-repo <dir>] [--workers <n>] [--build-cache-from <dir>] [--build-cache-to <dir>] | qare judge --result <path> (--plan <path> (--diff <path> | --no-diff) [--nare <binary>] | --runner none) [--outDir <dir>] [--profile <dir>] [--dismissed <path>] [--no-advisory] | qare ledger <list|show|diff|status|plan|contradict|resolve|decide|export|import|publish|migrate> [--ledger <dir>] | qare select [--ledger <dir>] (--diff <path> | --paths a,b) [--budget <ms>] [--smoke <suite>] [--out <file>] | qare ingest --sources <manifest.json> --out <dir> --nare <binary> [--ledger <dir>] [--profile <dir>] | qare init [path] [--target <url>] [--health <path>] [--service <name>] [--model <name>] [--file-issues <owner/name>] [--author-skill | --author-only] | qare readiness [path] [--out <file>] | qare rehearse [path] [--suite <name>] [--evidence <new-dir>] | qare profiles [path] [--diff <path> | --paths a,b) [--out <file>] | qare doctor [--profile <dir>] [--nare <binary>] [--json] | qare redact --evidence <dir> [--profile <dir>] | qare job-summary <plan --plan <path> [--flow-actions a,b] | run --result <path> [--artifact-url <url>]> | qare sweep [--ledger <dir>] [--json] [--out <file>] | qare metrics <record|note> | qare reap [project...] | qare replay <dir>\n`,
+    `qare ${VERSION}\nusage: qare --version | qare check "<criterion>"... [--target-name <name>] [--file <path>] [--profile <dir>] [--repo <dir>] [--evidence <dir>] [--nare <binary> | --runner none] | qare linked-issues --body <path> | qare issue-criteria --out <file> (<issue.md>... | --pr-body <path>) | qare plan [--target-name <name>] (--issue <path> | --criteria <path>) --diff <path> [--allow-no-criteria] [--out <file>] [--suites a,b] [--nare <binary>] [--profile <dir> | --pr-profile <dir>] | qare run [--target-name <name>] (--job <path|-> | --plan <path> --id <id> --repo <dir> --base <ref> --head <ref> [--profile <dir>] --evidence <dir> | --criteria <ids> --id <id> --repo <dir> --base <ref> --head <ref> --profile <dir> --evidence <dir> [--ledger <dir>]) [--base-repo <dir>] [--workers <n>] [--build-cache-from <dir>] [--build-cache-to <dir>] | qare judge --result <path> (--plan <path> (--diff <path> | --no-diff) [--nare <binary>] | --runner none) [--outDir <dir>] [--profile <dir>] [--dismissed <path>] [--no-advisory] | qare ledger <list|show|diff|status|plan|contradict|resolve|decide|export|import|publish|migrate> [--ledger <dir>] | qare select [--ledger <dir>] (--diff <path> | --paths a,b) [--budget <ms>] [--smoke <suite>] [--out <file>] | qare ingest --sources <manifest.json> --out <dir> --nare <binary> [--ledger <dir>] [--profile <dir>] | qare init [path] [--target <url>] [--health <path>] [--service <name>] [--model <name>] [--file-issues <owner/name>] [--author-skill | --author-only] | qare readiness [path] [--out <file>] | qare rehearse [path] [--suite <name>] [--evidence <new-dir>] | qare profiles [path] [--diff <path> | --paths a,b) [--out <file>] | qare doctor [--profile <dir>] [--nare <binary>] [--json] | qare redact --evidence <dir> [--profile <dir>] | qare job-summary <plan --plan <path> [--flow-actions a,b] | run --result <path> [--artifact-url <url>]> | qare sweep [--ledger <dir>] [--json] [--out <file>] | qare metrics <record|note> | qare reap [project...] | qare replay <dir>\n`,
   )
   return 0
 }
 
-const CHECK_FLAGS = new Set(['--file', '--profile', '--repo', '--evidence', '--nare', '--runner', '--id'])
+const CHECK_FLAGS = new Set(['--target-name', '--file', '--profile', '--repo', '--evidence', '--nare', '--runner', '--id'])
 
 /**
  * `qare check "<criterion>"`: a criterion in plain words in, a verdict out
@@ -231,6 +241,7 @@ async function checkCommand(argv: string[], out: Writer, err: Writer, boot: Boot
       // Named paths resolve from where qare runs; the default profile is the
       // repository's. The MCP tool resolves them the same way.
       profileDir: resolve(flag(argv, '--profile') ?? join(repoPath, '.qa')),
+      targetName: flag(argv, '--target-name'),
       repoPath,
       evidenceDir,
       planner: runners.planner,
@@ -1230,7 +1241,7 @@ async function planCommand(argv: string[], out: Writer, err: Writer): Promise<nu
       // (#64). No profile means nothing seeded to sweep; a profile that is
       // there but broken throws, as everywhere else.
       try {
-        profile = await loadProfile(resolve(profilePath))
+        profile = selectTarget(await loadProfile(resolve(profilePath)), flag(argv, '--target-name'))
         if (prProfilePath !== undefined)
           out.write(`planning with the pull request's profile at ${profilePath}, read as data: nothing in it runs while planning\n`)
         const login = profile.app?.login
@@ -1242,6 +1253,9 @@ async function planCommand(argv: string[], out: Writer, err: Writer): Promise<nu
         out.write(`no usable .qa/ profile at ${profilePath}, so the diff is not swept for seeded values\n`)
       }
     }
+
+    if (profile === undefined && flag(argv, '--target-name') !== undefined)
+      throw new Error('--target-name needs a usable profile declaring a target set')
 
     // Exploring is the profile's choice (#377): an endpoint handed to a plan
     // whose profile did not ask for one is refused before any model call,
@@ -2824,6 +2838,13 @@ async function jobFromRunArgs(argv: string[], err: Writer, stdin: Readable): Pro
     job = built.job
   } else {
     job = jobSpec === '-' ? loadJobFromText(await readStdin(stdin)) : await loadJobFromFile(jobSpec as string)
+    const targetName = flag(argv, '--target-name')
+    if (targetName !== undefined) {
+      if ('profiles' in job) throw new Error('--target-name takes a single profile')
+      if (job.targetName !== undefined && job.targetName !== targetName)
+        throw new Error(`--target-name ${JSON.stringify(targetName)} conflicts with the job's targetName ${JSON.stringify(job.targetName)}`)
+      job.targetName = targetName
+    }
   }
   return job
 }
@@ -2955,7 +2976,7 @@ async function runCommand(
     // and it is one reason however many criteria carry it.
     if (result.verdict === 'refused') {
       const placed = result.criteria.flatMap((criterion) =>
-        criterion.outcome === 'unverified' && /^refused: (unmet requirement|placement): /.test(criterion.reason) ? [criterion.reason] : [],
+        criterion.outcome === 'unverified' && /^refused: (unmet requirement|placement|targetName): /.test(criterion.reason) ? [criterion.reason] : [],
       )
       for (const reason of new Set(placed)) err.write(`${reason}\n`)
     }
@@ -2991,6 +3012,7 @@ function runContextFrom(argv: string[], singleProfile: string | undefined): RunC
     baseRef: flag(argv, '--base') as string,
     headRef: flag(argv, '--head') as string,
     ...(singleProfile === undefined ? {} : { profile: { path: resolve(singleProfile) } }),
+    targetName: flag(argv, '--target-name'),
     evidenceDir: resolve(flag(argv, '--evidence') as string),
     ...(flag(argv, '--post') === undefined ? {} : { post: flag(argv, '--post') as string }),
   }

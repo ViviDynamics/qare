@@ -220,6 +220,7 @@ test('the interface a caller sees: its inputs, their defaults, and its secrets',
     'quarantine',
     'runs-on',
     'self-hosted',
+    'target-name',
     'verify-batch-size',
   ])
   for (const [name, input] of Object.entries(call.inputs)) {

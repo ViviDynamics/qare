@@ -11,6 +11,7 @@ import {
   isolatedHealthUrl,
   substituteValues,
   loadProfile,
+  selectTarget,
   loginSecrets,
   makePlaywrightFlowSession,
   mintRunValues,
@@ -57,7 +58,7 @@ export const EXPLORE_SKIPPED_FILE = 'skipped.json'
 export const EXPLORE_NOT_CONTAINED = 3
 
 const USAGE = [
-  'qare explore boot --profile <dir> [--repo <dir>] [--out <dir>]',
+  'qare explore boot --profile <dir> [--target-name <name>] [--repo <dir>] [--out <dir>]',
   "  boot the base revision's app the profile explores (explore: base), seed it, and leave it up;",
   '  writes app.json (where it answers) and isolation.json (the compose project to reap) to --out.',
   '  The app is booted contained or not at all: a stack it cannot contain is not booted, skipped.json',
@@ -107,7 +108,7 @@ async function exploreBoot(argv: string[], out: Writer, err: Writer, deps: Explo
   if (profilePath === undefined) throw new Error('qare explore boot requires --profile <dir>')
   const repo = resolve(value(argv, '--repo') ?? '.')
   const outDir = resolve(value(argv, '--out') ?? '.qare-explore')
-  const profile = await loadProfile(resolve(profilePath))
+  const profile = selectTarget(await loadProfile(resolve(profilePath)), value(argv, '--target-name'))
   if (profile.explore === 'target' && profile.target !== undefined) return exploreTarget(profile.target, outDir, out)
   if (profile.explore !== 'base' || profile.app === undefined)
     throw new Error(`the profile at ${profilePath} does not explore (explore: base or explore: target), so there is no app to boot or name for the planner`)
