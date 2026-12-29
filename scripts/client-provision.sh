@@ -124,6 +124,7 @@ run() {
   HEAD_SHA="$(git rev-parse HEAD)" \
   PR_NUMBER=0 \
   PROFILE="$profile" \
+  TARGET_NAME= \
   FLAKE_ATTEMPTS=1 \
   QUARANTINE= \
   BUILD_CACHE= \

@@ -174,3 +174,15 @@ test('inside the VM the builder step makes no builder: the guest\'s own daemon b
     expect(existsSync(join(dir, 'qare-build-cache-new'))).toBe(true)
   }
 })
+
+test('the execute shells pass one target name as data and omit it for existing callers (#609)', () => {
+  for (const job of ['execute', 'main_execute'] as const) {
+    for (const target of ['', 'pr-42', 'blue --workers 99']) {
+      const { ran, args } = runStep(job, { BUILD_CACHE: '', TARGET_NAME: target }, false)
+      expect(ran.status, ran.stderr).toBe(0)
+      expect(args.filter((arg) => arg === '--target-name')).toHaveLength(target ? 1 : 0)
+      if (target) expect(args[args.indexOf('--target-name') + 1]).toBe(target)
+      expect(args).not.toContain('--workers')
+    }
+  }
+})
