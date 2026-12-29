@@ -139,6 +139,9 @@ export interface RunRepairRecord {
  * regression was looked for.
  */
 export interface RunTarget {
+  /** A selection records the effective host list, including the target's own host. */
+  name?: string
+  hosts?: string[]
   url: string
   comparison: 'none'
 }
@@ -847,7 +850,11 @@ function parseTarget(value: unknown): RunTarget | undefined {
   const url = nonEmptyString(value.url, 'target.url', 'target URL')
   if (value.comparison !== 'none')
     fail('target.comparison', `unknown comparison ${JSON.stringify(value.comparison)} (a run against a target has one side, so it is "none")`)
-  return { url, comparison: 'none' }
+  if (value.name === undefined && value.hosts === undefined) return { url, comparison: 'none' }
+  const name = nonEmptyString(value.name, 'target.name', 'target name')
+  if (!Array.isArray(value.hosts) || value.hosts.length === 0) fail('target.hosts', 'a named target records its hosts')
+  const hosts = value.hosts.map((entry, i) => nonEmptyString(entry, `target.hosts[${i}]`, 'target host'))
+  return { name, url, hosts, comparison: 'none' }
 }
 
 function parseClient(value: unknown): RunClient | undefined {

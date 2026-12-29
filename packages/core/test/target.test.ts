@@ -5,6 +5,9 @@ import { afterEach, expect, test } from 'vitest'
 import {
   ProfileValidationError,
   bootApp,
+  boundaryPolicyOfJob,
+  checkCriteria,
+  parseJob,
   buildReadinessReport,
   loadProfile,
   loadResult,
@@ -501,4 +504,85 @@ test('readiness reports a set without choosing a default or looking for a stack 
   const inventory = await readinessInventory(repo)
   expect(inventory.gaps).toEqual([])
   expect(buildReadinessReport(inventory)).toContain('--target-name')
+})
+
+const namedChecks: JobCriterion[] = [
+  { id: 'page', text: 'the page opens', checks: [{ kind: 'flow', actions: [{ action: 'open', url: '/page' }, { action: 'assertText', text: 'page' }] }] },
+  { id: 'address', text: 'the address is correct', checks: [{ kind: 'command', run: 'node echo-args.mjs {{run.target_url}}' }] },
+]
+
+test('a job binds the probe, page, run value, evidence and VM to the same pool member (#609)', async () => {
+  const job = parseJob({ ...await makeJob(namedChecks, { targets: pool }), targetName: 'two' })
+  expect(job.targetName).toBe('two')
+  const url = pool.pool[1]!.url
+  const hosts = ['two.example.test', 'two-cdn.example.test']
+  const policy = await boundaryPolicyOfJob(job)
+  expect(policy.allowed.map((it) => it.host).sort()).toEqual([...hosts].sort())
+  const opened: string[] = []
+  const probed: string[] = []
+  const { result } = await runJob(job, { ...NEVER_COMPOSE, flowSession: fakeSession(opened), probe: async (url) => {
+    probed.push(String(url))
+    return { ok: true }
+  } })
+  expect(probed).toEqual([url + '/up'])
+  expect(opened).toEqual([url + '/page'])
+  expect(result.verdict).toBe('passed')
+  expect(await readFile(join(job.evidenceDir, 'checks/address/0/stdout.txt'), 'utf8')).toBe(url + '\n')
+  const target = { name: 'two', url, hosts, comparison: 'none' }
+  const written = loadResult(await readFile(join(job.evidenceDir, 'result.json'), 'utf8'))
+  expect(written.target).toEqual(target)
+  expect(JSON.parse(await readFile(join(job.evidenceDir, 'target.json'), 'utf8'))).toEqual(target)
+  for (const fact of ['`two`', url, ...hosts]) expect(renderComment(written)).toContain(fact)
+  expect(() => loadResult(JSON.stringify({ ...written, target: { ...target, hosts: undefined } }))).toThrow(/target.hosts/)
+})
+
+test('a missing or unknown choice refuses a job and VM policy before any probe (#609)', async () => {
+  let probes = 0
+  const raw = await makeJob(namedChecks, { targets: pool })
+  for (const targetName of [undefined, 'elsewhere']) {
+    const job = parseJob({ ...raw, targetName })
+    const { result } = await runJob(job, { ...NEVER_COMPOSE, probe: async () => { probes++; return { ok: true } } })
+    const message = targetName ?? '--target-name'
+    expect(result.verdict).toBe('refused')
+    expect(result.criteria).toHaveLength(2)
+    for (const criterion of result.criteria) expect(criterion).toMatchObject({ outcome: 'unverified', reason: expect.stringContaining(message) })
+    expect(await boundaryPolicyOfJob(job)).toMatchObject({ refuse: expect.stringContaining(message), allowed: [] })
+  }
+  expect(probes).toBe(0)
+  expect(() => parseJob({ ...raw, targetName: 7 })).toThrow(/targetName/)
+  expect(() => parseJob({ ...raw, profiles: [], targetName: 'one' })).toThrow(/targetName/)
+})
+
+test('a one-off check selects before consulting a planner and retains the preview even if planning fails (#609)', async () => {
+  const repoPath = await tempDir('qare-preview-')
+  const profileDir = join(repoPath, '.qa')
+  await mkdir(profileDir)
+  await writeFile(join(profileDir, 'QA.md'), '# QA\n')
+  await writeFile(join(profileDir, 'config.yml'), JSON.stringify({ targets: previews }))
+  let calls = 0
+  const opts = { repoPath, profileDir, evidenceDir: join(repoPath, 'evidence'), criteria: ['a page'], run: UP,
+    planner: { run: async () => { calls++; throw new Error('offline') } }, verifier: 'none' as const }
+  await expect(checkCriteria(opts)).rejects.toThrow(/--target-name/)
+  await expect(checkCriteria({ ...opts, targetName: 'other.host' })).rejects.toThrow(/other.host/)
+  expect(calls).toBe(0)
+  const { executed } = await checkCriteria({ ...opts, targetName: 'pr-4' })
+  expect(calls).toBeGreaterThan(0)
+  expect(executed.target).toMatchObject({ name: 'pr-4', hosts: ['qa-pr-4.example.test'], url: TARGET_URL.replace('wiki', 'qa-pr-4') })
+})
+
+test('a target set in a grouped job gives the group a refusal without a default (#609)', async () => {
+  const job = await makeJob(namedChecks, { targets: pool })
+  if ('profiles' in job) throw new Error('expected a single test profile')
+  const { profile, criteria, ...base } = job
+  const { result } = await runJob({ ...base, profiles: [{ name: 'pooled', profile, criteria }] }, NEVER_COMPOSE)
+  expect(result.criteria[0]).toMatchObject({ outcome: 'unverified', reason: expect.stringContaining('single') })
+})
+
+test('a selected name and hosts pass through the same evidence sweep as the URL (#609)', async () => {
+  const job = parseJob({ ...await makeJob(namedChecks, { targets: previews, redact: { values: ['hidden-47'] } }), targetName: 'hidden-47' })
+  const { result } = await runJob(job, { ...UP, ...NEVER_COMPOSE, flowSession: fakeSession([]) })
+  expect(result.target?.name).toBeDefined()
+  expect(renderComment(result)).not.toContain('hidden-47')
+  for (const file of ['target.json', 'result.json', 'values.json'])
+    expect(await readFile(join(job.evidenceDir, file), 'utf8')).not.toContain('hidden-47')
 })

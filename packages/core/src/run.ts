@@ -38,7 +38,7 @@ import { assessDelivery } from './mail-auth.js'
 import { extractCode, mailEvidence, recipientsOf, runMailCheck, type MailProof, type ReadMail } from './mailbox.js'
 import { connectMcpDriver, connectMcpServer, evaluateToolAssertions, mcpDriverCapabilities, mcpDriverServer, type McpToolResult } from './mcp.js'
 import { boundaryPolicyOf, type BoundaryPolicy } from './vm-policy.js'
-import { ProfileMissingError, clientExecutableName, isCommandBoot, loadProfile, loginSecrets, pathOnTarget, validateProfileConfig, type ProfileClient, type ProfileCommand, type ProfileLogin, type ReportFormat, type ProfileMcpServer, type ProfileSuite, type ProfileTarget, type QaProfile } from './profile.js'
+import { ProfileMissingError, TargetSelectionError, selectTarget, clientExecutableName, isCommandBoot, loadProfile, loginSecrets, pathOnTarget, validateProfileConfig, type ProfileClient, type ProfileCommand, type ProfileLogin, type ReportFormat, type ProfileMcpServer, type ProfileSuite, type ProfileTarget, type QaProfile } from './profile.js'
 import { mostlyBinary, renderPieces, splitBinary, type StreamPiece } from './binary-output.js'
 import { BUILTIN_REDACTION_RULES, REDACTED, decodeText, redactResult, redactText, mailEvidenceRules, redactValue, redactionRules, valueRules, type RedactionRule } from './redact.js'
 import { BOOT_TAIL_LINES, RESULT_SCHEMA_VERSION, type CriterionBase, type CriterionResult, type RunBase, type RunBaseImage, type RunBootFailure, type RunBootService, type RunEgress, type RunProfileSummary, type RunRepairRecord, type RunResult, type RunVerdict } from './result.js'
@@ -545,7 +545,13 @@ function profileNote(profile: QaProfile): ProfileNote {
     // A run against a target has one side only, and the result says so rather
     // than implying a base comparison it never made (#122).
     ...(profile.target !== undefined
-      ? { target: { url: profile.target.url, comparison: 'none' as const } }
+      ? {
+          target: {
+            url: profile.target.url,
+            comparison: 'none' as const,
+            ...(profile.target.name === undefined ? {} : { name: profile.target.name, hosts: targetContext(profile.target).hosts }),
+          },
+        }
       : profile.client !== undefined
         ? // A build the run launches has one side too, and the result names it (#72).
           {
@@ -591,7 +597,7 @@ async function placeRun(job: Job, opts: SideOpts): Promise<{ refused: RunJobOutc
   const host = detectHost(opts.host)
   // A profile that cannot be read requires nothing anyone can name: the
   // side refuses the run for it, or throws, exactly as it did.
-  const readable = (ref: JobProfileRef): Promise<QaProfile | undefined> => resolveProfileRef(job.repoPath, ref).catch(() => undefined)
+  const readable = (ref: JobProfileRef): Promise<QaProfile | undefined> => resolveProfileRef(job.repoPath, ref, job.targetName).catch(() => undefined)
   const misplaced = placementProblem(host, opts.host?.env)
   if (misplaced !== undefined) {
     // The refusal still says what each profile required (#76): reading a
@@ -665,8 +671,10 @@ async function runSide(job: Job, opts: SideOpts = {}, side?: SideContext): Promi
   if ('profiles' in job) return runSeveralProfiles(job, opts, execution, startedAt, side)
   let profile: QaProfile
   try {
-    profile = atBaseTree(await resolveProfileRef(job.repoPath, job.profile), side, '')
+    profile = atBaseTree(await resolveProfileRef(job.repoPath, job.profile, job.targetName), side, '')
   } catch (error) {
+    if (error instanceof TargetSelectionError)
+      return refuseRun(job, opts, BUILTIN_REDACTION_RULES, `refused: ${error.message}`, undefined, undefined, execution, startedAt)
     if (!(error instanceof ProfileMissingError)) throw error
     // The base revision may predate the profile: nothing boots there, and
     // the comparison says so (#147).
@@ -1164,7 +1172,7 @@ async function runSeveralProfiles(
   const planned: Array<{ group: JobProfileGroup; profile?: QaProfile; refusal?: string; requirements?: Requirements }> = []
   for (const group of groups) {
     try {
-      const profile = atBaseTree(await resolveProfileRef(job.repoPath, group.profile), side, group.name)
+      const profile = atBaseTree(await resolveProfileRef(job.repoPath, group.profile, job.targetName), side, group.name)
       // The driver mapping is preflighted before anything runs (#94): an
       // action the mapping does not bind refuses this app's group here,
       // wherever the plan came from, so no group runs while a later one's
@@ -1190,6 +1198,10 @@ async function runSeveralProfiles(
       }
       planned.push({ group, profile })
     } catch (error) {
+      if (error instanceof TargetSelectionError) {
+        planned.push({ group, refusal: `check this target in a single run. ${error.message}` })
+        continue
+      }
       if (!(error instanceof ProfileMissingError)) throw error
       // Absent is refusal — for this app alone, so the other apps still run (#107).
       planned.push({
@@ -1962,7 +1974,7 @@ const COMMIT_ID = /^[0-9a-f]{40,64}$/i
 async function hasSecondSide(job: Job): Promise<boolean> {
   if ('profiles' in job) return true
   try {
-    const profile = await resolveProfileRef(job.repoPath, job.profile)
+    const profile = await resolveProfileRef(job.repoPath, job.profile, job.targetName)
     // A client has a second side when its profile names a build of the base (#75).
     return profile.app !== undefined || profile.client?.artefact?.base !== undefined
   } catch {
@@ -2017,7 +2029,7 @@ async function headProfilesOf(job: Job): Promise<HeadProfile[]> {
   const loaded: HeadProfile[] = []
   for (const group of groups) {
     try {
-      loaded.push({ key: 'profiles' in job ? group.name : '', profile: await resolveProfileRef(job.repoPath, group.profile), criteria: group.criteria })
+      loaded.push({ key: 'profiles' in job ? group.name : '', profile: await resolveProfileRef(job.repoPath, group.profile, job.targetName), criteria: group.criteria })
     } catch {
       // A profile the head cannot read sets no limits; the head side says what is wrong with it.
     }
@@ -2039,8 +2051,9 @@ export async function boundaryPolicyOfJob(job: Job): Promise<BoundaryPolicy> {
   for (const group of groups) {
     const label = 'profiles' in job ? group.name : 'path' in group.profile ? group.profile.path : 'the inline profile'
     try {
-      loaded.push({ label, profile: await resolveProfileRef(job.repoPath, group.profile) })
+      loaded.push({ label, profile: await resolveProfileRef(job.repoPath, group.profile, job.targetName) })
     } catch (error) {
+      if (error instanceof TargetSelectionError) return { ...boundaryPolicyOf([]), refuse: error.message }
       unread.push(`${label}: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
@@ -2499,7 +2512,7 @@ function compareSides(job: Job, head: RunResult, base: BaseSideOutcome, startedA
 export async function refuseWholeRun(job: Job, verdict: 'refused' | 'blocked', reason: string, boundary?: RunBoundary): Promise<RunResult> {
   const startedAt = new Date().toISOString()
   const execution = detectExecution()
-  const readable = (ref: JobProfileRef): Promise<QaProfile | undefined> => resolveProfileRef(job.repoPath, ref).catch(() => undefined)
+  const readable = (ref: JobProfileRef): Promise<QaProfile | undefined> => resolveProfileRef(job.repoPath, ref, job.targetName).catch(() => undefined)
   let finished: { result: RunResult }
   if ('profiles' in job) {
     const criteria = job.profiles.flatMap((group) => group.criteria.map((criterion) => ({ id: criterion.id, outcome: 'unverified' as const, reason })))
@@ -2803,8 +2816,8 @@ async function feedIfOptedIn(
   )
 }
 
-async function resolveProfileRef(repoPath: string, ref: JobProfileRef): Promise<QaProfile> {
-  if ('inline' in ref) return validateProfileConfig(ref.inline)
+async function resolveProfileRef(repoPath: string, ref: JobProfileRef, targetName?: string): Promise<QaProfile> {
+  if ('inline' in ref) return selectTarget(validateProfileConfig(ref.inline), targetName)
   const dir = resolve(repoPath, ref.path)
   // A profile that lives directly in .qa/ shares the root's fixtures and
   // stubs when it keeps none of its own, exactly as discovery loads it (#55).
@@ -2818,7 +2831,7 @@ async function resolveProfileRef(repoPath: string, ref: JobProfileRef): Promise<
     throw new Error(
       `either one profile at ${qaDir}, or named profiles in its subdirectories, not both; the job names ${ref.path}, and the root form at ${join(qaDir, 'config.yml')} cannot be read alongside it`,
     )
-  return loadProfile(dir, shared)
+  return selectTarget(await loadProfile(dir, shared), targetName)
 }
 
 function exists(path: string): Promise<boolean> {
@@ -2845,6 +2858,8 @@ async function finishRun(
   )
   await mkdir(job.evidenceDir, { recursive: true })
   await writeFile(join(job.evidenceDir, 'result.json'), `${JSON.stringify(full, null, 2)}\n`)
+  if (full.target?.name !== undefined)
+    await writeFile(join(job.evidenceDir, 'target.json'), `${JSON.stringify(full.target, null, 2)}\n`)
   if (values !== undefined) {
     // Evidence is published, so the minted values go through the same redaction
     // sweep as everything else the run writes (#68).

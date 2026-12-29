@@ -448,7 +448,14 @@ export function redactResult(result: RunResult, rules: readonly RedactionRule[] 
     // What the advisory review reported is model text about the page (#150).
     ...(result.advisory === undefined ? {} : { advisory: redactAdvisory(result.advisory, rules) }),
     // A target URL can carry credentials in its userinfo or query.
-    ...(result.target === undefined ? {} : { target: { ...result.target, url: redactText(result.target.url, rules) } }),
+    ...(result.target === undefined ? {} : {
+      target: {
+        ...result.target,
+        url: redactText(result.target.url, rules),
+        ...(result.target.name === undefined ? {} : { name: redactText(result.target.name, rules) }),
+        ...(result.target.hosts === undefined ? {} : { hosts: result.target.hosts.map((host) => redactText(host, rules)) }),
+      },
+    }),
     // Why a base side did not run quotes what stopped it (#147), and a stack
     // that did not come up quotes its services' logs (#407).
     ...(result.base === undefined
