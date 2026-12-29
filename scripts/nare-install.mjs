@@ -57,7 +57,11 @@ if (process.argv[1] === '-') {
       },
     })
     const installed = checkInstall(digest, target)
-    assert.equal(installed.version, url.split('/').at(-2))
+    // The offline download uses file://. Check the recipe's release URL
+    // against the installed distribution and report the two sources separately.
+    const version = installed.version
+    assert.equal(url, `https://github.com/ViviDynamics/nare/releases/download/${version}/nare-${version}-py3-none-any.whl`)
+    console.log(`Verified images/core/Dockerfile pin: NARE_WHEEL=${url} NARE_SHA256=${installed.sha256}`)
     const { recipeEvidence } = await import('../.qa/checks/nare-recipes.mjs')
     const evidence = recipeEvidence((path) => readFileSync(new URL('../' + path, import.meta.url), 'utf8'))
     const { runtimeEvidence } = await import('../.qa/checks/nare-images.mjs')

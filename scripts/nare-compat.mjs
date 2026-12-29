@@ -1,6 +1,6 @@
 // Exercise the core image's installed nare through qare's real subprocess seam.
 // No model credentials or external model service are needed:
-// docker run --rm -i qare-core:nare-2026.12.18 node --input-type=module < scripts/nare-compat.mjs
+// docker run --rm --network none -i qare-core:nare-2026.12.23 node --input-type=module < scripts/nare-compat.mjs
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
@@ -27,7 +27,7 @@ const { NareAgentRunner, connectMcpServer, modelRetryLines, runVerifier, startMc
 const versions = JSON.parse(execFileSync('python3', ['-c',
   'import json, importlib.metadata as m; print(json.dumps({p: m.version(p) for p in ["nare", "pillow", "opentelemetry-api"]}))',
 ], { encoding: 'utf8' }))
-assert.equal(versions.nare, '2026.12.18')
+assert.equal(versions.nare, '2026.12.23')
 assert.equal(versions.pillow, '13.0.0')
 const contract = JSON.parse(execFileSync('nare', ['contract'], { encoding: 'utf8' }))
 assert.equal(contract.nare, versions.nare)
@@ -415,13 +415,14 @@ async function checkContract({ root, env, requests, reset, lookup }) {
     const [rig] = host.servers
     assert.deepEqual(rig.tools, ['power_on', 'read_led'])
     const mcp = { servers: [{ alias: rig.name, url: rig.url, tools: ['power_on'] }] }
-    const call = (id, name, args) => ({
-      message: { role: 'assistant', content: null, tool_calls: [{ id, type: 'function', function: { name, arguments: JSON.stringify(args) } }] },
+    const call = (id, name, args) => ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } })
+    const turn = (...calls) => ({
+      message: { role: 'assistant', content: null, tool_calls: calls },
       finish_reason: 'tool_calls',
     })
     const toolText = (index) => String(requests[index].messages.filter((message) => message.role === 'tool').at(-1)?.content ?? '')
 
-    reset(call('power', 'rig__power_on', { volts: 5 }), answer('{"verdict":"powered"}'))
+    reset(turn(call('power', 'rig__power_on', { volts: 5 })), answer('{"verdict":"powered"}'))
     const powered = await runner.run({ ...base, mcp })
     assert.equal(powered.status, 'completed')
     assert.deepEqual(JSON.parse(powered.output), { verdict: 'powered' })
@@ -433,7 +434,7 @@ async function checkContract({ root, env, requests, reset, lookup }) {
     assert.deepEqual(hostRecords, [{ server: 'rig', tool: 'power_on', arguments: { volts: 5 }, result: 'power_on saw {"volts":5}' }])
     console.log('PASS: a host MCP server reaches real nare through --mcp-config, offering only the named tool, and its call is recorded')
 
-    reset(call('led', 'rig__read_led', {}), call('wipe', 'rig__wipe', {}), answer('{"verdict":"refused"}'))
+    reset(turn(call('led', 'rig__read_led', {})), turn(call('wipe', 'rig__wipe', {})), answer('{"verdict":"refused"}'))
     const refused = await runner.run({ ...base, mcp })
     assert.equal(refused.status, 'completed')
     assert.deepEqual(requests[0].tools.map((tool) => tool.function.name), ['rig__power_on'])
@@ -441,6 +442,30 @@ async function checkContract({ root, env, requests, reset, lookup }) {
     assert.ok(toolText(2).includes("unknown tool 'rig__wipe'"), toolText(2))
     assert.equal(hostRecords.length, 1)
     console.log('PASS: a host tool the run did not name, or the profile did not allow, never reaches the host server')
+
+    // A bad ID on the second call must stop even the first call (#605).
+    hostRecords.length = 0
+    const powerPair = (secondId) => turn(
+      call('first', 'rig__power_on', { volts: 3 }),
+      call(secondId, 'rig__power_on', { volts: 9 }),
+    )
+    for (const secondId of ['first', undefined]) {
+      reset(powerPair(secondId), answer('{"verdict":"unreached"}'))
+      const ambiguous = await runner.run({ ...base, mcp })
+      assert.equal(ambiguous.status, 'failed')
+      assert.equal(ambiguous.stopReason, 'error')
+      assert.equal(ambiguous.output, undefined)
+      assert.deepEqual(ambiguous.usage, { inputTokens: 10, outputTokens: 5 })
+      assert.equal(requests.length, 1)
+      assert.deepEqual(hostRecords, [])
+    }
+    console.log('PASS: a duplicate or missing ID in a pair of tool calls stops the run before either reaches the host')
+
+    reset(powerPair('second'), answer('{"verdict":"both"}'))
+    const distinct = await runner.run({ ...base, mcp })
+    assert.equal(distinct.status, 'completed')
+    assert.deepEqual(hostRecords.map((record) => record.arguments.volts), [3, 9])
+    console.log('PASS: distinct IDs let both calls reach the host')
   } finally {
     await host.close()
     await source.close()
