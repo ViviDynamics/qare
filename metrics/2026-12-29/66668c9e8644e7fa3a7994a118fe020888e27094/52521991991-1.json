@@ -1,0 +1,81 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-29T12:51:48.922Z",
+  "runId": "pr-606",
+  "startedAt": "2026-12-29T12:48:37.367Z",
+  "finishedAt": "2026-12-29T12:50:31.328Z",
+  "wallMs": 113961,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-8f1fa320066c71a3",
+        "outcome": "unverified",
+        "reason": "verifier: The exact-URL assertion is not shown by the evidence. The install check (checks/c-8f1fa320066c71a3/0/stdout.txt) installs from a local file:// artifact, not from the Dockerfile's release URL, and no evidence file records the images-family test that asserts the NARE_WHEEL URL. The SHA-256 and installed-version assertions are supported: the wheel hash a1e393a4... and nare 2026.12.23 appear in both stdout files and match the diff. Derived-image inheritance is supported by the '0 pip installs of nare' lines and the FROM qare-core lines in stdout.txt."
+      },
+      {
+        "id": "c-0c4c19b695b91afb",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-2eeb245634d2b379",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-821d6b69f0f13633",
+        "outcome": "unverified",
+        "reason": "verifier: The evidence does not show the full local gates or GitHub-hosted CI passing. The two checks are the nare compat run (node scripts/nare-compat.mjs, exit 0) and the nare install run (exit 0). The install stdout only lists the CI workflow's image-build commands from .github/workflows/ci.yml; it records no CI job result and no lint, typecheck or test gate output. The retry and model-failure checks are shown passing in the compat stdout. Nothing in the evidence shows the 'no changes to provider configuration, credentials or workflows' clause beyond the diff, which does not touch .github or provider or credential files."
+      }
+    ],
+    "counts": {
+      "unverified": 2,
+      "proven": 2
+    }
+  },
+  "qareVersion": "2026.12.73",
+  "model": {
+    "plan": {
+      "inputTokens": 112828,
+      "outputTokens": 4709
+    },
+    "judge": {
+      "inputTokens": 98390,
+      "outputTokens": 7016
+    }
+  },
+  "context": {
+    "pr": 606
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-29T12:36:40Z",
+      "completedAt": "2026-12-29T12:44:38Z",
+      "wallMs": 478000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-29T12:44:44Z",
+      "completedAt": "2026-12-29T12:45:19Z",
+      "wallMs": 35000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-29T12:45:25Z",
+      "completedAt": "2026-12-29T12:46:52Z",
+      "wallMs": 87000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-29T12:47:14Z",
+      "completedAt": "2026-12-29T12:50:43Z",
+      "wallMs": 209000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-29T12:50:51Z",
+      "completedAt": "2026-12-29T12:51:52Z",
+      "wallMs": 61000
+    }
+  ]
+}
