@@ -586,3 +586,21 @@ test('a selected name and hosts pass through the same evidence sweep as the URL 
   for (const file of ['target.json', 'result.json', 'values.json'])
     expect(await readFile(join(job.evidenceDir, file), 'utf8')).not.toContain('hidden-47')
 })
+
+test('a misspelled or invalid override cannot silently inherit shared hosts (#609)', () => {
+  for (const bad of [{ hosts: null }, { host: [] }, { hosts: ['*'] }, { hosts: ['host/path'] }]) {
+    const entry = { name: 'blue', url: TARGET_URL, ...bad }
+    expect(() => validateProfileConfig({ targets: { ...pool, pool: [entry] } })).toThrow(/hosts?/)
+  }
+  const profile = validateProfileConfig({ targets: { ...pool, pool: [{ ...pool.pool[0], hosts: [] }] } })
+  expect(selectTarget(profile, 'one').target?.hosts).toEqual([])
+})
+
+test('a preview label the URL parser cannot use still names the rejected selection and set (#609)', async () => {
+  const targets = { ...previews, urlTemplate: previews.urlTemplate.replace('qa-', '') }
+  const job = parseJob({ ...await makeJob(namedChecks, { targets }), targetName: 'xn--a' })
+  const policy = await boundaryPolicyOfJob(job)
+  expect(policy).toMatchObject({ allowed: [], refuse: expect.stringMatching(/xn--a.*namePattern/) })
+  const { result } = await runJob(job, NEVER_COMPOSE)
+  expect(result.verdict).toBe('refused')
+})

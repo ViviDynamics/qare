@@ -128,17 +128,18 @@ export interface ProfileApp {
  * The health check proves it is up; `hosts` are the other hosts a check may
  * reach, besides the target's own.
  */
-export type ProfileTargets = Pick<ProfileTarget, 'health' | 'hosts'> & (
-  | { pool: { name: string; url: string; hosts: string[] }[] }
-  | { urlTemplate: string; namePattern: string }
-)
-
 export interface ProfileTarget {
   name?: string
   url: string
   health: { http: string; timeout: string }
   hosts: string[]
 }
+
+/** Reviewed alternatives, retained until the caller supplies a name. */
+export type ProfileTargets = Pick<ProfileTarget, 'health' | 'hosts'> & (
+  | { pool: { name: string; url: string; hosts: string[] }[] }
+  | { urlTemplate: string; namePattern: string }
+)
 
 /**
  * The client drivers a profile may name (#72). The browser is the default and
@@ -1249,12 +1250,24 @@ function previewPattern(value: unknown): string {
   return pattern
 }
 
+function targetHosts(value: unknown, field: string): string[] {
+  return stringArray(value, field, 'target hosts').map((host) => {
+    const wildcard = host.startsWith('*.')
+    const name = hostName(wildcard ? host.slice(2) : host)
+    if (name === undefined) fail(field, `invalid target host ${JSON.stringify(host)}`)
+    return wildcard ? `*.${name}` : name
+  })
+}
+
 function parseTargets(value: unknown): ProfileTargets {
   if (!isRecord(value) || !isRecord(value.health)) fail('targets', 'provide a pool or a URL template and a shared health path')
+  for (const key of Object.keys(value)) {
+    if (!['health', 'hosts', 'pool', 'urlTemplate', 'namePattern'].includes(key)) fail(`targets.${key}`, 'unknown target set field')
+  }
   const http = nonEmptyString(value.health.http, 'targets.health.http', 'health path')
   if (!http.startsWith('/')) fail('targets.health.http', 'give a path on the selected target such as /up')
   const health = { http, timeout: nonEmptyString(value.health.timeout, 'targets.health.timeout', 'health timeout') }
-  const hosts = value.hosts === undefined ? [] : stringArray(value.hosts, 'targets.hosts', 'shared hosts')
+  const hosts = value.hosts === undefined ? [] : targetHosts(value.hosts, 'targets.hosts')
   if (value.pool !== undefined) {
     if (!Array.isArray(value.pool) || !value.pool.length || value.urlTemplate !== undefined || value.namePattern !== undefined)
       fail('targets.pool', 'give a non-empty pool or a URL template with a name pattern')
@@ -1265,7 +1278,11 @@ function parseTargets(value: unknown): ProfileTargets {
         fail(field, 'give each pool member a DNS label as its name')
       if (seen.has(entry.name)) fail(field, `duplicate target name ${entry.name}`)
       seen.add(entry.name)
-      const { url, hosts: memberHosts } = parseTarget({ url: entry.url, health, hosts: entry.hosts ?? hosts })
+      for (const key of Object.keys(entry)) {
+        if (!['name', 'url', 'hosts'].includes(key)) fail(`${field}.${key}`, 'pool members take name, url and optional hosts')
+      }
+      const memberHosts = entry.hosts === undefined ? hosts : targetHosts(entry.hosts, `${field}.hosts`)
+      const { url } = parseTarget({ url: entry.url, health })
       const parsed = new URL(url)
       if (parsed.username || parsed.password) fail(field, 'keep credentials out of target URLs')
       return { name: entry.name, url, hosts: memberHosts }
@@ -1312,7 +1329,8 @@ export function selectTarget(profile: QaProfile, name?: string): QaProfile {
   } else {
     if (!DNS_LABEL.test(name) || !new RegExp(targets.namePattern).test(name)) throw invalid()
     url = targets.urlTemplate.replace(TARGET_SLOT, name)
-    if (!DNS_LABEL.test(new URL(url).hostname.split('.')[0]!)) throw invalid()
+    const parsed = URL.parse(url)
+    if (!parsed || !DNS_LABEL.test(parsed.hostname.split('.')[0]!)) throw invalid()
   }
   return { ...rest, target: { name, ...parseTarget({ url, health: targets.health, hosts }) } }
 }
