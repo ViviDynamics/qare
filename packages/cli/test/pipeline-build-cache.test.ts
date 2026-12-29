@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -184,5 +184,33 @@ test('the execute shells pass one target name as data and omit it for existing c
       if (target) expect(args[args.indexOf('--target-name') + 1]).toBe(target)
       expect(args).not.toContain('--workers')
     }
+  }
+})
+
+test('both pipeline execute steps pass an unknown target to qare run which refuses it and names the pool (#609)', () => {
+  for (const job of ['execute', 'main_execute'] as const) {
+    const { dir, ran, args } = runStep(job, { BUILD_CACHE: '', TARGET_NAME: 'elsewhere' }, false)
+    expect(ran.status, ran.stderr).toBe(0)
+    // Replay the exact argv captured at the Docker boundary with the built
+    // CLI. Discard the stand-in result so only this invocation can supply it.
+    const start = args.indexOf('qare')
+    expect(start).toBeGreaterThan(0)
+    expect(args[start + 1]).toBe('run')
+    expect(args.at(-1)).toBe('')
+    rmSync(join(dir, 'evidence', 'result.json'))
+    cpSync(join(root, 'examples/target-sets/pool/.qa'), join(dir, '.qa'), { recursive: true })
+    writeFileSync(join(dir, 'plan.json'), JSON.stringify({
+      schemaVersion: '1',
+      criteria: [{ id: 'site', text: 'the page answers', checks: [{ kind: 'http', name: 'site', method: 'GET', path: '/site', expect: { status: 200 } }] }],
+    }))
+    const cli = spawnSync(process.execPath, [join(root, 'packages/cli/dist/index.js'), ...args.slice(start + 1, -1)], {
+      cwd: dir, encoding: 'utf8', timeout: 10_000,
+    })
+    expect(cli.status, cli.stderr).toBe(3)
+    const reason = '"elsewhere" is outside pool [green, blue]'
+    expect(cli.stderr).toContain(reason)
+    const result = JSON.parse(readFileSync(join(dir, 'evidence', 'result.json'), 'utf8'))
+    expect(result.verdict).toBe('refused')
+    expect(result.criteria).toMatchObject([{ id: 'site', outcome: 'unverified', reason: expect.stringContaining(reason) }])
   }
 })

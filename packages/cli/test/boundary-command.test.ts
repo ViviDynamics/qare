@@ -332,21 +332,32 @@ test('qare boundary collect with a policy blocks when the resolver left no recor
   expect(err.lines.join('')).toContain('boundary policy')
 })
 
-test('run, exploration and boundary policy use one caller-selected preview and reject ambiguity (#609)', async () => {
+test('the run uses the same preview as exploration and boundary policy (#609)', async () => {
   const urlTemplate = ['https:', '//pr-{{target.name}}.example.test'].join('')
   const targets = { health: { http: '/up', timeout: '1s' }, urlTemplate, namePattern: '^[0-9]{1,5}$' }
   const { dir, runArgs } = await repo(JSON.stringify({ targets, explore: 'target', flavour: 'web' }))
   const out = capture()
   const err = capture()
   const choice = ['--target-name', '42']
-  const boot = { probe: async () => ({ ok: true }) }
+  const probes: string[] = []
+  const boot = { probe: async (url: string) => {
+    probes.push(String(url))
+    return { ok: true }
+  } }
   expect(await main(['boundary', 'policy', ...runArgs, ...choice], out.writer, err.writer)).toBe(0)
   expect(JSON.parse(out.lines.join('')).allowed.map((it: { host: string }) => it.host)).toEqual(['pr-42.example.test'])
   expect(await main(['run', ...runArgs], out.writer, err.writer, boot)).toBe(3)
   expect(err.lines.join('')).toMatch(/--target-name.*namePattern/)
+  const refused = capture()
+  expect(await main(['run', ...runArgs, '--target-name', 'elsewhere'], out.writer, refused.writer, boot)).toBe(3)
+  expect(refused.lines.join('')).toContain('"elsewhere" is outside ' + urlTemplate + ' with namePattern ' + targets.namePattern)
+  expect(probes).toEqual([])
   expect(await main(['run', ...runArgs, ...choice], out.writer, err.writer, boot)).toBe(0)
   const result = JSON.parse(await readFile(join(dir, 'evidence', 'result.json'), 'utf8'))
-  expect(result.target).toMatchObject({ name: '42', hosts: ['pr-42.example.test'] })
+  const url = urlTemplate.replace('{{target.name}}', '42')
+  expect(probes).toEqual([url + '/up'])
+  expect(result.target).toEqual({ name: '42', url, hosts: ['pr-42.example.test'], comparison: 'none' })
+  expect(JSON.parse(await readFile(join(dir, 'evidence', 'target.json'), 'utf8'))).toEqual(result.target)
   expect(await main(['explore', 'boot', '--profile', join(dir, '.qa'), '--out', join(dir, 'explore'), ...choice], out.writer, err.writer)).toBe(0)
   expect(await readFile(join(dir, 'explore', 'app.json'), 'utf8')).toContain('pr-42.example.test')
   const job = { id: 'test', repoPath: dir, baseRef: 'main', headRef: 'HEAD', profile: { path: '.qa' },

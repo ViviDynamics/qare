@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
@@ -176,7 +176,7 @@ test('a target that is down blocks the run naming the URL, and no criterion is f
   expect(result.target).toEqual({ url: TARGET_URL, comparison: 'none' })
 })
 
-test('command and flow checks run against the target URL, and the result says there is no base comparison', async () => {
+test('a single target.url still drives the probe and both checks without a name or base comparison (#609)', async () => {
   const opened: string[] = []
   const job = await makeJob([
     {
@@ -199,15 +199,20 @@ test('command and flow checks run against the target URL, and the result says th
     },
   ])
 
+  const probes: string[] = []
   const { result } = await runJob(job, {
     ...NEVER_COMPOSE,
-    ...UP,
+    probe: async (url) => {
+      probes.push(String(url))
+      return { ok: true }
+    },
     flowSession: fakeSession(opened, [
       { host: 'wiki.example.test', port: 443, protocol: 'https' },
       { host: 'img.cdn.example.test', port: 443, protocol: 'https' },
     ]),
   })
 
+  expect(probes).toEqual([HEALTH_URL])
   expect(result.verdict).toBe('passed')
   expect(result.criteria.map((criterion) => criterion.outcome)).toEqual(['proven', 'proven'])
   expect(await readFile(join(job.evidenceDir, 'checks/c1/0/stdout.txt'), 'utf8')).toBe(`${PAGE_URL}\n`)
@@ -223,6 +228,8 @@ test('command and flow checks run against the target URL, and the result says th
 
   const written = loadResult(await readFile(join(job.evidenceDir, 'result.json'), 'utf8'))
   expect(written.target).toEqual({ url: TARGET_URL, comparison: 'none' })
+  await expect(readFile(join(job.evidenceDir, 'target.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+  expect(renderComment(written)).not.toContain('Selected target')
   expect(renderComment(written)).toContain('there is no base comparison')
 })
 
@@ -511,7 +518,41 @@ const namedChecks: JobCriterion[] = [
   { id: 'address', text: 'the address is correct', checks: [{ kind: 'command', run: 'node echo-args.mjs {{run.target_url}}' }] },
 ]
 
-test('a job binds the probe, page, run value, evidence and VM to the same pool member (#609)', async () => {
+// Run the published HTTPS profiles as written. The CLI examples also exercise
+// both over real HTTP on loopback, where they must substitute a local port.
+test('the documented target examples run a claimed pool slot and a pull request preview (#609)', async () => {
+  const spec = await readFile(new URL('../../../docs/SPEC.md', import.meta.url), 'utf8')
+  for (const [example, targetName, host, asset] of [
+    ['pool', 'green', 'green.example.test', 'static.example.test'],
+    ['pool', 'blue', 'blue.example.test', 'blue-static.example.test'],
+    ['preview', 'pr-42', 'qa-pr-42.example.test', 'static.example.test'],
+  ] as const) {
+    const source = new URL(`../../../examples/target-sets/${example}/.qa/`, import.meta.url)
+    const config = await readFile(new URL('config.yml', source), 'utf8')
+    expect(spec).toContain('```yaml\n' + config.trimEnd() + '\n```')
+    const job = await makeJob(namedChecks)
+    await cp(source, join(job.repoPath, '.qa'), { recursive: true })
+    const selected = { ...job, profile: { path: '.qa' }, targetName }
+    const url = ['https:', '//', host].join('')
+    const probes: string[] = []
+    const opened: string[] = []
+    const { result } = await runJob(selected, {
+      ...NEVER_COMPOSE,
+      probe: async (address) => {
+        probes.push(String(address))
+        return { ok: true }
+      },
+      flowSession: fakeSession(opened, [{ host: asset, port: 443, protocol: 'https' }]),
+    })
+    expect(probes).toEqual([url + '/up'])
+    expect(opened).toEqual([url + '/page'])
+    expect(result.verdict).toBe('passed')
+    expect(result.target).toEqual({ name: targetName, url, hosts: [host, asset], comparison: 'none' })
+    expect(await readFile(join(job.evidenceDir, 'checks/address/0/stdout.txt'), 'utf8')).toBe(url + '\n')
+  }
+})
+
+test('the job records the same selected target in evidence and comments as in the VM policy (#609)', async () => {
   const job = parseJob({ ...await makeJob(namedChecks, { targets: pool }), targetName: 'two' })
   expect(job.targetName).toBe('two')
   const url = pool.pool[1]!.url
@@ -542,11 +583,11 @@ test('a missing or unknown choice refuses a job and VM policy before any probe (
   for (const targetName of [undefined, 'elsewhere']) {
     const job = parseJob({ ...raw, targetName })
     const { result } = await runJob(job, { ...NEVER_COMPOSE, probe: async () => { probes++; return { ok: true } } })
-    const message = targetName ?? '--target-name'
+    const message = targetName ? /"elsewhere" is outside pool \[one, two\]/ : /--target-name.*pool \[one, two\]/
     expect(result.verdict).toBe('refused')
     expect(result.criteria).toHaveLength(2)
-    for (const criterion of result.criteria) expect(criterion).toMatchObject({ outcome: 'unverified', reason: expect.stringContaining(message) })
-    expect(await boundaryPolicyOfJob(job)).toMatchObject({ refuse: expect.stringContaining(message), allowed: [] })
+    for (const criterion of result.criteria) expect(criterion).toMatchObject({ outcome: 'unverified', reason: expect.stringMatching(message) })
+    expect(await boundaryPolicyOfJob(job)).toMatchObject({ refuse: expect.stringMatching(message), allowed: [] })
   }
   expect(probes).toBe(0)
   expect(() => parseJob({ ...raw, targetName: 7 })).toThrow(/targetName/)
