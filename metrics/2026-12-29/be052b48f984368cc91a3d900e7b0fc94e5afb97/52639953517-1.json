@@ -1,0 +1,88 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-29T23:57:42.952Z",
+  "runId": "pr-612",
+  "startedAt": "2026-12-29T23:54:08.659Z",
+  "finishedAt": "2026-12-29T23:56:01.621Z",
+  "wallMs": 112962,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-ad7bb41b927e9f98",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-12ceec4370e79a03",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-2edadd730cf0c992",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-4f555e8c577e6e82",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-1f438f808bb2f5e1",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-246635e290dfc9a0",
+        "outcome": "unverified",
+        "reason": "verifier: The docs half is shown only by keyword greps. Check 0 greps the word 'orchestrator' in docs/SPEC.md and check 1 greps 'urlTemplate'. Neither shows the docs explain the per-pull-request preview as a concept, and the grep for 'urlTemplate' matches only a YAML line. The 'CI proves' half rests on one filtered vitest run (1 of 41 tests, check 2). The run's stdout shows the pool and preview requests answering through a loopback stub with DNS rewritten. The evidence does not show the CLI example test (examples/test/target-sets.test.mjs) or the pnpm test step that the SPEC says CI runs."
+      }
+    ],
+    "counts": {
+      "proven": 5,
+      "unverified": 1
+    }
+  },
+  "qareVersion": "2026.12.74",
+  "model": {
+    "plan": {
+      "inputTokens": 407459,
+      "outputTokens": 11968
+    },
+    "judge": {
+      "inputTokens": 811641,
+      "outputTokens": 13318
+    }
+  },
+  "context": {
+    "pr": 612
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-29T23:48:38Z",
+      "completedAt": "2026-12-29T23:49:55Z",
+      "wallMs": 77000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-29T23:50:02Z",
+      "completedAt": "2026-12-29T23:50:26Z",
+      "wallMs": 24000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-29T23:50:37Z",
+      "completedAt": "2026-12-29T23:52:30Z",
+      "wallMs": 113000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-29T23:52:37Z",
+      "completedAt": "2026-12-29T23:56:16Z",
+      "wallMs": 219000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-29T23:56:22Z",
+      "completedAt": "2026-12-29T23:57:45Z",
+      "wallMs": 83000
+    }
+  ]
+}
