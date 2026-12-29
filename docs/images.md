@@ -421,9 +421,11 @@ and pairs the wheel with the checkout's QARE source. This lets the check
 exercise changes to the verifier even when the published image predates them.
 A missing or altered wheel stops the check.
 
-The offline install check reports the staged file and the local URL it gives
-the core recipe. It reads the images job's build arguments and each derived
-Dockerfile's `ARG` and `FROM` lines to show which core the recipe uses.
+The offline install check reports the local file URL it gives the core recipe.
+It also checks the Dockerfile's full release URL against the installed version
+and prints that URL with the verified wheel SHA-256. It reads the images job's
+build arguments and each derived Dockerfile's `ARG` and `FROM` lines to show
+which core the recipe uses.
 
 When a pull request changes the recipes, install probes or build wiring,
 QARE's build job also builds the four images and probes each by image ID
