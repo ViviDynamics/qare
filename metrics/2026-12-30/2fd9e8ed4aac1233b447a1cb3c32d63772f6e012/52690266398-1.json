@@ -1,0 +1,98 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-30T06:09:59.219Z",
+  "runId": "pr-615",
+  "startedAt": "2026-12-30T06:06:24.531Z",
+  "finishedAt": "2026-12-30T06:08:07.298Z",
+  "wallMs": 102767,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-e2c725481f955a39",
+        "outcome": "unverified",
+        "reason": "verifier: The evidence is a unit test (packages/core/test/sms-source.test.ts) that drives the catcher through an in-memory handle, not a running service. The criterion asks for an SMS catcher stub in the stack. No evidence file shows a stack being booted with the catcher as a service, or a request reaching it over the network. The Compose boot (scripts/sms-boot.mjs) and its CI step are not in the saved evidence. The selected test does show the provider-style send, the reservation, and listing by destination number and arrival time, so the in-stack part is the gap."
+      },
+      {
+        "id": "c-ebf3f0375e1b7a9c",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-f09c01930c9d8ce2",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-97aaf536b2842606",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-36e6a153fb32adb8",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-968a89c4eefe867c",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-ccae8b5bb27f65bb",
+        "outcome": "unverified",
+        "reason": "verifier: The evidence shows only one unit test passing: 'the example sends one code to its stack provider, rejects a different code and redeems only once'. That test drives the example app and the in-memory catcher stub through their HTTP handlers. Nothing in the evidence shows the CI job running: no Compose boot, no scripts/sms-boot.mjs or scripts/sms-browser.mjs run, and no Chromium sign-in. The sibling test that reads ci.yml only parses the workflow text and checks that the step strings exist, so it does not prove the job executes the path. The criterion's 'a CI job prove the path' clause is therefore not shown."
+      },
+      {
+        "id": "c-099be56738007994",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it (outside a pull request's reach: deployment): The criterion is about reading a real SMS provider on a deployed environment. Only a deployed environment could show that. The change's profile rejects a provider source and rejects sms on a deployed target, so no check in a pull request run can exercise a real provider read."
+      }
+    ],
+    "counts": {
+      "unverified": 3,
+      "proven": 5
+    }
+  },
+  "qareVersion": "2026.12.77",
+  "model": {
+    "plan": {
+      "inputTokens": 625373,
+      "outputTokens": 16182
+    },
+    "judge": {
+      "inputTokens": 996304,
+      "outputTokens": 15333
+    }
+  },
+  "context": {
+    "pr": 615
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-30T05:54:00Z",
+      "completedAt": "2026-12-30T06:02:00Z",
+      "wallMs": 480000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-30T06:02:07Z",
+      "completedAt": "2026-12-30T06:02:30Z",
+      "wallMs": 23000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-30T06:02:38Z",
+      "completedAt": "2026-12-30T06:04:59Z",
+      "wallMs": 141000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-30T06:05:06Z",
+      "completedAt": "2026-12-30T06:08:18Z",
+      "wallMs": 192000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-30T06:08:26Z",
+      "completedAt": "2026-12-30T06:10:02Z",
+      "wallMs": 96000
+    }
+  ]
+}
