@@ -131,6 +131,10 @@ on:
         description: Name from the profile's reviewed pool or preview pattern. Required when the profile declares targets.
         type: string
         default: ''
+      companion-prs:
+        description: Paired head builds for declared Compose companions, such as api=123,worker=45. The base keeps its default builds.
+        type: string
+        default: ''
       expected-dataset:
         description: Dataset the selected target must report before checks run. Empty records the declared marker without requiring a particular value.
         type: string
@@ -1880,6 +1884,7 @@ jobs:
           PROFILE: ${{ inputs.profile }}
           TARGET_NAME: ${{ inputs.target-name }}
           EXPECTED_DATASET: ${{ inputs.expected-dataset }}
+          COMPANION_PRS: ${{ inputs.companion-prs }}
           FLAKE_ATTEMPTS: ${{ inputs.flake-attempts }}
           QUARANTINE: ${{ inputs.quarantine }}
           BUILD_CACHE: ${{ inputs.build-cache }}
@@ -1888,6 +1893,7 @@ jobs:
           target_args=()
           if [ -n "${TARGET_NAME:-}" ]; then target_args=(--target-name "$TARGET_NAME"); fi
           if [ -n "${EXPECTED_DATASET:-}" ]; then target_args+=(--expected-dataset "$EXPECTED_DATASET"); fi
+          if [ -n "${COMPANION_PRS:-}" ]; then target_args+=(--pairs "$COMPANION_PRS"); fi
           # The run's own facts come from here rather than from the plan: a
           # plan is the same wherever it runs (#105). The run executes inside
           # the flavour image, so the runner's own record names the image ref
@@ -3809,6 +3815,7 @@ jobs:
           PROFILE: ${{ inputs.profile }}
           TARGET_NAME: ${{ inputs.target-name }}
           EXPECTED_DATASET: ${{ inputs.expected-dataset }}
+          COMPANION_PRS: ${{ inputs.companion-prs }}
           FLAKE_ATTEMPTS: ${{ inputs.flake-attempts }}
           QUARANTINE: ${{ inputs.quarantine }}
           BUILD_CACHE: ${{ inputs.build-cache }}
@@ -3817,6 +3824,7 @@ jobs:
           target_args=()
           if [ -n "${TARGET_NAME:-}" ]; then target_args=(--target-name "$TARGET_NAME"); fi
           if [ -n "${EXPECTED_DATASET:-}" ]; then target_args+=(--expected-dataset "$EXPECTED_DATASET"); fi
+          if [ -n "${COMPANION_PRS:-}" ]; then target_args+=(--pairs "$COMPANION_PRS"); fi
           # One revision, so one side: the base and the head are the same
           # commit, the run says there is nothing to compare, and whether a
           # failure is a regression is the ledger's record to say, not a

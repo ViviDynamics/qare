@@ -284,6 +284,7 @@ test('only named lockfiles reach qare plan and qare judge through the same scrub
 })
 
 test('a caller selects a reviewed target in exploration, planning and both execution lanes (#609)', () => {
+  expect(inputs['companion-prs']).toMatchObject({ type: 'string', default: '' })
   expect(inputs['expected-dataset']).toMatchObject({ type: 'string', default: '' })
   expect(inputs['target-name']).toMatchObject({ type: 'string', default: '' })
   const steps = Object.values(pipeline.jobs).flatMap((job) => job.steps)
@@ -296,6 +297,9 @@ test('a caller selects a reviewed target in exploration, planning and both execu
     expect(run).toContain('target_args=()')
     expect(run).toContain('target_args=(--target-name "$TARGET_NAME")')
     if (run.includes('vm_run=')) {
+      expect(step).toMatchObject({ env: { COMPANION_PRS: '${{ inputs.companion-prs }}' } })
+      expect(run).not.toContain('${{ inputs.companion-prs }}')
+      expect(run).toContain('target_args+=(--pairs "$COMPANION_PRS")')
       expect(step).toMatchObject({ env: { EXPECTED_DATASET: '${{ inputs.expected-dataset }}' } })
       expect(run).not.toContain('${{ inputs.expected-dataset }}')
       expect(run).toContain('target_args+=(--expected-dataset "$EXPECTED_DATASET")')

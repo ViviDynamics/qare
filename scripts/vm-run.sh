@@ -162,6 +162,7 @@ run_plan() {
   PROFILE="$example/.qa" \
   TARGET_NAME= \
   EXPECTED_DATASET= \
+  COMPANION_PRS= \
   FLAKE_ATTEMPTS=2 \
   QUARANTINE=.qa \
   BUILD_CACHE= \

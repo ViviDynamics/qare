@@ -1,6 +1,7 @@
 import { readFile, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { parse as parseYaml } from 'yaml'
+import { imageRef } from './vm-images.js'
 import { A11Y_IMPACTS, A11Y_STANDARDS, type A11yAccepted, type A11yImpact, type ProfileA11y } from './a11y.js'
 import { parseDurationMs, shellCharacter } from './duration.js'
 import { hostName } from './cell-wire.js'
@@ -68,6 +69,8 @@ export function loginSecrets(login: ProfileLogin | undefined): string[] {
 
 /** A boot from the repository's own compose file: the service that is the app. */
 export interface ComposeBoot {
+  /** Runtime only. The resolver supplies immutable references, never profile input. */
+  companions?: Record<string, string>
   compose: string
   service: string
   build?: { timeout: string }
@@ -410,7 +413,38 @@ export interface ProfileMcpToolMap {
   args?: Record<string, string>
 }
 
+export interface ProfileCompanion {
+  service: string
+  repository: string
+  revision: string
+  image: string
+}
+
+export const COMPANION_SERVICE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/
+
+export function parseCompanions(input: unknown, primary?: string): ProfileCompanion[] {
+  if (!Array.isArray(input) || input.length === 0) fail('companions', 'expected a nonempty list of Compose services')
+  const seen = new Set<string>()
+  return input.map((item: unknown, i) => {
+    const at = `companions[${i}]`
+    if (!isRecord(item) || Object.keys(item).some((k) => !['service', 'repository', 'revision', 'image'].includes(k)))
+      fail(at, 'declare service, repository, revision and image')
+    const { service, repository, revision, image } = item
+    if (typeof service !== 'string' || !COMPANION_SERVICE.test(service) || service === primary || seen.has(service))
+      fail(at, 'name a unique Compose service other than the app')
+    seen.add(service)
+    if (typeof repository !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9-]*\/[a-zA-Z0-9_.-]+$/.test(repository) || repository.endsWith('/.') || repository.endsWith('/..'))
+      fail(at, 'repository must be a GitHub owner/name')
+    if (typeof revision !== 'string' || !/^[\w][\w./-]{0,254}$/.test(revision) || revision.includes('..') || revision.includes('//') || revision.endsWith('/'))
+      fail(at, 'revision must be a branch, tag or full commit')
+    if (typeof image !== 'string' || !/:[\w.-]*\{revision\}[\w.-]*$/.test(image) || image.trim() !== image || !imageRef(image.replace('{revision}', 'a'.repeat(40))))
+      fail(at, 'image must contain one {revision} in its tag')
+    return { service, repository, revision, image }
+  })
+}
+
 export interface QaProfile {
+  companions?: ProfileCompanion[]
   /** The boot recipe; absent when the profile names a target instead. */
   app?: ProfileApp
   /** A running app to check in place of booting one (#122); exclusive with app. */
@@ -829,6 +863,8 @@ function accountOf(fixture: unknown, role: string): ProfileLoginAccount | undefi
 export function validateProfileConfig(config: unknown): QaProfile {
   if (!isRecord(config))
     fail('config.yml', 'config.yml must be a YAML object with app, stubs, visual and suites, or with target, or with client')
+  if (config.companions !== undefined && (config.targets !== undefined || config.target !== undefined || config.client !== undefined))
+    fail('companions', 'only a Compose profile can replace services')
   if (config.targets !== undefined) {
     if (config.target !== undefined || config.client !== undefined) fail('targets', 'choose just one of target, targets or client')
     return validateTargetConfig(config)
@@ -837,6 +873,8 @@ export function validateProfileConfig(config: unknown): QaProfile {
   if (config.target !== undefined) return validateTargetConfig(config)
   const commands = config.commands === undefined ? undefined : parseCommands(config.commands)
   const app = parseApp(config.app)
+  const companions = config.companions === undefined ? undefined
+    : isCommandBoot(app.boot) ? fail('companions', 'a command boot has no companion services') : parseCompanions(config.companions, app.boot.service)
   const stubs = parseStubs(config.stubs)
   // A stub is provided by a compose service beside the app, and a command
   // boot runs the app alone (#379).
@@ -844,6 +882,7 @@ export function validateProfileConfig(config: unknown): QaProfile {
     fail('stubs', 'a command boot runs the app as the one service of its project, so no compose service is there to provide a stub; boot from a compose file to stub what the app reaches')
   return {
     app,
+    ...(companions === undefined ? {} : { companions }),
     stubs,
     visual: parseVisual(config.visual),
     suites: parseSuites(config.suites),

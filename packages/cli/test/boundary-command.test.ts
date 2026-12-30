@@ -96,6 +96,29 @@ test('qare boundary images reads the job the run executes, and prints the images
   expect(await main(['boundary', 'images', '--profile', join(booted.dir, '.qa')], capture().writer, capture().writer)).toBe(4)
 })
 
+test('the run and image discovery read the same explicit pairs, rejecting ambiguous or missing values (#610)', async () => {
+  const config = COMMAND_BOOT.replace(/boot: \{.*\}/, 'boot: { compose: compose.yaml, service: web }') +
+    'companions:\n  - { service: api, repository: acme/api, revision: main, image: "ghcr.io/acme/api:{revision}" }\n'
+  const { dir, runArgs } = await repo(config)
+  const out = capture()
+  const args = ['boundary', 'images', ...runArgs]
+  expect(await main([...args, '--pairs', 'api=12'], out.writer, capture().writer)).toBe(0)
+  const spec = { service: 'api', repository: 'acme/api', revision: 'main', image: 'ghcr.io/acme/api:{revision}' }
+  expect(JSON.parse(out.lines.join('')).companions).toEqual([{ ...spec, side: 'base' }, { ...spec, side: 'head', pullRequest: 12 }])
+  for (const flags of [[], [''], ['--version'], ['api=0'], ['api=1.1'], ['api=1,api=2'], ['api=1', '--pairs', 'api=2'], ['api=27 --workers 4']]) {
+    const err = capture()
+    expect(await main([...args, '--pairs', ...flags], capture().writer, err.writer)).toBe(4)
+    expect(err.lines.join('')).toContain('--pairs')
+  }
+  const file = join(dir, 'job.json')
+  await writeFile(file, JSON.stringify({
+    repoPath: dir, id: 'cli', headRef: 'new', baseRef: 'old', evidenceDir: 'evidence', post: 'none', pairs: { api: 27 },
+    profile: { path: '.qa' }, criteria: [{ id: 'page', text: 'page loads', checks: [{ kind: 'command', run: 'true' }] }],
+  }))
+  expect(await main(['run', '--job', file, '--pairs', 'api=28'], capture().writer, capture().writer)).toBe(4)
+  expect(await main(['boundary', 'images', '--job', file, '--pairs', 'api=27'], capture().writer, capture().writer)).toBe(0)
+})
+
 test('qare boundary collect prints a refusal for a disk the guest never wrote, and exits 0 so the runner decides', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'qare-boundary-collect-'))
   await writeFile(join(dir, 'output.img'), Buffer.alloc(16384))

@@ -103,6 +103,7 @@ run() {
   PROFILE="$profile" \
   TARGET_NAME= \
   EXPECTED_DATASET= \
+  COMPANION_PRS= \
   FLAKE_ATTEMPTS=1 \
   QUARANTINE= \
   BUILD_CACHE= \
@@ -136,6 +137,7 @@ refused() {
   PROFILE="$profile" \
   TARGET_NAME= \
   EXPECTED_DATASET= \
+  COMPANION_PRS= \
   FLAKE_ATTEMPTS=1 \
   QUARANTINE= \
   BUILD_CACHE= \
@@ -169,6 +171,7 @@ failing() {
   PROFILE="$profile" \
   TARGET_NAME= \
   EXPECTED_DATASET= \
+  COMPANION_PRS= \
   FLAKE_ATTEMPTS=1 \
   QUARANTINE= \
   BUILD_CACHE= \

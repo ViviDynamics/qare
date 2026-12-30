@@ -553,6 +553,11 @@ export function renderComment(input: RunResult, links: EvidenceLinks = { kind: '
     `## QARE run: ${result.verdict}${job}`,
     '',
     ...summaryLines(result),
+    ...(result.companions ?? []).map((pin) => {
+      const name = pin.profile ? `${pin.profile}/${pin.service}` : pin.service
+      const source = pin.pullRequest ? `${pin.repository}#${pin.pullRequest}` : pin.repository
+      return `Selected ${pin.side} companion ${codeSpan(name)} from ${codeSpan(source)} at ${codeSpan(pin.revision)}, image ${codeSpan(pin.image)} with digest ${codeSpan(pin.digest)}.`
+    }),
     // One side only: say so, so nobody reads the table as base against head.
     // The URL stays a code span; a comment links only to uploaded files.
     ...(result.target === undefined

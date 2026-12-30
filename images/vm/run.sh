@@ -234,15 +234,58 @@ done
 # stops the run, naming it and what needs it; an optional one (base.image,
 # which the base side builds in place of) is left out, and the record says
 # why.
+# Discovery has no network. Only this attested runner asks GitHub for the
+# named refs, once each. It reads no checkout files, login or curl config.
+resolve_companions() {
+  local path field commit
+  jq -e '.companions | map(. + {lookup: (.repository + "/" +
+    (if .pullRequest then "pulls/" + (.pullRequest | tostring)
+     elif (.revision | test("^[0-9a-f]{40}$")) then ""
+     else "commits/" + (.revision | @uri) end))})' "$images_file" > "$work/requests.json" \
+    || blocked "could not read the companion requests"
+  jq -r 'map(.lookup | select(endswith("/") | not)) | unique[]' "$work/requests.json" > "$work/refs" \
+    || blocked "could not list companion revisions"
+  : > "$work/commits"
+  while IFS= read -r path; do
+    [[ "$path" =~ ^[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+/(commits/[a-zA-Z0-9_.%-]+|pulls/[1-9][0-9]*)$ && "$path" != *"/../"* && "$path" != *"/./"* ]] \
+      || blocked "invalid companion revision request"
+    field=.sha
+    [[ "$path" == */pulls/[0-9]* ]] && field=.head.sha
+    commit="$(curl -qfsS --max-time 15 "https://api.github.com/repos/$path" | jq -er "$field")" \
+      || blocked "could not resolve companion $path on GitHub"
+    [[ "$commit" =~ ^[a-f0-9]{40}$ ]] || blocked "could not resolve companion $path on GitHub"
+    jq -nc --arg path "$path" --arg commit "$commit" '{($path):$commit}' >> "$work/commits" || blocked "could not save companion revision"
+  done < "$work/refs"
+  # Merge requests by rendered tag. If another service uses the same tag it
+  # also needs the tagged copy, but a companion itself runs by digest only.
+  jq -e --slurpfile requests "$work/requests.json" --slurpfile commits "$work/commits" '
+    ($commits | add) as $refs |
+    .companions = ($requests[0] | map(
+      .revision = ($refs[.lookup] // .revision) | .revision as $sha |
+      .image |= sub("\\{revision\\}"; $sha) | del(.lookup))) |
+    reduce .companions[] as $pin (.;
+      ($pin.side + " companion " + $pin.service + " from " + $pin.repository + " at " + $pin.revision) as $need |
+      if any(.images[]; .ref == $pin.image) then
+        (.images[] | select(.ref == $pin.image)) |= (del(.optional) | .for = ([$need] + .for) | .companion = true)
+      else .images += [{ref:$pin.image, for:[$need], companion:true, only:true}] end)
+  ' "$images_file" > "$work/resolved.json" || blocked "could not prepare companion tags"
+  images_file="$work/resolved.json"
+}
+
 step="$(now)"
 hand_in=()
+companions=false
 record="$out/images.json"
 echo '{"images":[],"unresolved":[]}' > "$record"
 if [ -n "$images_file" ]; then
   jq -e '(.images | type == "array") and (.unresolved | type == "array")' "$images_file" > /dev/null 2>&1 \
     || blocked "could not start: the image list $images_file is not what qare boundary images prints"
+  if jq -e '(.companions | length) > 0' "$images_file" > /dev/null; then
+    resolve_companions
+    companions=true
+  fi
   jq '{images: [], unresolved: .unresolved}' "$images_file" > "$record"
-  while IFS=$'\t' read -r ref optional needer; do
+  while IFS=$'\t' read -r ref optional companion only needer; do
     if docker pull -q --platform linux/amd64 "$ref" > /dev/null 2> "$work/pull.err"; then
       case "$ref" in
         *@sha256:*) digest="${ref##*@}" ;;
@@ -250,9 +293,24 @@ if [ -n "$images_file" ]; then
         # what comes before the last colon; an image known by several names
         # has a digest for each, and the one recorded is this repository's.
         *) digest="$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$ref" 2> /dev/null \
-          | awk -v repo="${ref%:*}" '{ at = index($0, "@"); name = substr($0, 1, at - 1); sub("^docker.io/(library/)?", "", name); want = repo; sub("^docker.io/(library/)?", "", want); if (name == want) { print substr($0, at + 1); exit } }')" ;;
+          | awk -v repo="${ref%:*}" -v companion="$companion" '
+            { at = index($0, "@"); name = substr($0, 1, at - 1); sub("^docker.io/(library/)?", "", name)
+              want = repo; sub("^docker.io/(library/)?", "", want)
+              if (name == want) {
+                next_digest = substr($0, at + 1)
+                if (found && companion == "true" && found != next_digest) ambiguous = 1
+                if (!found) found = next_digest
+              }
+            }
+            END { if (!ambiguous) print found }')" ;;
       esac
-      hand_in+=("$ref")
+      if [ "$companion" = true ]; then
+        [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || blocked "could not verify the digest of $ref for $needer"
+        pinned="${ref%:*}@$digest"
+        # Two distinct commit tags can legitimately share the same content.
+        if [[ " ${hand_in[*]} " != *" $pinned "* ]]; then hand_in+=("$pinned"); fi
+      fi
+      [ "$only" = true ] || hand_in+=("$ref")
       jq --arg ref "$ref" --arg digest "$digest" --slurpfile all "$images_file" \
         '.images += [($all[0].images[] | select(.ref == $ref) | {ref, for}) + (if $digest == "" then {} else {digest: $digest} end) + {handedIn: true}]' \
         "$record" > "$record.new" && mv "$record.new" "$record"
@@ -265,7 +323,7 @@ if [ -n "$images_file" ]; then
         '.images += [($all[0].images[] | select(.ref == $ref) | {ref, for}) + {handedIn: false, reason: $reason}]' \
         "$record" > "$record.new" && mv "$record.new" "$record"
     fi
-  done < <(jq -r '.images[] | [.ref, (.optional // false | tostring), .for[0]] | @tsv' "$images_file")
+  done < <(jq -r '.images[] | [.ref, (.optional // false | tostring), (.companion // false | tostring), (.only // false | tostring), .for[0]] | @tsv' "$images_file")
 fi
 mark pull_s "$(since "$step")"
 
@@ -387,6 +445,14 @@ if [ -f "$work/pinned.tar" ]; then
   tar -xf "$work/pinned.tar" -C "$stage$layout_dir" || blocked "could not start: the images pinned by digest could not be laid out for the guest"
   rm -f "$work/pinned.tar" "$stage$layout_dir/manifest.json" "$stage$layout_dir/repositories"
   guest_args=("${options[@]}" -v "$layout_dir:$layout_dir:ro" -e "QARE_IMAGES_LAYOUT=$layout_dir" "${args[@]:$at}")
+fi
+if [ "$companions" = true ]; then
+  jq -e --slurpfile record "$record" '
+    .companions | map(.image as $ref |
+      .digest = (first($record[0].images[] | select(.ref == $ref and .handedIn) | .digest) // error("missing companion digest")))' \
+    "$images_file" > "$stage/.qare-vm/companions.json" || blocked "could not hand companion revisions into the VM"
+  chmod 644 "$stage/.qare-vm/companions.json" || blocked "could not make the companion record readable"
+  guest_args=(-v /mnt/inputs/.qare-vm/companions.json:/opt/qare-companions.json:ro "${guest_args[@]}")
 fi
 {
   printf 'workspace=%s\n' "$workspace"

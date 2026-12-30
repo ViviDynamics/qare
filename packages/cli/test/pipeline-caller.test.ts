@@ -187,6 +187,7 @@ test('the interface a caller sees: its inputs, their defaults, and its secrets',
     'blocked-check',
     // #381: the buildx layer cache, off by default.
     'build-cache',
+    'companion-prs',
     'ephemeral-runners',
     'execute-runs-on',
     // #314: the VM boundary, block by default on GitHub-hosted runners, off elsewhere.

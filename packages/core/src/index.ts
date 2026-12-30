@@ -42,6 +42,7 @@ export {
   parseResult,
 } from './result.js'
 export { ProfileMissingError, ProfileValidationError, TargetSelectionError, selectTarget, isCommandBoot, loadProfile, loginSecrets, mailCatcherInStack, pathOnTarget, validateProfileConfig } from './profile.js'
+export type { CompanionImage, CompanionRequest, ResolveCompanion } from './companions.js'
 export type { CommandBoot, ComposeBoot, ProfileBoot } from './profile.js'
 export {
   BUILTIN_REDACTION_RULES,
@@ -60,6 +61,7 @@ export type { EvidenceRedaction, ProfileRedaction, RedactionRule } from './redac
 export type {
   QaProfile,
   ProfileApp,
+  ProfileCompanion,
   ProfileLogin,
   ProfileLoginAccount,
   ProfileTarget,
@@ -205,7 +207,7 @@ export {
 } from './plan-step.js'
 export { EVERY_PAGE, qaMdPages } from './qa-md-pages.js'
 export type { DeclaredRunInputs, PlanBatchReport, PlanCriterionInput, PlanInputs, PlanSuite, UnplannedCriterion } from './plan-step.js'
-export { JobValidationError, loadJobFromFile, loadJobFromText, parseExpectedDataset, parseJob } from './job.js'
+export { JobValidationError, loadJobFromFile, loadJobFromText, parseExpectedDataset, parsePairs, parseJob } from './job.js'
 export { SUITE_FILTER_LIMIT, suiteFilterViolation } from './suite-filter.js'
 export type { Job, JobProfileRef, JobCriterion, JobCommandCheck, JobFlowCheck, JobVisualCheck, JobA11yCheck, JobHttpCheck, JobCheck, JobPostTarget, JobProfileGroup, SingleProfileJob, SeveralProfilesJob } from './job.js'
 export { httpMailbox, mailEvidence, recipientsOf, runMailCheck, extractCode, DEFAULT_CODE_PATTERN } from './mailbox.js'
