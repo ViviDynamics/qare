@@ -1,0 +1,92 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-30T02:44:29.351Z",
+  "runId": "pr-614",
+  "startedAt": "2026-12-30T02:42:20.118Z",
+  "finishedAt": "2026-12-30T02:43:00.483Z",
+  "wallMs": 40365,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-27769aa7f0636b2b",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-ae14f6a46d64331d",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-0449ad5f7ebaa4b0",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-1a99b12e2bb52f82",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-cc95bef4ec40183b",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-6cedfffff589aa8c",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-8b15114af54d0a71",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it (outside a pull request's reach: ci): The criterion's second half, that CI proves both the default and the paired case, is shown only by a real CI run. The CI step that proves them (scripts/companion-boot.mjs, which starts a loopback registry and boots the shop on the Docker daemon in ci.yml) needs docker, a registry and a daemon, none of which the cell carries, so no check this pull request run makes can show it. A check of the docs and example text alone would not show that CI proves either case."
+      }
+    ],
+    "counts": {
+      "proven": 6,
+      "unverified": 1
+    }
+  },
+  "qareVersion": "2026.12.75",
+  "model": {
+    "plan": {
+      "inputTokens": 524371,
+      "outputTokens": 11575
+    },
+    "judge": {
+      "inputTokens": 697701,
+      "outputTokens": 10092
+    }
+  },
+  "context": {
+    "pr": 614
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-30T02:31:12Z",
+      "completedAt": "2026-12-30T02:37:48Z",
+      "wallMs": 396000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-30T02:37:54Z",
+      "completedAt": "2026-12-30T02:38:33Z",
+      "wallMs": 39000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-30T02:38:55Z",
+      "completedAt": "2026-12-30T02:40:49Z",
+      "wallMs": 114000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-30T02:40:54Z",
+      "completedAt": "2026-12-30T02:43:12Z",
+      "wallMs": 138000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-30T02:43:19Z",
+      "completedAt": "2026-12-30T02:44:32Z",
+      "wallMs": 73000
+    }
+  ]
+}
