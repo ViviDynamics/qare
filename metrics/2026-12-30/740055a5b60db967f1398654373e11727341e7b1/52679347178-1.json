@@ -1,0 +1,90 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-30T04:42:50.676Z",
+  "runId": "pr-616",
+  "startedAt": "2026-12-30T04:40:58.492Z",
+  "finishedAt": "2026-12-30T04:41:25.756Z",
+  "wallMs": 27264,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-042c3937f6bfff2b",
+        "outcome": "unverified",
+        "reason": "verifier: The criterion needs #217 to point at ADR-0015. The check evidence never looks for #217: the two greps only match 'execute.*fixture' and 'ambient.*environment' in the ADR, so the #217 half is unshown. The diff's own plan file also lists 'Link #217 to ADR-0015 once the decision has a public URL' as unchecked, so the link is not in place."
+      },
+      {
+        "id": "c-503689b13b474e6b",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-80a6b55e7b16f35b",
+        "outcome": "unverified",
+        "reason": "verifier: The evidence shows the sign-in mechanics only against a stubbed browser session, not a sign-in through the app's form. The first check's test drives a fake page object whose type() just records values, so it never touches a real form. The second check's test (target-login-example.test.ts) only loads the example profile and asserts that its plan parses into password/totp/credential shapes; it runs no flow and no http request, so it does not show a token being carried on a live check. The real end-to-end trial (scripts/target-login.mjs, which runs a Chromium sign-in against the editor app and checks the authenticated API returns 200) is not among the evidence files for this criterion. The 'same sweep a booted run applies' part is covered only by the stub test's assertions on the published files, not by a run's own evidence directory."
+      },
+      {
+        "id": "c-0388e5635b8b78a9",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-1b12567447582fbf",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-79fa5a29d3c8e168",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it (outside a pull request's reach: ci): The criterion needs a CI job to prove sign-in against an example target behind a password and a second factor. That proof runs only in hosted CI: the ci.yml step runs scripts/target-login.mjs, which needs a built packages/core, Chromium and a loopback example app. The pull request run here has no build for that step, no Chromium, and no hosted CI job to read. A static check of the SPEC and pipeline.md text would show only that the text exists, not that the CI job proves the sign-in, so it is not planned."
+      }
+    ],
+    "counts": {
+      "unverified": 3,
+      "proven": 3
+    }
+  },
+  "qareVersion": "2026.12.77",
+  "model": {
+    "plan": {
+      "inputTokens": 463136,
+      "outputTokens": 11070
+    },
+    "judge": {
+      "inputTokens": 523834,
+      "outputTokens": 7916
+    }
+  },
+  "context": {
+    "pr": 616
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-30T04:30:01Z",
+      "completedAt": "2026-12-30T04:37:05Z",
+      "wallMs": 424000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-30T04:37:12Z",
+      "completedAt": "2026-12-30T04:37:37Z",
+      "wallMs": 25000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-30T04:37:44Z",
+      "completedAt": "2026-12-30T04:39:37Z",
+      "wallMs": 113000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-30T04:39:43Z",
+      "completedAt": "2026-12-30T04:41:37Z",
+      "wallMs": 114000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-30T04:41:47Z",
+      "completedAt": "2026-12-30T04:42:54Z",
+      "wallMs": 67000
+    }
+  ]
+}
