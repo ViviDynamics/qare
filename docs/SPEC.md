@@ -1010,7 +1010,10 @@ The [example catcher](../examples/sms-app/catcher.mjs) accepts form fields
 `To` and `Body` on `POST /2010-04-01/Accounts/ACtest/Messages.json`. It
 holds messages in memory. The app exposes only the lease and listing
 operations under `/sms` for the runner. There is no outside delivery.
-Reading a real provider on a deployment remains a follow-up with #217.
+Reading a real SMS provider on a deployment remains a follow-up. It shares
+[the credential decision for mail in #217](https://github.com/ViviDynamics/qare/issues/217#issuecomment-8209915882).
+A trusted reader would need to hold the provider credentials. The current
+profile rejects a provider source and rejects `sms` on a deployed target.
 
 To run the browser example from the repository root with the workspace
 installed and Docker available, use the same steps as the Compose CI job.

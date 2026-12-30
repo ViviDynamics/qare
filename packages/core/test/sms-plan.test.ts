@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, test } from 'vitest'
+import { describe, expect, test } from 'vitest'
 import { FakeAgentRunner, fingerprintPlan, jobFromPlan, parseJob, parsePlan, planRun, runJob, shardCriteria, validateProfileConfig, type AgentRunResult } from '../src/index.js'
 
 const host = ['http:', '//127.0.0.1:{{run.app_port}}'].join('')
@@ -41,10 +41,29 @@ test('SMS matchers survive plan locks and jobs, while the recipient always belon
   }
 })
 
-test('SMS senders, readers and consumers keep plan order across workers', () => {
-  const criteria = ['send {{run.sms_number}}', 'wait', 'enter {{sms.signin.code}}', 'open {{sms.signin.link}}', 'independent'].map((run, i) =>
-    ({ id: 'item' + i, text: run, checks: [run === 'wait' ? check : { kind: 'command', run }] }))
-  expect(shardCriteria(parseJob({ ...context, criteria }).criteria, 3, new Set()).sequential.map(x => x.index)).toEqual([0, 1, 2, 3])
+test('a deployed target cannot read a real SMS provider through the catcher', () => {
+  const url = ['https:', '//editor.example.test'].join('')
+  const target = { url, health: { http: '/up', timeout: '1s' } }
+  expect(validateProfileConfig({ target }).target?.url).toBe(url)
+  const provider = { range, source: { kind: 'provider', url } }
+  expect(() => validateProfileConfig({ target, sms: provider })).toThrow(/only a Compose app/)
+  expect(() => validateProfileConfig({ ...config, sms: provider })).toThrow(/app loopback port/)
+})
+
+describe('SMS senders', () => {
+  test('readers and consumers follow the send in plan order across workers', () => {
+    const criteria = ['send {{run.sms_number}}', 'wait', 'enter {{sms.signin.code}}', 'open {{sms.signin.link}}', 'independent'].map((run, i) =>
+      ({ id: 'item' + i, text: run, checks: [run === 'wait' ? check : { kind: 'command', run }] }))
+    const lanes = shardCriteria(parseJob({ ...context, criteria }).criteria, 3, new Set())
+    expect(lanes.sequential.map(x => x.index)).toEqual([0, 1, 2, 3])
+    expect(lanes.shared.flat()).toEqual([4])
+  })
+
+  test('the suite that sends to the leased number stays ordered even when the plan names only the suite', () => {
+    const job = parseJob({ ...context, criteria: [{ ...criterion, checks: [{ kind: 'flow', suite: 'send' }] }] })
+    const suites = [{ name: 'send', kind: 'flow' as const, command: 'send {{run.sms_number}}' }]
+    expect(shardCriteria(job.criteria, 3, new Set(), suites).sequential).toEqual([{ index: 0, ownBoot: false }])
+  })
 })
 
 test('the planner only offers SMS on a profile that declares its catcher', async () => {
@@ -77,10 +96,4 @@ test('a forward, ambiguous, wrong-field or undeclared SMS reference is refused b
       expect(JSON.stringify(result)).toMatch(/(no sms check|earlier sms checks|no code section|unknown artefact)/i)
     } finally { await rm(dir, { recursive: true, force: true }) }
   }
-})
-
-test('the suite that sends to the leased number stays ordered even when the plan names only the suite', () => {
-  const job = parseJob({ ...context, criteria: [{ ...criterion, checks: [{ kind: 'flow', suite: 'send' }] }] })
-  const suites = [{ name: 'send', kind: 'flow' as const, command: 'send {{run.sms_number}}' }]
-  expect(shardCriteria(job.criteria, 3, new Set(), suites).sequential).toEqual([{ index: 0, ownBoot: false }])
 })
