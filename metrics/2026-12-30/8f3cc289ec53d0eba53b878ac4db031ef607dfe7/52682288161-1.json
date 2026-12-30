@@ -1,0 +1,89 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-30T05:05:49.154Z",
+  "runId": "pr-616",
+  "startedAt": "2026-12-30T05:03:33.514Z",
+  "finishedAt": "2026-12-30T05:04:05.789Z",
+  "wallMs": 32275,
+  "verdict": "failed",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-042c3937f6bfff2b",
+        "outcome": "failed"
+      },
+      {
+        "id": "c-503689b13b474e6b",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-80a6b55e7b16f35b",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-0388e5635b8b78a9",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-1b12567447582fbf",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-79fa5a29d3c8e168",
+        "outcome": "unverified",
+        "reason": "verifier: The docs checks only grep for the section headings ('Signing in to a deployed target' in SPEC.md and 'Signing in on a target' in pipeline.md). They show the headings exist, not that the sections describe the target sign-in. The proof is also not a CI job: check 2 ran `node -- scripts/target-login.mjs` with no output directory, which is the local source-checkout trial. Nothing in the evidence shows the `evidence-target-login` step in ci.yml running. The run itself does show a password, a generated second factor, and the saved-draft assertion passing against the example target, so the sign-in behaviour is covered, but the CI job the criterion names is not shown."
+      }
+    ],
+    "counts": {
+      "failed": 1,
+      "proven": 4,
+      "unverified": 1
+    }
+  },
+  "qareVersion": "2026.12.77",
+  "model": {
+    "plan": {
+      "inputTokens": 470164,
+      "outputTokens": 12421
+    },
+    "judge": {
+      "inputTokens": 490134,
+      "outputTokens": 9082
+    }
+  },
+  "context": {
+    "pr": 616
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-30T04:52:41Z",
+      "completedAt": "2026-12-30T04:59:24Z",
+      "wallMs": 403000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-30T04:59:32Z",
+      "completedAt": "2026-12-30T04:59:53Z",
+      "wallMs": 21000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-30T04:59:59Z",
+      "completedAt": "2026-12-30T05:02:00Z",
+      "wallMs": 121000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-30T05:02:06Z",
+      "completedAt": "2026-12-30T05:04:21Z",
+      "wallMs": 135000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-30T05:04:39Z",
+      "completedAt": "2026-12-30T05:05:53Z",
+      "wallMs": 74000
+    }
+  ]
+}
