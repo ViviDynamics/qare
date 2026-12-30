@@ -41,6 +41,8 @@ for (const [example, name, host, other] of [
       assert.deepEqual(result.target, { name, url, hosts: [host, other], comparison: 'none' })
       assert.equal(result.criteria[0].outcome, 'proven')
       assert.deepEqual(requests, [['GET', '/up', host, 200], ['GET', '/site', host, 200]])
+      for (const [method, path, hostname, status] of requests)
+        t.diagnostic(`${result.target.name} ${method} ${path} at ${hostname} returned ${status}`)
     })
   })
 }

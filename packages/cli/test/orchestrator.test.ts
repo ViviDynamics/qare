@@ -1,8 +1,9 @@
-import { readFile } from 'node:fs/promises'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
+import { parse } from 'yaml'
 import { RESULT_SCHEMA_VERSION } from '@qare/core'
 import { exitCodeFor, main } from '../src/index.js'
 import type { Writer } from '../src/index.js'
@@ -87,3 +88,41 @@ test('a real qare run writes a result.json the orchestrator example reacts to as
   expect(reaction.lines.join('')).toContain('QARE_PASS:')
   expect(reaction.lines.join('')).toContain('evidence: head/checks/criterion-1/0/stdout.txt')
 })
+
+test('the documented target examples in CI run the CLI against an orchestrator pool and a preview per pull request (#609)', async () => {
+  const root = new URL('../../../', import.meta.url)
+  const read = (path: string) => readFile(new URL(path, root), 'utf8')
+  const spec = await read('docs/SPEC.md')
+  const file = 'examples/test/target-sets.test.mjs'
+  expect(spec).toContain(`node --test ${file}`)
+
+  // Check the link from the CI job to this example, then run the documented
+  // command directly. Never execute a shell command taken from Markdown.
+  const ci = parse(await read('.github/workflows/ci.yml'))
+  const steps = ci.jobs.verify.steps.map((step: { run?: string }) => step.run)
+  const build = steps.indexOf('pnpm build')
+  const suite = steps.indexOf('pnpm test')
+  expect(build).toBeGreaterThanOrEqual(0)
+  expect(suite).toBeGreaterThan(build)
+  const script = JSON.parse(await read('package.json')).scripts.test
+  expect(script).toMatch(/(?:^|&&\s+)node --test .*"examples\/test\/\*\.test\.mjs"/)
+  console.info(`.github/workflows/ci.yml verify\n${steps[build]}\n${steps[suite]}\npackage.json scripts.test\n${script}`)
+  const output = execFileSync(process.execPath, ['--test', file], { cwd: root, encoding: 'utf8', timeout: 15_000 })
+  console.info(`node --test ${file}\n${output}`)
+
+  for (const [example, name, host] of [
+    ['pool', 'blue', 'blue.example.test'],
+    ['preview', 'pr-42', 'qa-pr-42.example.test'],
+  ] as const) {
+    const config = await read(`examples/target-sets/${example}/.qa/config.yml`)
+    const block = '```yaml\n' + config.trimEnd() + '\n```'
+    expect(spec).toContain(block)
+    const explanation = spec.split(block)[0]!.trimEnd().split('\n\n').at(-1)!
+    console.info('docs/SPEC.md', explanation, '\n' + block)
+    expect(explanation).toMatch(example === 'pool' ? /orchestrator.*pool/is : /preview.*pull request/is)
+    expect(explanation).toContain(`--target-name ${name}`)
+    expect(explanation).toContain(host)
+    for (const path of ['/up', '/site'])
+      expect(output).toContain(`${name} GET ${path} at ${host} returned 200`)
+  }
+}, 20_000)

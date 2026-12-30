@@ -525,12 +525,10 @@ const documentedTargets = [
   ['preview', 'pr-42', 'qa-pr-42.example.test', 'static.example.test'],
 ] as const
 
-test('the documented target examples reach a claimed pool slot and a pull request preview over real HTTP (#609)', async () => {
-  const spec = await readFile(new URL('../../../docs/SPEC.md', import.meta.url), 'utf8')
+test('the selected host receives the health probe and HTTP check for each job (#609)', async () => {
   for (const [example, targetName, host, asset] of documentedTargets) {
     const source = new URL(`../../../examples/target-sets/${example}/.qa/`, import.meta.url)
     const config = await readFile(new URL('config.yml', source), 'utf8')
-    expect(spec).toContain('```yaml\n' + config.trimEnd() + '\n```')
     await withExampleSite(config, host, async ({ config: local, url, requests }) => {
       const job = await makeJob([{
         id: 'site', text: 'The selected site answers', checks: [{
