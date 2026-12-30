@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
 import { parse } from 'yaml'
-import { RESULT_SCHEMA_VERSION } from '@qare/core'
+import { RESULT_SCHEMA_VERSION, loadResult, validateProfileConfig } from '@qare/core'
 import { exitCodeFor, main } from '../src/index.js'
 import type { Writer } from '../src/index.js'
 import { loadResult as loadOrchestratorResult, reactToResult } from '../../../examples/orchestrator.mjs'
@@ -126,3 +126,22 @@ test('the documented target examples in CI run the CLI against an orchestrator p
       expect(output).toContain(`${name} GET ${path} at ${host} returned 200`)
   }
 }, 20_000)
+
+test('deployment examples in the profile guide and schemas load strictly with both marker sources (#608)', async () => {
+  const root = new URL('../../../docs/', import.meta.url)
+  const read = (name: string) => readFile(new URL(name, root), 'utf8')
+  const guide = (await read('SPEC.md')).split('### Checking the deployment')[1]
+  const profile = validateProfileConfig(parse(guide?.split('```yaml\n')[1]?.split('```')[0] ?? ''))
+  expect(profile.target?.revision).toEqual({ path: '/version', field: 'commit' })
+  expect(profile.target?.dataset).toEqual({ path: '/version', header: 'X-Seed' })
+  const schema = (await read('schemas.md')).split('### Deployment markers')[1]?.split('### ')[0]
+  const target = JSON.parse(schema?.split('```json\n')[1]?.split('```')[0] ?? '{}')
+  const load = (record: unknown) => loadResult(JSON.stringify({ schemaVersion: '1', verdict: 'passed', criteria: [], target: record }))
+  expect(load(target).target).toEqual(target)
+  for (const key of ['revision', 'expectedRevision', 'dataset', 'expectedDataset', 'revisionChecked']) {
+    expect(schema).toContain('`' + key + '`')
+    expect(target).toHaveProperty(key)
+    expect(() => load({ ...target, [key]: 42 })).toThrow(/target\./)
+  }
+  console.info('docs/SPEC.md', profile.target, 'docs/schemas.md', target)
+})

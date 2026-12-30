@@ -38,7 +38,7 @@ for (const [example, name, host, other] of [
       assert.deepEqual(JSON.parse(text).allowed.map((it) => it.host).sort(), [host, other].sort())
       assert.equal(await main(['run', ...args], writer, writer), 0, text)
       const result = JSON.parse(await readFile(join(dir, 'evidence', 'result.json'), 'utf8'))
-      assert.deepEqual(result.target, { name, url, hosts: [host, other], comparison: 'none' })
+      assert.deepEqual(result.target, { name, url, hosts: [host, other], comparison: 'none', revisionChecked: false })
       assert.equal(result.criteria[0].outcome, 'proven')
       assert.deepEqual(requests, [['GET', '/up', host, 200], ['GET', '/site', host, 200]])
       for (const [method, path, hostname, status] of requests)

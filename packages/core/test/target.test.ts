@@ -174,7 +174,7 @@ test('a target that is down blocks the run naming the URL, and no criterion is f
     expect((criterion as { reason: string }).reason).toContain(`target ${TARGET_URL} is not reachable`)
     expect((criterion as { reason: string }).reason).toContain(HEALTH_URL)
   }
-  expect(result.target).toEqual({ url: TARGET_URL, comparison: 'none' })
+  expect(result.target).toEqual({ url: TARGET_URL, comparison: 'none', revisionChecked: false })
 })
 
 test('a single target.url still drives the probe and both checks without a name or base comparison (#609)', async () => {
@@ -218,7 +218,7 @@ test('a single target.url still drives the probe and both checks without a name 
   expect(result.criteria.map((criterion) => criterion.outcome)).toEqual(['proven', 'proven'])
   expect(await readFile(join(job.evidenceDir, 'checks/c1/0/stdout.txt'), 'utf8')).toBe(`${PAGE_URL}\n`)
   expect(opened).toEqual([PAGE_URL])
-  expect(result.target).toEqual({ url: TARGET_URL, comparison: 'none' })
+  expect(result.target).toEqual({ url: TARGET_URL, comparison: 'none', revisionChecked: false })
 
   const outbound = JSON.parse(await readFile(join(job.evidenceDir, 'checks/c2/0/outbound.json'), 'utf8'))
   expect(outbound.reached.map((entry: { host: string; declared: boolean }) => [entry.host, entry.declared])).toEqual([
@@ -228,7 +228,7 @@ test('a single target.url still drives the probe and both checks without a name 
   expect(result.criteria[1]).toMatchObject({ evidence: expect.arrayContaining(['checks/c2/0/outbound.json']) })
 
   const written = loadResult(await readFile(join(job.evidenceDir, 'result.json'), 'utf8'))
-  expect(written.target).toEqual({ url: TARGET_URL, comparison: 'none' })
+  expect(written.target).toEqual({ url: TARGET_URL, comparison: 'none', revisionChecked: false })
   await expect(readFile(join(job.evidenceDir, 'target.json'))).rejects.toMatchObject({ code: 'ENOENT' })
   expect(renderComment(written)).not.toContain('Selected target')
   expect(renderComment(written)).toContain('there is no base comparison')
@@ -381,7 +381,7 @@ test('flow strings and suite commands take run values, and an unknown one refuse
   const refused = await runJob(bad, { ...NEVER_COMPOSE, ...UP, flowSession: fakeSession([]) })
   expect(refused.result.verdict).toBe('refused')
   expect((refused.result.criteria[0] as { reason: string }).reason).toContain('actions[0].text')
-  expect(refused.result.target).toEqual({ url: TARGET_URL, comparison: 'none' })
+  expect(refused.result.target).toEqual({ url: TARGET_URL, comparison: 'none', revisionChecked: false })
 })
 
 test('a flow on a target served under a sub-path opens its pages below it', async () => {
@@ -542,7 +542,7 @@ test('the selected host receives the health probe and HTTP check for each job (#
       const { result } = await runJob({ ...job, profile: { path: '.qa' }, targetName }, NEVER_COMPOSE)
       expect(result.verdict).toBe('passed')
       expect(result.criteria).toMatchObject([{ id: 'site', outcome: 'proven' }])
-      expect(result.target).toEqual({ name: targetName, url, hosts: [host, asset], comparison: 'none' })
+      expect(result.target).toEqual({ name: targetName, url, hosts: [host, asset], comparison: 'none', revisionChecked: false })
       expect(requests).toEqual([['GET', '/up', host, 200], ['GET', '/site', host, 200]])
       for (const [method, path, hostname, status] of requests)
         console.info(`${method} ${path} at ${hostname} returned ${status}`)
@@ -570,7 +570,7 @@ test('the original HTTPS addresses and asset hosts reach the browser and command
     expect(probes).toEqual([url + '/up'])
     expect(opened).toEqual([url + '/page'])
     expect(result.verdict).toBe('passed')
-    expect(result.target).toEqual({ name: targetName, url, hosts: [host, asset], comparison: 'none' })
+    expect(result.target).toEqual({ name: targetName, url, hosts: [host, asset], comparison: 'none', revisionChecked: false })
     expect(await readFile(join(job.evidenceDir, 'checks/address/0/stdout.txt'), 'utf8')).toBe(url + '\n')
   }
 })
@@ -592,7 +592,7 @@ test('the job records the same selected target in evidence and comments as in th
   expect(opened).toEqual([url + '/page'])
   expect(result.verdict).toBe('passed')
   expect(await readFile(join(job.evidenceDir, 'checks/address/0/stdout.txt'), 'utf8')).toBe(url + '\n')
-  const target = { name: 'two', url, hosts, comparison: 'none' }
+  const target = { name: 'two', url, hosts, comparison: 'none', revisionChecked: false }
   const written = loadResult(await readFile(join(job.evidenceDir, 'result.json'), 'utf8'))
   expect(written.target).toEqual(target)
   expect(JSON.parse(await readFile(join(job.evidenceDir, 'target.json'), 'utf8'))).toEqual(target)

@@ -358,7 +358,7 @@ test('preview targets agree across qare run, exploration and boundary policy (#6
   const result = JSON.parse(await readFile(join(dir, 'evidence', 'result.json'), 'utf8'))
   const url = targets.urlTemplate.replace('{{target.name}}', '42')
   expect(probes).toEqual([url + '/up'])
-  expect(result.target).toEqual({ name: '42', url, hosts: ['pr-42.example.test'], comparison: 'none' })
+  expect(result.target).toEqual({ name: '42', url, hosts: ['pr-42.example.test'], comparison: 'none', revisionChecked: false })
   expect(JSON.parse(await readFile(join(dir, 'evidence', 'target.json'), 'utf8'))).toEqual(result.target)
   expect(await main(['explore', 'boot', '--profile', join(dir, '.qa'), '--out', join(dir, 'explore'), ...choice], out.writer, err.writer)).toBe(0)
   const app = JSON.parse(await readFile(join(dir, 'explore', 'app.json'), 'utf8'))
@@ -406,4 +406,22 @@ test('preview targets resolve job and CLI names and refuse conflicts (#609)', as
   expect(err.lines.join('')).toContain('"elsewhere" is outside ' + targets.urlTemplate + ' with namePattern ' + targets.namePattern)
   expect(probes).toEqual(['42', '43'].map((name) => targets.urlTemplate.replace('{{target.name}}', name) + '/up'))
   console.info({ probes, target: result.target }, err.lines.join(''))
+})
+
+test('dataset input refuses flags, duplicates and conflicts before probing (#608)', async () => {
+  const { dir, runArgs, probes, boot } = await previewRepo()
+  const out = capture()
+  const err = capture()
+  for (const args of [['--version'], [''], ['a', '--expected-dataset', 'b']]) {
+    expect(await main(['run', ...runArgs, '--target-name', '42', '--expected-dataset', ...args], out.writer, err.writer, boot)).toBe(4)
+  }
+  const file = join(dir, 'job.json')
+  await writeFile(file, JSON.stringify({
+    id: 'seed', repoPath: dir, headRef: 'def', baseRef: 'abc', post: 'none', profile: { path: '.qa' },
+    criteria: [{ id: 'ok', text: 'shop opens', checks: [{ kind: 'command', run: 'node --version' }] }],
+    expectedDataset: 'one', targetName: '42', evidenceDir: join(dir, 'evidence'),
+  }))
+  expect(await main(['run', '--job', file, '--expected-dataset', 'two'], out.writer, err.writer, boot)).toBe(4)
+  expect(err.lines.join('')).toMatch(/--expected-dataset.*conflicts/)
+  expect(probes).toEqual([])
 })

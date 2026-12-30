@@ -4,10 +4,10 @@ import { parse as parseYaml } from 'yaml'
 import { A11Y_IMPACTS, A11Y_STANDARDS, type A11yAccepted, type A11yImpact, type ProfileA11y } from './a11y.js'
 import { parseDurationMs, shellCharacter } from './duration.js'
 import { hostName } from './cell-wire.js'
-import { CLIENT_HEADERS as CLIENT_WRITTEN_HEADERS } from './http-check.js'
+import { CLIENT_HEADERS as CLIENT_WRITTEN_HEADERS, HEADER_NAME, isSecretHeader, parseHttpPath } from './http-check.js'
 import { MAIL_SOURCE_KINDS, type DeclaredMailSource, type MailSourceKind } from './mail-source.js'
 import { channelToolName, nareNameProblem, nareToolName } from './mcp.js'
-import { RedactionError, redactionRules, validateMaskSelectors, type ProfileRedaction } from './redact.js'
+import { namesSecret, RedactionError, redactionRules, validateMaskSelectors, type ProfileRedaction } from './redact.js'
 
 /**
  * The second factor a profile seeds (#64). The secret is a test-only value the
@@ -123,6 +123,8 @@ export interface ProfileApp {
   login?: ProfileLogin
 }
 
+export type TargetMarkerSource = { path: string } & ({ field: string } | { header: string })
+
 /**
  * A deployed app qare did not boot (#122): staging, a preview, a public site.
  * The health check proves it is up; `hosts` are the other hosts a check may
@@ -133,10 +135,12 @@ export interface ProfileTarget {
   url: string
   health: { http: string; timeout: string }
   hosts: string[]
+  revision?: TargetMarkerSource
+  dataset?: TargetMarkerSource
 }
 
 /** Reviewed alternatives, retained until the caller supplies a name. */
-export type ProfileTargets = Pick<ProfileTarget, 'health' | 'hosts'> & (
+export type ProfileTargets = Pick<ProfileTarget, 'health' | 'hosts' | 'revision' | 'dataset'> & (
   | { pool: { name: string; url: string; hosts: string[] }[] }
   | { urlTemplate: string; namePattern: string }
 )
@@ -1259,11 +1263,38 @@ function targetHosts(value: unknown, field: string): string[] {
   })
 }
 
+function markerSource(value: unknown, at: string): TargetMarkerSource {
+  if (!isRecord(value) || Object.keys(value).some((key) => !['path', 'field', 'header'].includes(key)) ||
+      (value.field === undefined) === (value.header === undefined))
+    fail(at, 'provide a path and exactly one JSON field or response header')
+  const path = parseHttpPath(value.path, `${at}.path`, fail)
+  // URL parsing also recognizes encoded dot segments. A set can select
+  // different base paths, so disallow traversal even at the origin root.
+  if (path.split('?')[0]!.split('/').some((part) => part.replace(/%2e/gi, '.') === '..'))
+    fail(`${at}.path`, 'the marker must stay below the target path')
+  if (value.header !== undefined) {
+    const header = nonEmptyString(value.header, `${at}.header`, 'header name')
+    if (!HEADER_NAME.test(header) || isSecretHeader(header)) fail(`${at}.header`, 'use a public response header name')
+    return { path, header }
+  }
+  const field = nonEmptyString(value.field, `${at}.field`, 'top-level JSON field name')
+  if (namesSecret(field)) fail(`${at}.field`, 'use a public JSON field name')
+  return { path, field }
+}
+
+function targetMarkers(value: Record<string, unknown>, at: string) {
+  return {
+    ...(value.revision === undefined ? {} : { revision: markerSource(value.revision, `${at}.revision`) }),
+    ...(value.dataset === undefined ? {} : { dataset: markerSource(value.dataset, `${at}.dataset`) }),
+  }
+}
+
 function parseTargets(value: unknown): ProfileTargets {
   if (!isRecord(value) || !isRecord(value.health)) fail('targets', 'provide a pool or a URL template and a shared health path')
   for (const key of Object.keys(value)) {
-    if (!['health', 'hosts', 'pool', 'urlTemplate', 'namePattern'].includes(key)) fail(`targets.${key}`, 'unknown target set field')
+    if (!['health', 'hosts', 'pool', 'urlTemplate', 'namePattern', 'revision', 'dataset'].includes(key)) fail(`targets.${key}`, 'unknown target set field')
   }
+  const markers = targetMarkers(value, 'targets')
   const http = nonEmptyString(value.health.http, 'targets.health.http', 'health path')
   if (!http.startsWith('/')) fail('targets.health.http', 'give a path on the selected target such as /up')
   const health = { http, timeout: nonEmptyString(value.health.timeout, 'targets.health.timeout', 'health timeout') }
@@ -1287,7 +1318,7 @@ function parseTargets(value: unknown): ProfileTargets {
       if (parsed.username || parsed.password) fail(field, 'keep credentials out of target URLs')
       return { name: entry.name, url, hosts: memberHosts }
     })
-    return { pool, health, hosts }
+    return { pool, health, hosts, ...markers }
   }
 
   const urlTemplate = nonEmptyString(value.urlTemplate, 'targets.urlTemplate', 'preview URL template')
@@ -1297,7 +1328,7 @@ function parseTargets(value: unknown): ProfileTargets {
   const { url } = parseTarget({ url: urlTemplate.replace(TARGET_SLOT, 'a'), health, hosts })
   if (!new URL(url).hostname.split('.').every((label) => DNS_LABEL.test(label)))
     fail('targets.urlTemplate', 'give the preview a valid DNS name')
-  return { urlTemplate, namePattern: previewPattern(value.namePattern), health, hosts }
+  return { urlTemplate, namePattern: previewPattern(value.namePattern), health, hosts, ...markers }
 }
 
 export class TargetSelectionError extends ProfileValidationError {
@@ -1332,7 +1363,7 @@ export function selectTarget(profile: QaProfile, name?: string): QaProfile {
     const parsed = URL.parse(url)
     if (!parsed || !DNS_LABEL.test(parsed.hostname.split('.')[0]!)) throw invalid()
   }
-  return { ...rest, target: { name, ...parseTarget({ url, health: targets.health, hosts }) } }
+  return { ...rest, target: { name, ...parseTarget({ url, health: targets.health, hosts, revision: targets.revision, dataset: targets.dataset }) } }
 }
 
 function parseTarget(value: unknown): ProfileTarget {
@@ -1359,6 +1390,7 @@ function parseTarget(value: unknown): ProfileTarget {
   return {
     url,
     health: { http: healthUrl, timeout },
+    ...targetMarkers(value, 'target'),
     hosts: value.hosts === undefined ? [] : stringArray(value.hosts, 'target.hosts', 'target hosts'),
   }
 }

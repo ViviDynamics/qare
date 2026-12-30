@@ -103,7 +103,7 @@ test('a profile holding only a target and QA.md runs command and flow checks aga
   const result = JSON.parse(await readFile(join(dir, 'evidence', 'result.json'), 'utf8'))
   assert.notEqual(outcome.code, 4, outcome.stderr)
 
-  assert.deepEqual(result.target, { url, comparison: 'none' })
+  assert.deepEqual(result.target, { url, comparison: 'none', revisionChecked: false })
   const [served, shown] = result.criteria
   assert.equal(served.outcome, 'proven', JSON.stringify(result))
   assert.match(await readFile(join(dir, 'evidence', 'checks', 'served', '0', 'stdout.txt'), 'utf8'), /200 found/)

@@ -31,6 +31,7 @@ export interface CheckOptions {
   /** The `.qa/` profile directory. */
   profileDir: string
   targetName?: string
+  expectedDataset?: string
   /** Where command checks run. */
   repoPath: string
   evidenceDir: string
@@ -131,6 +132,7 @@ export async function checkCriteria(opts: CheckOptions): Promise<CheckOutcome> {
     // Loaded once: the run gets the profile validated here. A missing one
     // goes by path, so the run refuses it and names the gap.
     targetName: opts.targetName,
+    expectedDataset: opts.expectedDataset,
     profile: profile === undefined ? { path: opts.profileDir } : { inline: profile },
     evidenceDir: opts.evidenceDir,
   })

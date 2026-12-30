@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { httpCheckUrl, type FlowAddressContext } from './app-address.js'
-import type { HttpHeaderAssertion, HttpJsonAssertion } from './http-check.js'
+import { isSecretHeader, type HttpHeaderAssertion, type HttpJsonAssertion } from './http-check.js'
 import type { JobHttpCheck } from './job.js'
 import { judgeToolAssertion } from './mcp.js'
 import { REDACTED, redactText, redactValue, valueRules, type RedactionRule } from './redact.js'
@@ -11,9 +11,6 @@ import type { RunValues } from './values.js'
 export const MAX_HTTP_RESPONSE_BYTES = 1024 * 1024
 /** How much of a request or response body the evidence keeps. */
 export const MAX_HTTP_EVIDENCE_BODY = 16 * 1024
-
-/** Headers whose value is a credential, whichever way it travels. */
-const SECRET_HEADERS = new Set(['authorization', 'proxy-authorization', 'cookie', 'set-cookie'])
 
 export interface HttpCheckJobInput {
   /** The check, with the run's values already substituted. */
@@ -153,11 +150,6 @@ export async function runHttpCheckJob(input: HttpCheckJobInput): Promise<HttpChe
   return { status, ...(reason === undefined ? {} : { reason: redactText(reason, rules) }), evidence }
 }
 
-function isSecretHeader(name: string): boolean {
-  const lower = name.toLowerCase()
-  return SECRET_HEADERS.has(lower) || /(?:^|-)(?:api-?key|auth|token|secret|password|session)(?:-|$)/.test(lower)
-}
-
 /** Header names lower-cased, credential values replaced (and the header the fixture's credential went in, whatever its name); the rest is swept with the run's rules when written. */
 function evidenceHeaders(headers: Record<string, string>, credentialHeader?: string): Record<string, string> {
   return Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), isSecretHeader(name) || name.toLowerCase() === credentialHeader ? REDACTED : value]))
@@ -177,7 +169,7 @@ function evidenceBody(text: string, truncated: boolean, rules: readonly Redactio
   return swept.length <= MAX_HTTP_EVIDENCE_BODY ? swept : `${swept.slice(0, MAX_HTTP_EVIDENCE_BODY)}\n[cut at ${MAX_HTTP_EVIDENCE_BODY} characters]`
 }
 
-async function readCapped(response: Response, cap: number): Promise<{ bytes: Buffer; truncated: boolean }> {
+export async function readCapped(response: Response, cap: number): Promise<{ bytes: Buffer; truncated: boolean }> {
   if (response.body === null) return { bytes: Buffer.alloc(0), truncated: false }
   const reader = response.body.getReader()
   const chunks: Buffer[] = []

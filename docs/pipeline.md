@@ -209,6 +209,7 @@ so use the separate base and head check evidence for revision-specific claims.
 | `verify-batch-size` | empty | How many proven criteria the verifier is asked about in one model turn. Empty keeps qare's default of 1: each proven criterion is its own turn, with its own `max-output-tokens` budget, and the turns' findings are merged. If the verifier repeats itself or reaches `max_tokens`, nare gets one correction for a single criterion. A larger batch splits once into two smaller turns without another cutoff correction (#545, #565). A turn that is still cut off, errors or cannot be read leaves only its own criteria unverified, with the reason, and the verifier's recorded usage is the sum over every turn, the cut-off one included. A passing failure of the model service (HTTP 429 or a gateway status, a closed connection, a timeout) is tried again by nare inside the turn, and each retry is written to the judge job's log by class. It is a setting of its own and not `plan-batch-size`: the planner writes checks and the verifier reads evidence, so the size that suits one says nothing about the other. Every turn carries the diff again, so raise it for a model that answers fast and bills for input. For long suite output the verifier reads the opening observations and final summary in separate files (up to 16 KiB of swept text each). A third file covers the middle if it fits in 16 KiB. Otherwise the opening file reports the omitted byte count. The full saved stream remains available in the evidence. Outside the pipeline the same setting is the `QARE_VERIFY_BATCH_SIZE` environment variable. |
 | `model-key-env` | `OPENAI_API_KEY` | The environment variable the provider reads its key from. Set it to `ANTHROPIC_API_KEY` with `nare-provider: anthropic`. |
 | `profile` | `.qa` | The directory that holds the QA profile. |
+| `expected-dataset` | empty | Require the deployed target to report this dataset before checks run. Leave empty to record its declared dataset without comparing it. |
 | `target-name` | empty | For a [target set](#choosing-a-target-for-one-run), pass a pool member or a preview name. Every other profile leaves this empty. |
 | `runs-on` | `"ubuntu-latest"` | Where every job runs, as JSON: one label, or a list of labels for your own runners. |
 | `execute-runs-on` | empty | Where execute and main_execute run, in the same JSON form. Self-hosted execution requires a pool different from `runs-on`, unless `ephemeral-runners` is `true`. Empty still means `runs-on` on GitHub-hosted runners. See "Your own runners". |
@@ -1633,6 +1634,12 @@ The pipeline passes the name to target exploration, planning, VM policy
 and execution. A set requires an explicit name. The profile supplies the
 URL, health path and extra hosts. A fixed target continues to use the
 empty input.
+
+For [deployment markers](SPEC.md#checking-the-deployment), the pipeline
+compares a declared revision with the pull request head SHA or the commit
+on main. Supply `expected-dataset` in `with` to require a particular seed.
+The execute job checks both before running criteria. Target exploration
+during planning still sees whatever the site serves at that time.
 
 ### Planning against a running target
 

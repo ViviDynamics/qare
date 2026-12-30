@@ -191,6 +191,7 @@ test('the interface a caller sees: its inputs, their defaults, and its secrets',
     'execute-runs-on',
     // #314: the VM boundary, block by default on GitHub-hosted runners, off elsewhere.
     'execute-vm',
+    'expected-dataset',
     // #380: one retry for a failing check by default.
     'flake-attempts',
     // #294: the main lane, off by default, and a dry run unless told otherwise.

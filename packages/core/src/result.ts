@@ -1,6 +1,7 @@
 import type { A11yCounts } from './a11y.js'
 import { ADVISORY_CATEGORIES, ADVISORY_SEVERITIES, type AdvisoryFinding, type RunAdvisory } from './advisory.js'
 import type { RunEnvironment, RunImage } from './environment.js'
+import { isMarkerText } from './target-marker.js'
 import { parseProfileRef, type JobProfileRef } from './job.js'
 import type { MailProof } from './mailbox.js'
 import { PLAN_PROFILE_SOURCES, type PlanProfileSource } from './plan.js'
@@ -139,6 +140,12 @@ export interface RunRepairRecord {
  * regression was looked for.
  */
 export interface RunTarget {
+  /** Absent only on legacy results. True for a comparison, including a mismatch. */
+  revisionChecked?: boolean
+  revision?: string
+  expectedRevision?: string
+  dataset?: string
+  expectedDataset?: string
   /** A selection records the effective host list, including the target's own host. */
   name?: string
   hosts?: string[]
@@ -435,6 +442,12 @@ export function parseResult(input: unknown): RunResult {
   const job = parseJobSummary(input.job)
   const waived = parseWaived(input.waived)
   const target = parseTarget(input.target)
+  if (verdict === 'passed' && target !== undefined) {
+    if (target.expectedRevision !== undefined && target.revision !== target.expectedRevision)
+      fail('target.revision', 'a pass requires the expected revision')
+    if (target.expectedDataset !== undefined && target.dataset !== target.expectedDataset)
+      fail('target.dataset', 'a pass requires the expected dataset')
+  }
   const client = parseClient(input.client)
   const base = parseRunBase(input.base)
   // A client's comparison is a claim about the run's base side (#75): it is
@@ -850,11 +863,25 @@ function parseTarget(value: unknown): RunTarget | undefined {
   const url = nonEmptyString(value.url, 'target.url', 'target URL')
   if (value.comparison !== 'none')
     fail('target.comparison', `unknown comparison ${JSON.stringify(value.comparison)} (a run against a target has one side, so it is "none")`)
-  if (value.name === undefined && value.hosts === undefined) return { url, comparison: 'none' }
+  const target: RunTarget = { url, comparison: 'none' }
+  for (const key of ['revision', 'expectedRevision', 'dataset', 'expectedDataset'] as const) {
+    const marker = value[key]
+    if (marker === undefined) continue
+    if (!isMarkerText(marker))
+      fail(`target.${key}`, 'a deployment marker must be a non-empty single line')
+    target[key] = marker
+  }
+  if (value.revisionChecked !== undefined || target.revision !== undefined || target.expectedRevision !== undefined ||
+      target.dataset !== undefined || target.expectedDataset !== undefined) {
+    if (typeof value.revisionChecked !== 'boolean' || value.revisionChecked !== (target.revision !== undefined && target.expectedRevision !== undefined))
+      fail('target.revisionChecked', 'a revision comparison requires both the observed and expected revision')
+    target.revisionChecked = value.revisionChecked
+  }
+  if (value.name === undefined && value.hosts === undefined) return target
   const name = nonEmptyString(value.name, 'target.name', 'target name')
   if (!Array.isArray(value.hosts) || value.hosts.length === 0) fail('target.hosts', 'a named target records its hosts')
   const hosts = value.hosts.map((entry, i) => nonEmptyString(entry, `target.hosts[${i}]`, 'target host'))
-  return { name, url, hosts, comparison: 'none' }
+  return { ...target, name, hosts }
 }
 
 function parseClient(value: unknown): RunClient | undefined {

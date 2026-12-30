@@ -139,8 +139,41 @@ in the redacted `target.json` evidence file. A single fixed target retains
 its existing `url` and `comparison` fields.
 
 ```json
-{ "name": "blue", "url": "https://blue.example.test", "hosts": ["blue.example.test", "blue-static.example.test"], "comparison": "none" }
+{ "name": "blue", "url": "https://blue.example.test", "hosts": ["blue.example.test", "blue-static.example.test"], "comparison": "none", "revisionChecked": false }
 ```
+
+### Deployment markers
+
+New target results carry `revisionChecked`. The other fields below
+are optional single-line, non-empty strings with no outer whitespace.
+The same redacted values appear in the comment and in `target.json`
+for a named target or a target with observed or expected markers.
+
+```json
+{
+  "url": "https://blue.example.test/shop",
+  "comparison": "none",
+  "revisionChecked": true,
+  "revision": "b12c4f3",
+  "expectedRevision": "b12c4f3",
+  "dataset": "shop-v3",
+  "expectedDataset": "shop-v3"
+}
+```
+
+| Field in `target` | Meaning |
+| --- | --- |
+| `revisionChecked` | Boolean. True exactly when QARE compared an observed revision with an expected revision. A mismatch counts as a comparison. False when there was no comparison. Older records can omit this flag if they carry none of the four marker fields. |
+| `revision` | Revision reported by the target. A one-off check can record it without an expected revision. |
+| `expectedRevision` | The job's `headRef` when checking a declared revision source. |
+| `dataset` | Seed identifier reported by the target. |
+| `expectedDataset` | Dataset required by the caller, if any. |
+
+The loaders reject a pass with a missing or mismatched expected value.
+A rollout that times out produces `blocked` with the last observation
+available from a single attempt. Each criterion remains `unverified`.
+See [Checking the deployment](SPEC.md#checking-the-deployment) for the
+profile and job options.
 
 ### boundary.json (schemaVersion "1")
 

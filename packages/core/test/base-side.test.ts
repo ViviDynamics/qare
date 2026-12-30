@@ -226,7 +226,7 @@ test('a target profile stays head-only, and says so (#147, #122)', async () => {
 
   expect(asked).toBe(0)
   expect(result.base).toBeUndefined()
-  expect(result.target).toEqual({ url: TARGET_URL, comparison: 'none' })
+  expect(result.target).toEqual({ url: TARGET_URL, comparison: 'none', revisionChecked: false })
   const criterion = criterionOf(result, 'kept')
   expect(criterion.base).toBeUndefined()
   // One side, so the evidence sits where a one-sided run puts it.

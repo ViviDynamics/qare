@@ -2,7 +2,7 @@ import { lstat, readdir, readFile, writeFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import type { RunAdvisory } from './advisory.js'
 import { DEFAULT_CODE_PATTERN } from './mailbox.js'
-import { BOOT_TAIL_LINES, loadResult, type RunBootFailure, type RunClientArtefact, type RunEgress, type RunResult } from './result.js'
+import { BOOT_TAIL_LINES, loadResult, type RunBootFailure, type RunClientArtefact, type RunEgress, type RunResult, type RunTarget } from './result.js'
 
 /**
  * Evidence is published on pull requests, so qare redacts it before it leaves
@@ -339,7 +339,7 @@ const SECRET_WORDS = new Set([
 
 // By word, so accessToken and db_password count and author and oauthProvider
 // do not.
-function namesSecret(key: string): boolean {
+export function namesSecret(key: string): boolean {
   const words = key
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
     .toLowerCase()
@@ -387,12 +387,18 @@ export function redactAdvisory(advisory: RunAdvisory, rules: readonly RedactionR
   }
 }
 
-/**
- * A result with its reasons, target URL and repair records redacted, the only
- * free text in it. Ids and evidence paths are identities: a criterion id may
- * legally read `token:1`, and redacting it would detach the result from its
- * plan and its files.
- */
+// A URL can carry userinfo or a query. Marker values come from the app
+// and the job. Preserve structural fields, including comparison and the flag.
+function redactTarget(target: RunTarget, rules: readonly RedactionRule[]): RunTarget {
+  const swept = { ...target }
+  for (const field of ['url', 'name', 'revision', 'expectedRevision', 'dataset', 'expectedDataset'] as const) {
+    const value = target[field]
+    if (value !== undefined) swept[field] = redactText(value, rules)
+  }
+  if (target.hosts) swept.hosts = target.hosts.map((host) => redactText(host, rules))
+  return swept
+}
+
 /** A stack that did not come up (#407): each service's last lines are the application's own output. */
 function redactBootFailure(boot: RunBootFailure, rules: readonly RedactionRule[]): RunBootFailure {
   return {
@@ -417,6 +423,8 @@ function redactArtefact(artefact: RunClientArtefact, rules: readonly RedactionRu
   return artefact.leftover === undefined ? artefact : { ...artefact, leftover: redactText(artefact.leftover, rules) }
 }
 
+// Keep ids and evidence paths intact. Rewriting an id can detach a
+// criterion from its plan and files.
 export function redactResult(result: RunResult, rules: readonly RedactionRule[] = BUILTIN_REDACTION_RULES): RunResult {
   return {
     ...result,
@@ -447,15 +455,7 @@ export function redactResult(result: RunResult, rules: readonly RedactionRule[] 
       : { profiles: result.profiles.map((profile) => (profile.egress === undefined ? profile : { ...profile, egress: redactEgress(profile.egress, rules) })) }),
     // What the advisory review reported is model text about the page (#150).
     ...(result.advisory === undefined ? {} : { advisory: redactAdvisory(result.advisory, rules) }),
-    // A target URL can carry credentials in its userinfo or query.
-    ...(result.target === undefined ? {} : {
-      target: {
-        ...result.target,
-        url: redactText(result.target.url, rules),
-        ...(result.target.name === undefined ? {} : { name: redactText(result.target.name, rules) }),
-        ...(result.target.hosts === undefined ? {} : { hosts: result.target.hosts.map((host) => redactText(host, rules)) }),
-      },
-    }),
+    ...(result.target === undefined ? {} : { target: redactTarget(result.target, rules) }),
     // Why a base side did not run quotes what stopped it (#147), and a stack
     // that did not come up quotes its services' logs (#407).
     ...(result.base === undefined
@@ -585,7 +585,7 @@ async function redactFile(
 // The raw document is redacted rather than the parsed result, so a field the
 // parser does not know survives the rewrite.
 function redactResultText(text: string, name: string, rules: readonly RedactionRule[]): string {
-  let raw: { criteria: Array<Record<string, unknown>> }
+  let raw: { criteria: Array<Record<string, unknown>>; target?: RunTarget }
   try {
     loadResult(text)
     raw = JSON.parse(text) as typeof raw
@@ -595,6 +595,11 @@ function redactResultText(text: string, name: string, rules: readonly RedactionR
     )
   }
   let changed = false
+  if (raw.target !== undefined) {
+    const swept = redactTarget(raw.target, rules)
+    changed = JSON.stringify(swept) !== JSON.stringify(raw.target)
+    raw.target = swept
+  }
   for (const criterion of raw.criteria) {
     if (typeof criterion.reason === 'string') {
       const reason = redactText(criterion.reason, rules)

@@ -214,3 +214,16 @@ test('both pipeline execute steps pass an unknown target to qare run which refus
     expect(result.criteria).toMatchObject([{ id: 'site', outcome: 'unverified', reason: expect.stringContaining(reason) }])
   }
 })
+
+test('dataset input reaches both execute commands as a single value and defaults to absent (#608)', () => {
+  for (const job of ['execute', 'main_execute'] as const) {
+    for (const dataset of ['', 'seed 3 --workers 99']) {
+      const { ran, args } = runStep(job, { BUILD_CACHE: '', TARGET_NAME: 'blue', EXPECTED_DATASET: dataset }, false)
+      expect(ran.status, ran.stderr).toBe(0)
+      expect(args.filter((arg) => arg === '--expected-dataset')).toHaveLength(dataset ? 1 : 0)
+      if (dataset) expect(args[args.indexOf('--expected-dataset') + 1]).toBe(dataset)
+      expect(args[args.indexOf('--target-name') + 1]).toBe('blue')
+      expect(args).not.toContain('--workers')
+    }
+  }
+})
