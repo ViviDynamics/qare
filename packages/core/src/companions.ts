@@ -97,19 +97,26 @@ async function pull(pin: CompanionRequest, run: RunDocker): Promise<string> {
   const ref = pin.image
   const pulled = await run(['pull', '--', ref], 300_000)
   if (pulled.code !== 0) throw new Error(`docker pull exited ${pulled.code}`)
-  return inspect(pin, ref, run)
+  const digest = /^Digest:\s*(sha256:[0-9a-f]{64})\s*$/m.exec(pulled.stdout)?.[1]
+  return inspect(pin, ref, run, digest)
 }
 
-async function inspect(pin: CompanionRequest, ref: string, run: RunDocker): Promise<string> {
+async function inspect(pin: CompanionRequest, ref: string, run: RunDocker, expected?: string): Promise<string> {
   const result = await run(['image', 'inspect', '--', ref], 60_000)
   if (result.code !== 0) throw new Error('docker image inspect failed')
   const [info] = JSON.parse(result.stdout) as Array<{ RepoDigests?: string[]; Config?: { Labels?: Record<string, string> } }>
   const label = info?.Config?.Labels?.['org.opencontainers.image.revision']
   if (label !== undefined && label.toLowerCase() !== pin.revision) throw new Error('the revision label disagrees with the commit')
   const repo = normalRepository(pin.image.slice(0, pin.image.lastIndexOf(':')))
-  const match = info?.RepoDigests?.find((d) => normalRepository(d.split('@')[0] ?? '') === repo)
-  const digest = match?.split('@')[1]
-  if (!digest || !DIGEST.test(digest)) throw new Error('the pulled repository has no digest')
+  const candidates = new Set<string>()
+  for (const name of info?.RepoDigests ?? []) {
+    const [repository, digest] = name.split('@')
+    if (repository && digest && normalRepository(repository) === repo && DIGEST.test(digest)) candidates.add(digest)
+  }
+  // Several registry manifests can name one local image. The pull's digest,
+  // when present, must also belong to this image and repository.
+  const digest = expected ?? (candidates.size === 1 ? [...candidates][0] : undefined)
+  if (!digest || !candidates.has(digest)) throw new Error('the image has no unambiguous matching repository digest')
   return digest
 }
 
@@ -129,7 +136,7 @@ async function guestImages(requests: CompanionRequest[], run: RunDocker, read: (
         row.image !== pin.image || typeof row.digest !== 'string' || !DIGEST.test(row.digest))
       throw new Error(`the VM received a different image for ${companionName(pin)}`)
     const record = { ...pin, digest: row.digest }
-    const actual = await inspect(pin, pinnedImage(record), run).catch(() => undefined)
+    const actual = await inspect(pin, pinnedImage(record), run, record.digest).catch(() => undefined)
     if (actual !== record.digest) throw new Error(`the VM could not verify ${companionName(pin)} at ${record.digest}`)
     records.push(record)
   }

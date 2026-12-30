@@ -70,3 +70,17 @@ test('companion failures never accept unavailable revisions, failed pulls, wrong
   await expect(githubCommit(api, async () => new Response(null, { status: 404 }))).rejects.toThrow(/404/)
   await expect(resolveReferences([{ ...api, repository: 'foo/../bar' }], resolveCompanion)).rejects.toThrow(/repository/)
 })
+
+test('the digest belongs to this pull even if a tag lists several manifests for the same repository', async () => {
+  const second = 'sha256:' + 'e'.repeat(64)
+  const pull = (message: string): RunDocker => async (args) => ({
+    code: 0, stderr: '', stdout: args[0] === 'pull' ? message : JSON.stringify([{
+      RepoDigests: ['ghcr.io/acme/api@' + digest, 'ghcr.io/acme/api@' + second],
+    }]),
+  })
+  const resolveCompanion = async () => first
+  const images = await companionImages(both, { resolveCompanion, runDocker: pull('Digest: ' + second) })
+  expect(images.map((pin) => pin.digest)).toEqual([second, second])
+  for (const message of ['', 'Digest: sha256:' + 'f'.repeat(64)])
+    await expect(companionImages(both, { resolveCompanion, runDocker: pull(message) })).rejects.toThrow(/digest/)
+})

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
 import { parse } from 'yaml'
-import { RESULT_SCHEMA_VERSION, loadResult, validateProfileConfig } from '@qare/core'
+import { RESULT_SCHEMA_VERSION, loadPlan, loadResult, validateProfileConfig } from '@qare/core'
 import { exitCodeFor, main } from '../src/index.js'
 import type { Writer } from '../src/index.js'
 import { loadResult as loadOrchestratorResult, reactToResult } from '../../../examples/orchestrator.mjs'
@@ -144,4 +144,26 @@ test('deployment examples in the profile guide and schemas load strictly with bo
     expect(() => load({ ...target, [key]: 42 })).toThrow(/target\./)
   }
   console.info('docs/SPEC.md', profile.target, 'docs/schemas.md', target)
+})
+
+test('the companion example covers the default and paired shop, its build evidence and the CI boot (#610)', async () => {
+  const root = new URL('../../../', import.meta.url)
+  const read = (name: string) => readFile(new URL(name, root), 'utf8')
+  const dir = 'examples/companion-app'
+  const profile = validateProfileConfig(parse(await read(dir + '/.qa/config.yml')))
+  const services = parse(await read(dir + '/compose.yaml')).services
+  const example = await read(dir + '/README.md')
+  expect(profile.companions).toEqual([{ service: 'api', repository: 'acme/api', revision: 'main', image: 'ghcr.io/acme/api:{revision}' }])
+  expect(services.web.depends_on).toContain('api')
+  expect(services.api.build).toBe('./api')
+  expect(example).toContain('shop_check evidence-default')
+  expect(example).toContain('shop_check evidence-paired --pairs api=13')
+  expect(loadPlan(await read(dir + '/plan.json')).criteria[0]?.checks?.[0]).toMatchObject({ kind: 'http', path: '/build.json' })
+  const workflow = parse(await read('.github/workflows/ci.yml'))
+  expect(workflow.jobs['compose-boot'].steps.some((step: { run?: string }) => step.run?.includes('node scripts/companion-boot.mjs qare-core:ci'))).toBe(true)
+  const schema = (await read('docs/schemas.md')).split('### Companion builds')[1]?.split('### ')[0]
+  const companions = JSON.parse(schema?.split('```json\n')[1]?.split('```')[0] ?? '[]')
+  const result = loadResult(JSON.stringify({ schemaVersion: '1', verdict: 'passed', criteria: [], companions }))
+  expect(result.companions?.[0]).toMatchObject({ service: 'api', pullRequest: 13, side: 'head' })
+  console.info(profile.companions, result.companions)
 })

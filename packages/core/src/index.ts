@@ -42,6 +42,7 @@ export {
   parseResult,
 } from './result.js'
 export { ProfileMissingError, ProfileValidationError, TargetSelectionError, selectTarget, isCommandBoot, loadProfile, loginSecrets, mailCatcherInStack, pathOnTarget, validateProfileConfig } from './profile.js'
+export type { CompanionImage, CompanionRequest, ResolveCompanion } from './companions.js'
 export type { CommandBoot, ComposeBoot, ProfileBoot } from './profile.js'
 export {
   BUILTIN_REDACTION_RULES,

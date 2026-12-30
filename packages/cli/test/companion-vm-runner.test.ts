@@ -40,6 +40,7 @@ function trial(paired: boolean, failure = '') {
       docker() {
         echo "$*" >> calls
         [[ "$failure" != digest || "$1" == pull ]] || return 1
+        if [[ "$failure" == ambiguous && "$1" == image ]]; then echo "${repo}@${dig(b)}"; fi
         case "$*" in
           pull*) [[ "$failure" != pull ]] ;;
           *RepoDigests*${a}) echo "${repo}@${dig(a)}" ;;
@@ -75,7 +76,7 @@ test('the VM runner resolves and transfers one default build for both sides and 
 })
 
 test('the VM runner refuses a lookup failure and a pull without a repository digest', () => {
-  for (const failure of ['lookup', 'digest']) {
+  for (const failure of ['lookup', 'digest', 'ambiguous']) {
     const { run } = trial(true, failure)
     expect(run.status, run.stderr).toBe(42)
     expect(run.stderr).toContain('acme/api')

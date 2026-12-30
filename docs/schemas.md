@@ -142,6 +142,31 @@ its existing `url` and `comparison` fields.
 { "name": "blue", "url": "https://blue.example.test", "hosts": ["blue.example.test", "blue-static.example.test"], "comparison": "none", "revisionChecked": false }
 ```
 
+### Companion builds
+
+`companions` is optional. Each entry identifies the service, its side,
+the resolved commit in the source repository, the rendered tag and the
+registry digest selected for Compose. A multi-profile run also names
+`profile`. Only a paired head carries `pullRequest`. The same default
+build can appear once for each side. Inspect `base.status` to tell
+whether a comparison ran. A selected build alone proves no criterion.
+
+For example, a head run paired with catalogue PR 13 carries this array.
+
+```json
+[
+  {
+    "side": "head",
+    "service": "api",
+    "repository": "acme/api",
+    "pullRequest": 13,
+    "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "image": "ghcr.io/acme/api:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  }
+]
+```
+
 ### Deployment markers
 
 New target results carry `revisionChecked`. The other fields below

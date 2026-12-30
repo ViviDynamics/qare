@@ -28,7 +28,7 @@ test('offline VM discovery lists the default and paired requests and omits both 
   }
 })
 
-test('the guest verifies both handed-in digests without fetching refs or pulling tags', async () => {
+test('the guest verifies both handed-in digests without network lookups or pulls', async () => {
   const inspect: RunDocker = async (args) => {
     const row = records.find((item) => args.at(-1) === 'ghcr.io/acme/api@' + item.digest)
     expect(args.slice(0, 3)).toEqual(['image', 'inspect', '--'])

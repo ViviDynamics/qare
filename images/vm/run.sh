@@ -293,7 +293,16 @@ if [ -n "$images_file" ]; then
         # what comes before the last colon; an image known by several names
         # has a digest for each, and the one recorded is this repository's.
         *) digest="$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$ref" 2> /dev/null \
-          | awk -v repo="${ref%:*}" '{ at = index($0, "@"); name = substr($0, 1, at - 1); sub("^docker.io/(library/)?", "", name); want = repo; sub("^docker.io/(library/)?", "", want); if (name == want) { print substr($0, at + 1); exit } }')" ;;
+          | awk -v repo="${ref%:*}" -v companion="$companion" '
+            { at = index($0, "@"); name = substr($0, 1, at - 1); sub("^docker.io/(library/)?", "", name)
+              want = repo; sub("^docker.io/(library/)?", "", want)
+              if (name == want) {
+                next_digest = substr($0, at + 1)
+                if (found && companion == "true" && found != next_digest) ambiguous = 1
+                if (!found) found = next_digest
+              }
+            }
+            END { if (!ambiguous) print found }')" ;;
       esac
       if [ "$companion" = true ]; then
         [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || blocked "could not verify the digest of $ref for $needer"
