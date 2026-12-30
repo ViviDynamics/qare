@@ -71,16 +71,23 @@ just as it is in a stack QARE boots. The purpose of
 sign-in is to reach the user experience under test. Signing in establishes
 no claim about authentication unless a criterion actually asks for one.
 
-For #607, execute may read explicitly named, non-secret fixture inputs for
-a QA-only role. Treat the inputs as readable by anyone running the pull
-request. Keep the values out of the committed profile and reuse the
-existing evidence sweep. A missing value leaves the dependent check
-unverified. Only the fixture namespace is available for these references.
-A name in a profile cannot grant access to ambient environment variables,
-repository secrets, model keys or GitHub tokens. No separate credential
-service, rotation step or change to rule 7 is needed for disposable data.
+For #607, only execute may read the values behind `QARE_FIXTURE_` references.
+The [editor profile](../../examples/target-login/.qa/config.yml) names
+`QARE_FIXTURE_PASSWORD`, `QARE_FIXTURE_FACTOR` (the TOTP seed) and
+`QARE_FIXTURE_TOKEN`. The values live in the runner's environment.
+Locally, set those variables individually. In GitHub Actions, store them
+as a JSON object in the `QARE_TARGET_FIXTURES` variable and pass it through
+[`target-fixtures`](../pipeline.md#signing-in-on-a-target). Only execute
+receives that input. A nonempty input replaces the individual variables.
 
-Use the same boundary for the local mail and SMS catchers. Real mailbox
-or SMS provider access (#217 and the deployment follow-up to #611) would
-require a decision on a trusted reader before implementation. No such
-access is needed to test a disposable app through its own test services.
+Anyone running the pull request can read these disposable fixtures. Keep
+values out of the committed profile and reuse the existing evidence sweep.
+A missing value leaves the dependent check unverified. References cannot
+read unrelated environment variables, repository secrets, model keys or
+GitHub tokens. No separate credential service, rotation step or change to
+rule 7 is needed for disposable data.
+
+The [reply on #217](https://github.com/ViviDynamics/qare/issues/217#issuecomment-8209915882) links to ADR-0015 and confirms the same limit for execute.
+Local mail and SMS catchers use disposable fixtures. Reading a real
+mailbox or SMS provider (#217 and the deployment follow-up to #611)
+requires a decision on a trusted reader before implementation.
