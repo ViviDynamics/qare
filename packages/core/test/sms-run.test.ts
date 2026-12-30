@@ -21,7 +21,15 @@ const send = type('{{run.sms_number}}')
 const read = { kind: 'sms', name: 'signin', body: 'Enter PIN', code: {}, singleUse: true, timeoutMs: 100 }
 const redeem = type('{{sms.signin.code}}')
 const open = { kind: 'flow', actions: [{ action: 'open', url: '{{sms.signin.link}}' }] }
-type Options = { body?: string; isolated?: boolean; patch?: Partial<MessageSource>; noCatcher?: boolean; split?: boolean }
+type Options = {
+  body?: string
+  isolated?: boolean
+  patch?: Partial<MessageSource>
+  noCatcher?: boolean
+  split?: boolean
+  handle?: (url: string, options: RequestInit) => Promise<Response>
+  last?: string
+}
 
 async function exercise(checks: unknown[], options: Options = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'sms-run-'))
@@ -29,13 +37,13 @@ async function exercise(checks: unknown[], options: Options = {}) {
   const events: string[] = []
   let traces = 0
   const requests: string[] = []
-  const handle = createCatcher(() => new Date(Date.now() + 1).toISOString())
+  const handle = options.handle ?? createCatcher(() => new Date(Date.now() + 1).toISOString())
   const source = catcherSource(root.replace('{{run.app_port}}', '1'), handle)
   const page: FlowPage = {
     open: async url => { events.push(url) },
     type: async (_element, value) => {
       events.push(value)
-      if (value === first) {
+      if (value === first || value === options.last) {
         const reply = await handle(link.split('/s/')[0] + '/2010-04-01/Accounts/ACtest/Messages.json', {
           method: 'POST', body: new URLSearchParams({ To: value, Body: options.body ?? text }),
         })
@@ -49,7 +57,8 @@ async function exercise(checks: unknown[], options: Options = {}) {
     const criteria = (options.split ? checks.map(item => [item]) : [checks]).map((items, i) =>
       ({ id: 'item' + i, text: 'Read the sign-in message', checks: items, isolated: options.isolated ?? false }))
     const job = parseJob({ id: 'sms', headRef: 'head', baseRef: 'base', post: 'none', profile: { path: '.qa' }, criteria, repoPath: dir, evidenceDir: out })
-    const profile = validateProfileConfig({ ...config, ...(options.noCatcher ? { sms: undefined } : {}) })
+    const sms = options.noCatcher ? undefined : { ...config.sms, range: { first, last: options.last ?? first } }
+    const profile = validateProfileConfig({ ...config, sms })
     const { result } = await runJob({ ...job, profile: { inline: profile } }, {
       runCompose: async () => ({ code: 0, stdout: '', stderr: '' }), probe: async () => ({ ok: true }), workers: 3,
       messageSource: url => { requests.push(url); return { ...source, ...options.patch } },
@@ -81,6 +90,44 @@ test('read a fresh text to the leased number across criteria, use its code and l
   for (const id of ['item2', 'item3']) {
     expect(files['checks/' + id + '/0/actions.log']).toContain('withheld')
     expect(files['checks/' + id + '/0/final.png']).toBeUndefined()
+  }
+})
+
+test('read a fresh text after empty polls by two concurrent runJob flows using distinct numbers from one profile range', async () => {
+  const last = '+12025550105'
+  const catcher = createCatcher()
+  const queued: [string, RequestInit][] = []
+  const empty = new Set<string>()
+  const handle = async (url: string, options: RequestInit) => {
+    const { pathname, searchParams } = new URL(url)
+    if (pathname.endsWith('/Messages.json')) {
+      queued.push([url, options])
+      return Response.json({ status: 'queued' }, { status: 201 })
+    }
+    const reply = await catcher(url, options)
+    // Deliver only after both actual numbers have polled the empty catcher.
+    if (pathname === '/messages' && reply.ok && empty.size < 2) {
+      expect((await reply.clone().json()).messages).toEqual([])
+      empty.add(searchParams.get('number')!)
+      if (empty.size === 2) {
+        for (const [endpoint, request] of queued) expect((await catcher(endpoint, request)).status).toBe(201)
+      }
+    }
+    return reply
+  }
+  const pins = ['391467', '865723']
+  const results = await Promise.all(pins.map(pin => exercise([send, { ...read, timeoutMs: 3000 }, redeem, open], {
+    handle, last, body: 'Enter PIN ' + pin + ' or open ' + link + '/' + pin,
+  })))
+  expect(empty).toEqual(new Set([first, last]))
+  expect(queued).toHaveLength(2)
+  expect(new Set(results.map(row => row.events[0]))).toEqual(empty)
+  for (const [i, { events, files, result }] of results.entries()) {
+    expect(result.verdict).toBe('passed')
+    expect(events.slice(1)).toEqual([pins[i], link + '/' + pins[i]])
+    expect(JSON.parse(files['checks/item0/1/sms.json']!).polls).toBeGreaterThan(1)
+    expect(JSON.parse(files['sms-cleanup.json']!).deleted).toBe(1)
+    for (const pin of pins) expect(JSON.stringify({ files, result })).not.toContain(pin)
   }
 })
 

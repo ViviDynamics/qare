@@ -2,7 +2,7 @@
 // Start both apps and a shared catcher on loopback. CI separately boots Compose.
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createApp } from '../examples/sms-app/app.mjs'
@@ -25,12 +25,18 @@ async function listen(service) {
 
 const root = await mkdtemp(join(tmpdir(), 'sms-browser-'))
 const reads = []
+const codes = []
 const both = Promise.withResolvers()
 async function signIn(id, origin) {
   // Hold each listing until both leases have a delivery, so cleanup by the
   // faster run cannot make a test for the wrong owner pass by accident.
   const app = createApp(async (input, options) => {
     const url = new URL(input)
+    if (url.pathname.endsWith('/Messages.json')) {
+      const code = options.body.get('Body')?.match(/\b\d{6}\b/)?.[0]
+      assert.ok(code, 'The example must send a six-digit code')
+      codes.push(code)
+    }
     const local = origin + url.pathname + url.search
     if (url.pathname !== '/messages') return fetch(local, options)
     reads.push(url.searchParams)
@@ -70,6 +76,21 @@ try {
   for (const outcome of outcomes) if (outcome.status === 'rejected') throw outcome.reason
   assert.equal(new Set(outcomes.map(o => o.value)).size, 2)
   assert.equal(reads.length, 2)
+  assert.equal(codes.length, 2)
+  // Compare both actual codes with every saved file from both jobs. Exclude
+  // longer numbers such as timestamps. Never echo the matched text on failure.
+  const digits = new RegExp('(?<![0-9])(' + codes.join('|') + ')(?![0-9])')
+  let inspected = 0
+  for (const id of ['one', 'two']) {
+    const dir = join(root, id, 'evidence')
+    for (const file of await readdir(dir, { recursive: true, withFileTypes: true })) {
+      if (!file.isFile()) continue
+      const data = await readFile(join(file.parentPath, file.name), 'latin1')
+      assert.ok(!digits.test(data), 'A delivered code survived in the evidence')
+      inspected++
+    }
+  }
+  console.log('Checked both delivered codes against', inspected, 'evidence files. Neither remained.')
   console.log('Two concurrent runJob sign-ins in Chromium used distinct numbers in', first, 'to', last, 'and both cross-run reads returned 404.')
 } finally {
   for (const server of servers) server.close()
