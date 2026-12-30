@@ -292,6 +292,8 @@ export interface FlowCheckOpts {
    * `password` action without it is unverified before anything runs.
    */
   password?: string
+  /** Only the selected target can receive a deployed login fixture. */
+  loginTarget?: string
   /** Every code the harness generated, so the caller can sweep them from the evidence (#64). */
   generatedCodes?: string[]
   /** Whether a code the flow did not generate itself — a mail-borne one — is already on the page (#64). */
@@ -998,6 +1000,16 @@ export async function runFlowCheck(opts: FlowCheckOpts): Promise<FlowCheckResult
   // repaired re-drive land here, and everything the switch touches — the
   // captures, the codes the flow puts on the page — is the check's own state,
   // shared by both (#83).
+  const typeFixture = async (element: FlowElement, value: string) => {
+    if (opts.loginTarget) {
+      const selected = new URL(opts.loginTarget)
+      const here = page.url && URL.parse(await page.url())
+      const root = selected.pathname.replace(/\/$/, '')
+      if (!here || here.origin !== selected.origin || (here.pathname !== root && !here.pathname.startsWith(root + '/')))
+        throw new Error('the login page is outside the selected target or its URL is unavailable')
+    }
+    await page.type(element, value)
+  }
   const drive = async (current: FlowAction, index: number): Promise<string | undefined> => {
     switch (current.action) {
       case 'open':
@@ -1138,14 +1150,14 @@ export async function runFlowCheck(opts: FlowCheckOpts): Promise<FlowCheckResult
         // that throws after partially filling the input still has the value
         // swept from the failure reason (#64).
         generatedCodes?.push(code)
-        await page.type(current.element, code)
+        await typeFixture(current.element, code)
         // A boundary that crosses while the flow is moving can leave the
         // app validating the old window's code; the code is retried once,
         // in the window it now sits in (#64).
         if (totpWindow(config.period, now()) !== window) {
           const retried = totpCode(config.secret, config, now())
           generatedCodes?.push(retried)
-          await page.type(current.element, retried)
+          await typeFixture(current.element, retried)
           return `action ${index}: the code straddled a window boundary; the next window's code is typed in its place into ${describeElement(current.element)}`
         }
         return `action ${index}: totp code generated for window ${window} and typed into ${describeElement(current.element)}`
@@ -1157,7 +1169,7 @@ export async function runFlowCheck(opts: FlowCheckOpts): Promise<FlowCheckResult
         // withheld from a type that throws, whatever the seam did first (#64).
         codeOnPage = true
         generatedCodes?.push(value)
-        await page.type(current.element, value)
+        await typeFixture(current.element, value)
         break
       }
       case 'password':
@@ -1165,7 +1177,7 @@ export async function runFlowCheck(opts: FlowCheckOpts): Promise<FlowCheckResult
         // concealed in every capture from the moment before it is typed, or
         // captures are withheld where the driver cannot conceal it.
         await conceal(current.element, index)
-        await page.type(current.element, password!)
+        await typeFixture(current.element, password!)
         break
     }
     return undefined

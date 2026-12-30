@@ -9,6 +9,7 @@ import { DEFAULT_A11Y_THEME, settleA11y, type A11yContext } from './a11y-run.js'
 import { parseDurationMs, shellCharacter } from './duration.js'
 import { prepareBaseCheckout, type BaseCheckout, type BaseCheckoutInput, type BaseCheckoutOutcome } from './base-checkout.js'
 import { baseImageRef, defaultRunDocker, resolveBaseImage } from './base-image.js'
+import { executionLogin, fixtureProblem, type FixtureProblems, type LoginValues } from './target-login.js'
 import { collectCriterionFiles, criterionCacheKey, FileCheckCache, planFingerprint, profileFingerprint, resolveRefSha } from './cache.js'
 import { Artefacts, type ArtefactField } from './artefacts.js'
 import { inspectRunnerSafety, type RunnerSafetyProbes } from './runner-safety.js'
@@ -40,9 +41,9 @@ import { assessDelivery } from './mail-auth.js'
 import { extractCode, mailEvidence, recipientsOf, runMailCheck, type MailProof, type ReadMail } from './mailbox.js'
 import { connectMcpDriver, connectMcpServer, evaluateToolAssertions, mcpDriverCapabilities, mcpDriverServer, type McpToolResult } from './mcp.js'
 import { boundaryPolicyOf, type BoundaryPolicy } from './vm-policy.js'
-import { ProfileMissingError, TargetSelectionError, selectTarget, clientExecutableName, isCommandBoot, loadProfile, loginSecrets, pathOnTarget, validateProfileConfig, type ProfileClient, type ProfileCommand, type ProfileLogin, type ReportFormat, type ProfileMcpServer, type ProfileSuite, type ProfileTarget, type QaProfile } from './profile.js'
+import { ProfileMissingError, TargetSelectionError, selectTarget, clientExecutableName, isCommandBoot, loadProfile, loginSecrets, pathOnTarget, validateProfileConfig, type ProfileClient, type ProfileCommand, type ReportFormat, type ProfileMcpServer, type ProfileSuite, type ProfileTarget, type QaProfile } from './profile.js'
 import { mostlyBinary, renderPieces, splitBinary, type StreamPiece } from './binary-output.js'
-import { BUILTIN_REDACTION_RULES, REDACTED, decodeText, redactResult, redactText, mailEvidenceRules, redactValue, redactionRules, valueRules, type RedactionRule } from './redact.js'
+import { BUILTIN_REDACTION_RULES, REDACTED, decodeText, redactEvidenceDir, redactResult, redactText, mailEvidenceRules, redactValue, redactionRules, valueRules, type RedactionRule } from './redact.js'
 import { BOOT_TAIL_LINES, RESULT_SCHEMA_VERSION, type CriterionBase, type CriterionResult, type RunBase, type RunBaseImage, type RunBootFailure, type RunBootService, type RunEgress, type RunProfileSummary, type RunRepairRecord, type RunResult, type RunVerdict } from './result.js'
 import { shardCriteria, type LanePlan } from './shards.js'
 import { flowOpenUrl } from './app-address.js'
@@ -236,6 +237,7 @@ function clientSessionFactory(
 
 /** What a target run's flow checks need: where relative URLs point, and which hosts they may reach. */
 interface FlowTargetContext {
+  loginValues?: string[]
   url: string
   hosts: string[]
   /** Undeclared connections found so far; any one of them refuses the run. */
@@ -591,7 +593,7 @@ function profileNote(profile: QaProfile): ProfileNote {
 }
 
 /** The login role's API credential an http check may carry (#492), from the fixture: never from the plan. */
-export function httpCredentialOf(login: ProfileLogin | undefined): HttpCredential | undefined {
+export function httpCredentialOf(login: LoginValues | undefined): HttpCredential | undefined {
   const token = login?.account?.apiToken
   if (login === undefined || token === undefined) return undefined
   return { role: login.role, token, ...(login.account?.apiHeader === undefined ? {} : { header: login.account.apiHeader }) }
@@ -774,8 +776,8 @@ async function runSide(job: Job, opts: SideOpts = {}, side?: SideContext): Promi
   // evidence either: they sweep alongside the profile's own rules (#64).
   // The rules are built before the plan is validated, so a refusal that
   // publishes minted values still sweeps them with the profile's own (#55).
-  const login = profile.app?.login
-  const rules = [...profileRules(profile), ...(side?.extraRules ?? [])]
+  const { login, problems, values: fixtureValues } = executionLogin(profile)
+  const rules = [...profileRules(profile), ...valueRules(fixtureValues), ...(side?.extraRules ?? [])]
   try {
     validatePlanValues(job.criteria, profile, values, opts.flowDriver ?? flowDriverFor(profile))
   } catch (error) {
@@ -939,7 +941,7 @@ async function runSide(job: Job, opts: SideOpts = {}, side?: SideContext): Promi
     // Single-use artefacts are a per-run ledger: what was consumed in this run
     // says nothing about any other run (#69).
     const artefacts = new Artefacts()
-    const target = profile.target === undefined ? undefined : targetContext(profile.target)
+    const target = profile.target === undefined ? undefined : targetContext(profile.target, fixtureValues)
     const reaching = profile.client === undefined ? undefined : clientContext(profile.client)
     // The flow types the code the profile's seeded secret generates; the secret
     // itself never crosses into the plan (#64).
@@ -960,6 +962,7 @@ async function runSide(job: Job, opts: SideOpts = {}, side?: SideContext): Promi
       ...(reaching === undefined ? {} : { client: reaching }),
       ...(commands === undefined ? {} : { commands }),
       totp,
+      problems,
       ...(password === undefined ? {} : { password }),
       ...(httpCredential === undefined ? {} : { httpCredential }),
       mcp: profile.mcp,
@@ -980,6 +983,7 @@ async function runSide(job: Job, opts: SideOpts = {}, side?: SideContext): Promi
     const stackEgress = egress.summary()
     await persistQuarantine(policy)
     await writeCacheHits(job.evidenceDir, cache?.hits ?? [])
+    await sweepLoginValues(job, rules, fixtureValues)
     await releaseClient()
     // The judge is the verdict decision. A target run records what its
     // browser reached, and a host the profile does not declare refuses the run.
@@ -1230,9 +1234,12 @@ async function runSeveralProfiles(
     }
   }
   const rules: RedactionRule[] = [...BUILTIN_REDACTION_RULES]
+  const logins = new Map<string, ReturnType<typeof executionLogin>>()
   for (const entry of planned) {
-    const login = entry.profile?.app?.login
-    rules.push(...redactionRules(entry.profile?.redact), ...valueRules(loginSecrets(login)))
+    if (entry.profile === undefined) continue
+    const resolved = executionLogin(entry.profile)
+    logins.set(entry.group.name, resolved)
+    rules.push(...profileRules(entry.profile), ...valueRules(resolved.values))
   }
   rules.push(...(side?.extraRules ?? []))
   // A caller-carried isolation belongs to a single-profile run: one isolation
@@ -1305,7 +1312,7 @@ async function runSeveralProfiles(
       const outcome: ProfileGroupOutcome =
         entry.refusal !== undefined
           ? { criteria: entry.group.criteria.map((criterion) => ({ id: criterion.id, outcome: 'unverified' as const, reason: entry.refusal! })), verdict: 'refused' }
-          : await runProfileGroup(job, entry.group, entry.profile!, rules, masks, opts, cleanups, execution, policy, side)
+          : await runProfileGroup(job, entry.group, entry.profile!, logins.get(entry.group.name)!, rules, masks, opts, cleanups, execution, policy, side)
       criteria.push(...outcome.criteria)
       profiles.push({
         name: entry.group.name,
@@ -1338,6 +1345,7 @@ async function runSeveralProfiles(
   const judged = judgeRun({ base: [], head: toSideResults({ criteria }), egressVerdict: egressRefused ? 'refused' : 'allowed' }).verdict
   const verdict = egressBlocked && judged === 'passed' ? 'blocked' : judged
   await writeCacheHits(job.evidenceDir, cacheHits)
+  await sweepLoginValues(job, rules, [...logins.values()].flatMap(entry => entry.values))
   const finished = await finishRun(job, { schemaVersion: RESULT_SCHEMA_VERSION, verdict, criteria, startedAt, profiles, ...selectedCompanions(opts, side) }, rules, undefined, execution, opts.host)
   await feedIfOptedIn(opts, job, finished.result)
   return { result: finished.result, ...(isolations.length > 0 ? { isolations } : {}) }
@@ -1383,6 +1391,7 @@ async function runProfileGroup(
   job: SeveralProfilesJob,
   group: JobProfileGroup,
   profile: QaProfile,
+  { login, problems, values: fixtureValues }: ReturnType<typeof executionLogin>,
   rules: RedactionRule[],
   masks: string[],
   opts: BootOpts & {
@@ -1459,7 +1468,6 @@ async function runProfileGroup(
   // This app's cache (#47): per group, as the isolation and the artefact
   // ledger are, so one app's cached results are never served to another's.
   const cache = await openRunCache(job, group.criteria, profile, opts.cacheDir, policy.attempts)
-  const login = profile.app?.login
   const bootedProfile =
     isolation === undefined || profile.app === undefined
       ? profile
@@ -1494,7 +1502,7 @@ async function runProfileGroup(
     // Single-use artefacts are a per-run ledger; per app, the ledger starts
     // empty, so one app's checks cannot spend another app's artefacts (#69).
     const artefacts = new Artefacts()
-    const target = profile.target === undefined ? undefined : targetContext(profile.target)
+    const target = profile.target === undefined ? undefined : targetContext(profile.target, fixtureValues)
     const totp =
       login?.totp === undefined ? undefined : { ...login.totp, ...(login.backupCode === undefined ? {} : { backupCode: login.backupCode.value }) }
     const password = login?.account?.password
@@ -1511,6 +1519,7 @@ async function runProfileGroup(
       target,
       ...(commands === undefined ? {} : { commands }),
       totp,
+      problems,
       ...(password === undefined ? {} : { password }),
       ...(httpCredential === undefined ? {} : { httpCredential }),
       mcp: profile.mcp,
@@ -1584,6 +1593,7 @@ interface FlowContext {
   /** How a run contains a named command (#224); absent when nothing is contained. */
   commands?: CommandCellContext
   totp?: FlowTotpConfig
+  problems?: FixtureProblems
   /** The login role's password, from the profile's fixture (#488). */
   password?: string
   /** The login role's API credential, from the profile's fixture (#492): what an http check that asks for it carries. */
@@ -2865,6 +2875,14 @@ function exists(path: string): Promise<boolean> {
   return lstat(path).then(() => true, () => false)
 }
 
+/** A later check can repeat an earlier sign-in code, even across workers or profiles. */
+async function sweepLoginValues(job: Job, rules: RedactionRule[], values: string[]): Promise<void> {
+  if (!values.length) return
+  const sweep = valueRules([...new Set(values)])
+  rules.push(...sweep)
+  if (await exists(job.evidenceDir)) await redactEvidenceDir(job.evidenceDir, sweep)
+}
+
 async function finishRun(
   job: Job,
   result: RunResult,
@@ -2923,7 +2941,7 @@ interface RunCacheContext {
 async function openRunCache(job: Job, criteria: JobCriterion[], profile: QaProfile, cacheDir: string | undefined, flakeAttempts = 1): Promise<RunCacheContext | undefined> {
   // A deployment can be reseeded at any time. The checkout cache knows
   // neither its observed dataset nor when it was last reset.
-  if (cacheDir === undefined || profile.target?.revision || profile.target?.dataset) return undefined
+  if (cacheDir === undefined || profile.target?.login || profile.target?.revision || profile.target?.dataset) return undefined
   const [baseSha, headSha] = await Promise.all([resolveRefSha(job.repoPath, job.baseRef), resolveRefSha(job.repoPath, job.headRef)])
   if (baseSha === undefined || headSha === undefined) {
     console.error(`caching skipped: ${job.repoPath} at ${JSON.stringify(baseSha === undefined ? job.baseRef : job.headRef)} could not be resolved to a revision, so the run executes uncached`)
@@ -2989,6 +3007,9 @@ async function runCriterion(
       outcome: 'unverified',
       reason: criterion.unrunnable ?? NO_CHECKS_REASON,
     }
+
+  const missing = flow.problems && fixtureProblem(checks, flow.problems)
+  if (missing) return { id: criterion.id, outcome: 'unverified', reason: missing }
 
   // A criterion one of whose checks is quarantined never runs (#50): a
   // quarantined check cannot decide, so the criterion reports unverified
@@ -3976,7 +3997,9 @@ async function runFlowCheckJob(
       signal: giveUp.signal,
       actions: target === undefined ? check.actions ?? [] : (check.actions ?? []).map((action) => onTarget(action, target.url)),
       page: started.page,
-      trace: started.trace,
+      // Raw traces can include filled values. A target sign-in keeps the swept log instead.
+      trace: target && check.actions?.some(a => ['password', 'totp', 'backupCode'].includes(a.action)) ? undefined : started.trace,
+      loginTarget: target?.url,
       outDir: join(evidenceDir, checkDir),
       tracesDir: join(tracesRoot ?? resolve(evidenceDir, '..', 'traces'), checkDir),
       redactLog: (text) => {
@@ -4083,6 +4106,7 @@ async function runFlowCheckJob(
   try {
     driven = await drive()
   } finally {
+    target?.loginValues?.push(...generatedCodes.slice(mailArtefacts.length))
     await started.dispose()
   }
   // The application's own console output (#72), read once the session is
@@ -4301,9 +4325,9 @@ async function runToolCheckJob(
   return { status: passed ? 'passed' : 'failed', ...(reason === undefined ? {} : { reason }), evidence: [`${checkDir}/tool.json`] }
 }
 
-function targetContext(target: ProfileTarget): FlowTargetContext {
+function targetContext(target: ProfileTarget, loginValues?: string[]): FlowTargetContext {
   // The target's own host is always reachable; target.hosts names the rest.
-  return { url: target.url, hosts: [new URL(target.url).hostname, ...target.hosts], undeclared: [] }
+  return { url: target.url, hosts: [new URL(target.url).hostname, ...target.hosts], undeclared: [], ...(target.login ? { loginValues } : {}) }
 }
 
 /**
@@ -4590,7 +4614,12 @@ function killCheck(child: { pid?: number; kill(signal?: NodeJS.Signals): boolean
  * step there (#91): pull request code never inherits a host's tokens.
  */
 function checkEnvironment(env: JobCommandCheck['env'], execution: ExecutionKind | undefined): Record<string, string> | undefined {
-  if (execution !== 'native' && env === undefined) return undefined
+  if (execution !== 'native' && env === undefined) {
+    const keys = Object.keys(process.env)
+    const fixture = (key: string) => key.startsWith('QARE_FIXTURE_') || key === 'QARE_TARGET_FIXTURES'
+    if (!keys.some(fixture)) return undefined
+    return Object.fromEntries(keys.filter(key => !fixture(key)).map(key => [key, process.env[key]!]))
+  }
   return {
     PATH: process.env.PATH ?? '/usr/bin:/bin',
     HOME: process.env.HOME ?? '',

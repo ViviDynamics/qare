@@ -64,6 +64,8 @@ export type {
   ProfileCompanion,
   ProfileLogin,
   ProfileLoginAccount,
+  TargetLogin,
+  FixtureReference,
   ProfileTarget,
   ProfileTargets,
   TargetMarkerSource,
