@@ -1,0 +1,101 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-30T05:46:51.461Z",
+  "runId": "pr-615",
+  "startedAt": "2026-12-30T05:43:08.371Z",
+  "finishedAt": "2026-12-30T05:44:50.445Z",
+  "wallMs": 102074,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-e2c725481f955a39",
+        "outcome": "unverified",
+        "reason": "verifier: The evidence runs only in-process unit tests of `createCatcher` and `catcherSource` in packages/core/test/sms-source.test.ts. Nothing in the saved evidence shows the SMS catcher service running as a container in the Compose stack, accepting a send over HTTP there, or listing messages from it. The criterion says the stub is a service in the stack, and the stack boot (`scripts/sms-boot.mjs`, the CI Compose job) is not among the criterion's evidence files."
+      },
+      {
+        "id": "c-ebf3f0375e1b7a9c",
+        "outcome": "unverified",
+        "reason": "verifier: The three cited checks are unit tests of the SMS catcher adapter and of one isolated run, and they do not show the run-level criterion. Checks 0 and 1 exercise the catcher and adapter directly, with the candidate number forced to the same value. Check 2 runs an isolated boot whose profile range is a single number (first equals last), so it never shows a run drawing from a multi-number range. None of the cited files shows two concurrent runs being given different numbers through runJob, or each run reading only its own messages end to end. The browser trial that would show this, scripts/sms-browser.mjs, is not among the evidence files. The stdout and command records show only test names and pass status, not assertion bodies."
+      },
+      {
+        "id": "c-f09c01930c9d8ce2",
+        "outcome": "unverified",
+        "reason": "verifier: The selected tests show a text check that matches its body, exposes link and code, and enforces singleUse and plan-time ordering. They do not show the check waiting for a message that arrives after it starts. In the passing test, the text is sent during an earlier flow action, so the first poll already finds it. The only wait exercised is a timeout with no message, which shows the deadline but not a message arriving during the wait."
+      },
+      {
+        "id": "c-97aaf536b2842606",
+        "outcome": "unverified",
+        "reason": "verifier: The evidence only partly shows the criterion. Check 0 is a mail suite (mail-missing-code) whose nested mail check found no code. It never types a code in a flow, so it shows nothing about a flow typing a code or about sweeping one. Checks 1 and 2 are unit tests in sms-run.test.ts that drive a fake FlowPage, not a browser. Their assertions cover only the fixture values (the code, unique-token, other-token, ORANGE, private-source-detail) and the withheld final.png for two flows. The text files do not show that every code and link in any message is swept, or that screenshots are withheld on every page that carries a code. The real-browser sign-in run (scripts/sms-boot.mjs) is not among the evidence files."
+      },
+      {
+        "id": "c-36e6a153fb32adb8",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-968a89c4eefe867c",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-ccae8b5bb27f65bb",
+        "outcome": "unverified",
+        "reason": "verifier: The evidence does not show the criterion's full claim. Check 0 runs the example app test and the plan test in sms-example.test.ts. The plan test only greps ci.yml for command strings, so it never runs the CI job. Check 1 runs only the catcher reservation test in sms-source.test.ts, which covers the catcher adapter, not the example app or the CI job. No evidence file shows the Chromium sign-in job (sms-browser.mjs or sms-boot.mjs) being executed, so the CI job's proof of the path is missing."
+      },
+      {
+        "id": "c-099be56738007994",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it (outside a pull request's reach: deployment): The criterion is about reading a real SMS provider on a deployed environment. Only a deployed environment could show that, and this pull request run has none. The profile's refusal of a provider source and of sms on a deployed target is configuration text, which the plan does not check."
+      }
+    ],
+    "counts": {
+      "unverified": 6,
+      "proven": 2
+    }
+  },
+  "qareVersion": "2026.12.77",
+  "model": {
+    "plan": {
+      "inputTokens": 691332,
+      "outputTokens": 17439
+    },
+    "judge": {
+      "inputTokens": 921276,
+      "outputTokens": 17658
+    }
+  },
+  "context": {
+    "pr": 615
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-30T05:29:23Z",
+      "completedAt": "2026-12-30T05:37:59Z",
+      "wallMs": 516000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-30T05:38:06Z",
+      "completedAt": "2026-12-30T05:38:33Z",
+      "wallMs": 27000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-30T05:38:51Z",
+      "completedAt": "2026-12-30T05:41:23Z",
+      "wallMs": 152000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-30T05:41:30Z",
+      "completedAt": "2026-12-30T05:45:04Z",
+      "wallMs": 214000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-30T05:45:10Z",
+      "completedAt": "2026-12-30T05:46:53Z",
+      "wallMs": 103000
+    }
+  ]
+}
