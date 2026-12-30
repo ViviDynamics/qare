@@ -387,6 +387,18 @@ export function redactAdvisory(advisory: RunAdvisory, rules: readonly RedactionR
   }
 }
 
+// Preserve service and profile ids as elsewhere in a result. An edited image
+// reference or digest would name a different build, so mask the entire field.
+function redactCompanions(rows: NonNullable<RunResult['companions']>, rules: readonly RedactionRule[]) {
+  return rows.map((row) => {
+    const swept = { ...row }
+    for (const field of ['repository', 'revision', 'image', 'digest'] as const)
+      if (redactText(row[field], rules) !== row[field]) swept[field] = REDACTED
+    if (swept.revision === REDACTED) swept.image = REDACTED
+    return swept
+  })
+}
+
 // A URL can carry userinfo or a query. Marker values come from the app
 // and the job. Preserve structural fields, including comparison and the flag.
 function redactTarget(target: RunTarget, rules: readonly RedactionRule[]): RunTarget {
@@ -455,6 +467,7 @@ export function redactResult(result: RunResult, rules: readonly RedactionRule[] 
       : { profiles: result.profiles.map((profile) => (profile.egress === undefined ? profile : { ...profile, egress: redactEgress(profile.egress, rules) })) }),
     // What the advisory review reported is model text about the page (#150).
     ...(result.advisory === undefined ? {} : { advisory: redactAdvisory(result.advisory, rules) }),
+    ...(result.companions === undefined ? {} : { companions: redactCompanions(result.companions, rules) }),
     ...(result.target === undefined ? {} : { target: redactTarget(result.target, rules) }),
     // Why a base side did not run quotes what stopped it (#147), and a stack
     // that did not come up quotes its services' logs (#407).
@@ -585,7 +598,7 @@ async function redactFile(
 // The raw document is redacted rather than the parsed result, so a field the
 // parser does not know survives the rewrite.
 function redactResultText(text: string, name: string, rules: readonly RedactionRule[]): string {
-  let raw: { criteria: Array<Record<string, unknown>>; target?: RunTarget }
+  let raw: { criteria: Array<Record<string, unknown>>; target?: RunTarget; companions?: RunResult['companions'] }
   try {
     loadResult(text)
     raw = JSON.parse(text) as typeof raw
@@ -599,6 +612,11 @@ function redactResultText(text: string, name: string, rules: readonly RedactionR
     const swept = redactTarget(raw.target, rules)
     changed = JSON.stringify(swept) !== JSON.stringify(raw.target)
     raw.target = swept
+  }
+  if (raw.companions !== undefined) {
+    const swept = redactCompanions(raw.companions, rules)
+    if (JSON.stringify(swept) !== JSON.stringify(raw.companions)) changed = true
+    raw.companions = swept
   }
   for (const criterion of raw.criteria) {
     if (typeof criterion.reason === 'string') {

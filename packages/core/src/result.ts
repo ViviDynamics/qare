@@ -1,3 +1,5 @@
+import { COMMIT, DIGEST, type CompanionImage } from './companions.js'
+import { imageRef } from './vm-images.js'
 import type { A11yCounts } from './a11y.js'
 import { ADVISORY_CATEGORIES, ADVISORY_SEVERITIES, type AdvisoryFinding, type RunAdvisory } from './advisory.js'
 import type { RunEnvironment, RunImage } from './environment.js'
@@ -295,6 +297,7 @@ export interface RunResult {
   job?: { id: string }
   waived?: Array<{ criterionId: string; by: string }>
   target?: RunTarget
+  companions?: CompanionImage[]
   /** The build the run launched, when its profile names a client (#72). */
   client?: RunClient
   /** The base side this run compared the head against (#147); absent on a one-sided run. */
@@ -477,6 +480,7 @@ export function parseResult(input: unknown): RunResult {
     ...(job === undefined ? {} : { job }),
     ...(waived === undefined ? {} : { waived }),
     ...(target === undefined ? {} : { target }),
+    ...(input.companions === undefined ? {} : { companions: parseCompanionRecords(input.companions) }),
     ...(client === undefined ? {} : { client }),
     ...(base === undefined ? {} : { base }),
     ...(environment === undefined ? {} : { environment }),
@@ -854,6 +858,29 @@ function parseProfiles(value: unknown): RunProfileSummary[] | undefined {
       ),
       ...(profile === undefined ? {} : { profile }),
     }
+  })
+}
+
+function parseCompanionRecords(value: unknown): CompanionImage[] {
+  if (!Array.isArray(value) || !value.length) fail('companions', 'expected a nonempty list')
+  const seen = new Set<string>()
+  return value.map((row: unknown, i) => {
+    const at = `companions[${i}]`
+    if (!isRecord(row)) fail(at, 'expected a companion image')
+    const { side, profile, service, repository, revision, image, digest, pullRequest } = row
+    if ((side !== 'head' && side !== 'base') ||
+        (profile !== undefined && (typeof profile !== 'string' || !/^[\w.-]+$/.test(profile))) ||
+        typeof service !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(service) ||
+        typeof repository !== 'string' || (repository !== '[redacted]' && !/^[\w-]+\/[\w.-]+$/.test(repository)) ||
+        typeof revision !== 'string' || (revision !== '[redacted]' && !COMMIT.test(revision)) ||
+        typeof digest !== 'string' || (digest !== '[redacted]' && !DIGEST.test(digest)) ||
+        typeof image !== 'string' || (image !== '[redacted]' && (!imageRef(image) || (revision !== '[redacted]' && !image.slice(image.lastIndexOf(':') + 1).includes(revision)))) ||
+        (pullRequest !== undefined && (side !== 'head' || typeof pullRequest !== 'number' || !Number.isSafeInteger(pullRequest) || pullRequest < 1)))
+      fail(at, 'expected a side, service, repository, commit, image and digest')
+    const key = `${side}/${profile ?? ''}/${service}`
+    if (seen.has(key)) fail(at, 'duplicate companion service')
+    seen.add(key)
+    return { side, service, repository, revision, image, digest, ...(profile === undefined ? {} : { profile }), ...(pullRequest === undefined ? {} : { pullRequest }) }
   })
 }
 

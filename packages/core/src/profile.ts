@@ -69,6 +69,8 @@ export function loginSecrets(login: ProfileLogin | undefined): string[] {
 
 /** A boot from the repository's own compose file: the service that is the app. */
 export interface ComposeBoot {
+  /** Runtime only. The resolver supplies immutable references, never profile input. */
+  companions?: Record<string, string>
   compose: string
   service: string
   build?: { timeout: string }

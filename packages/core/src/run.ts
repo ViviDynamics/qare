@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { companionImages, companionRequests, pinnedImage, type CompanionImage, type ResolveCompanion } from './companions.js'
 import { checkDeployment } from './deployment.js'
 import { checkPrTemplate } from './pr-template.js'
 import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises'
@@ -439,6 +440,7 @@ function containmentOf(
  * published, and output from the app under test can carry its secrets.
  */
 export type RunJobOpts = BootOpts & {
+  resolveCompanion?: ResolveCompanion
   ledgerFeed?: { dir: string }
   readMail?: ReadMail
   /** How a declared mail source becomes an adapter (#65); the adapter its kind names by default. */
@@ -489,7 +491,7 @@ export type RunJobOpts = BootOpts & {
   }
 }
 
-type SideOpts = Omit<RunJobOpts, 'base'>
+type SideOpts = Omit<RunJobOpts, 'base'> & { companionPins?: CompanionImage[] }
 
 export interface RunJobOutcome {
   result: RunResult
@@ -525,11 +527,7 @@ export async function runJob(job: Job, opts: RunJobOpts = {}): Promise<RunJobOut
   // no base checkout, no build, no install and no boot happens on a host
   // the run then turns out not to be able to use.
   const placed = await placeRun(job, asked)
-  const outcome = 'refused' in placed
-    ? placed.refused
-    : request === undefined || !(await hasSecondSide(job))
-      ? await runSide(job, placed.opts)
-      : await runBothSides(job, placed.opts, request)
+  const outcome = 'refused' in placed ? placed.refused : await runPlaced(job, placed.opts, request)
   if (runnerSafety !== undefined && outcome.result.environment !== undefined) {
     outcome.result.environment.runnerSafety = runnerSafety
     await writeFile(join(job.evidenceDir, 'result.json'), `${JSON.stringify(outcome.result, null, 2)}\n`)
@@ -537,8 +535,29 @@ export async function runJob(job: Job, opts: RunJobOpts = {}): Promise<RunJobOut
   return outcome
 }
 
+async function runPlaced(job: Job, opts: SideOpts, request?: BaseSideRequest): Promise<RunJobOutcome> {
+  const both = request !== undefined && await hasSecondSide(job)
+  const profiles = await headProfilesOf(job)
+  try {
+    const needed = companionRequests(profiles, job.pairs, both)
+    if (needed.length) {
+      opts.companionPins = await companionImages(needed, opts)
+      // A cache keyed only on this checkout cannot cover the other repositories.
+      delete opts.cacheDir
+    }
+  } catch (error) {
+    return { result: await refuseWholeRun(job, 'blocked', error instanceof Error ? error.message : 'could not prepare companion services') }
+  }
+  return both ? runBothSides(job, opts, request, profiles) : runSide(job, opts)
+}
+
+function selectedCompanions(opts: SideOpts, side?: SideContext): Pick<RunResult, 'companions'> {
+  const companions = opts.companionPins?.filter((pin) => pin.side === (side?.name ?? 'head'))
+  return companions?.length ? { companions } : {}
+}
+
 /** What a result says about the profile it ran under: the target or the build, and what the profile required of the host. */
-type ProfileNote = Pick<RunResult, 'target' | 'client' | 'requirements'>
+type ProfileNote = Pick<RunResult, 'companions' | 'target' | 'client' | 'requirements'>
 
 function profileNote(profile: QaProfile): ProfileNote {
   const requirements = requirementsOf(profile)
@@ -673,7 +692,7 @@ async function runSide(job: Job, opts: SideOpts = {}, side?: SideContext): Promi
   if ('profiles' in job) return runSeveralProfiles(job, opts, execution, startedAt, side)
   let profile: QaProfile
   try {
-    profile = atBaseTree(await resolveProfileRef(job.repoPath, job.profile, job.targetName), side, '')
+    profile = atBaseTree(await resolveProfileRef(job.repoPath, job.profile, job.targetName), side, '', opts.companionPins)
   } catch (error) {
     if (error instanceof TargetSelectionError)
       return refuseRun(job, opts, BUILTIN_REDACTION_RULES, `refused: ${error.message}`, undefined, undefined, execution, startedAt)
@@ -750,7 +769,7 @@ async function runSide(job: Job, opts: SideOpts = {}, side?: SideContext): Promi
     ...(isolation?.port === undefined ? {} : { appPort: String(isolation.port) }),
     ...(profile.mail?.domain === undefined ? {} : { mailDomain: profile.mail.domain }),
   })
-  const targetNote: ProfileNote = profileNote(profile)
+  const targetNote: ProfileNote = { ...profileNote(profile), ...selectedCompanions(opts, side) }
   // The seeded second-factor secret and any backup code never reach the
   // evidence either: they sweep alongside the profile's own rules (#64).
   // The rules are built before the plan is validated, so a refusal that
@@ -1156,20 +1175,7 @@ interface ProfileGroupOutcome {
 
 async function runSeveralProfiles(
   job: SeveralProfilesJob,
-  opts: BootOpts & {
-    ledgerFeed?: { dir: string }
-    readMail?: ReadMail
-    mailSource?: MailSourceFactory
-    flowSession?: FlowSessionFactory
-    visualSession?: VisualSessionFactory
-    flowDriver?: FlowDriverCapabilities
-    /** How many times a failing check repeats before it is judged (#50). */
-    flakeAttempts?: number
-    /** Where the run's quarantine store lives; the ledger directory in the pipeline (#50). */
-    quarantineDir?: string
-    /** The host the run is held to (#76); the machine it is on by default. */
-    host?: HostProbes
-  },
+  opts: SideOpts,
   execution: ExecutionKind = detectExecution(),
   startedAt: string = new Date().toISOString(),
   side?: SideContext,
@@ -1182,7 +1188,7 @@ async function runSeveralProfiles(
   const planned: Array<{ group: JobProfileGroup; profile?: QaProfile; refusal?: string; requirements?: Requirements }> = []
   for (const group of groups) {
     try {
-      const profile = atBaseTree(await resolveProfileRef(job.repoPath, group.profile, job.targetName), side, group.name)
+      const profile = atBaseTree(await resolveProfileRef(job.repoPath, group.profile, job.targetName), side, group.name, opts.companionPins)
       // The driver mapping is preflighted before anything runs (#94): an
       // action the mapping does not bind refuses this app's group here,
       // wherever the plan came from, so no group runs while a later one's
@@ -1332,7 +1338,7 @@ async function runSeveralProfiles(
   const judged = judgeRun({ base: [], head: toSideResults({ criteria }), egressVerdict: egressRefused ? 'refused' : 'allowed' }).verdict
   const verdict = egressBlocked && judged === 'passed' ? 'blocked' : judged
   await writeCacheHits(job.evidenceDir, cacheHits)
-  const finished = await finishRun(job, { schemaVersion: RESULT_SCHEMA_VERSION, verdict, criteria, startedAt, profiles }, rules, undefined, execution, opts.host)
+  const finished = await finishRun(job, { schemaVersion: RESULT_SCHEMA_VERSION, verdict, criteria, startedAt, profiles, ...selectedCompanions(opts, side) }, rules, undefined, execution, opts.host)
   await feedIfOptedIn(opts, job, finished.result)
   return { result: finished.result, ...(isolations.length > 0 ? { isolations } : {}) }
 }
@@ -1997,7 +2003,13 @@ async function hasSecondSide(job: Job): Promise<boolean> {
  * there. A prebuilt image the head's profile named, shown to be the base
  * commit's, runs in place of the build (#381).
  */
-function atBaseTree(profile: QaProfile, side: SideContext | undefined, key: string): QaProfile {
+function atBaseTree(profile: QaProfile, side: SideContext | undefined, key: string, pins?: CompanionImage[]): QaProfile {
+  const matches = pins?.filter((pin) => pin.side === (side?.name ?? 'head') && (pin.profile ?? '') === key)
+  if (matches?.length) {
+    if (!profile.app || isCommandBoot(profile.app.boot)) throw new Error('companion services require a Compose application on both sides')
+    const companions = Object.fromEntries(matches.map((pin) => [pin.service, pinnedImage(pin)]))
+    profile = { ...profile, app: { ...profile.app, boot: { ...profile.app.boot, companions } } }
+  }
   if (side?.composePath === undefined || profile.app === undefined) return profile
   const prebuilt = side.baseImages?.get(key)
   const image = prebuilt === undefined ? {} : { prebuilt }
@@ -2375,9 +2387,8 @@ async function runBaseSide(
  * head failures are regressions, so nothing the base does can turn a
  * criterion green, and what was not run there is "not compared".
  */
-async function runBothSides(job: Job, opts: SideOpts, request: BaseSideRequest): Promise<RunJobOutcome> {
+async function runBothSides(job: Job, opts: SideOpts, request: BaseSideRequest, profiles: HeadProfile[]): Promise<RunJobOutcome> {
   const startedAt = new Date().toISOString()
-  const profiles = await headProfilesOf(job)
   const headRules = profiles.flatMap(({ profile }) => [
     ...redactionRules(profile.redact),
     ...valueRules(loginSecrets(profile.app?.login)),
@@ -2499,6 +2510,7 @@ function compareSides(job: Job, head: RunResult, base: BaseSideOutcome, startedA
   return {
     ...head,
     ...client,
+    ...(base.status === 'executed' && base.result.companions ? { companions: [...base.result.companions, ...(head.companions ?? [])] } : {}),
     verdict: stackEgressVerdict(baseEgress) === 'refused' ? mergeVerdicts([head.verdict, 'refused']) : head.verdict,
     criteria: criteria.map((criterion) => {
       if (criterion.outcome !== 'failed') return criterion
@@ -2527,7 +2539,8 @@ export async function refuseWholeRun(job: Job, verdict: 'refused' | 'blocked', r
   if ('profiles' in job) {
     const criteria = job.profiles.flatMap((group) => group.criteria.map((criterion) => ({ id: criterion.id, outcome: 'unverified' as const, reason })))
     const profiles = job.profiles.map((group) => ({ name: group.name, verdict, criteria: group.criteria.map((criterion) => criterion.id), profile: group.profile }))
-    finished = await finishRun(job, { schemaVersion: RESULT_SCHEMA_VERSION, verdict, criteria, startedAt, profiles }, BUILTIN_REDACTION_RULES, undefined, execution)
+    const rules = [...BUILTIN_REDACTION_RULES, ...(await headProfilesOf(job)).flatMap(({ profile }) => profileRules(profile))]
+    finished = await finishRun(job, { schemaVersion: RESULT_SCHEMA_VERSION, verdict, criteria, startedAt, profiles }, rules, undefined, execution)
   } else {
     const profile = await readable(job.profile)
     const criteria = job.criteria.map((criterion) => ({ id: criterion.id, outcome: 'unverified' as const, reason }))

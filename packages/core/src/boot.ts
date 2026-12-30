@@ -411,7 +411,14 @@ export function baseImageOverrideFile(project: string): string {
  * doubled so compose interpolates nothing.
  */
 export function baseImageOverride(service: string, image: string): string {
-  return `services:\n  ${JSON.stringify(composeLiteral(service))}:\n    image: ${JSON.stringify(composeLiteral(image))}\n    pull_policy: never\n    build: !reset null\n`
+  return imageOverrides(new Map([[service, image]]))
+}
+
+function imageOverrides(images: Map<string, string>): string {
+  let yaml = 'services:\n'
+  for (const [service, image] of images)
+    yaml += `  ${JSON.stringify(composeLiteral(service))}:\n    image: ${JSON.stringify(composeLiteral(image))}\n    pull_policy: never\n    build: !reset null\n`
+  return yaml
 }
 
 /** Where a build cache is read from and written to (#381): one directory per service under each. */
@@ -529,9 +536,11 @@ function composeFiles(app: ComposeApp): string[] {
  */
 async function composeAppOf(app: ProfileApp, root: string, isolation: RunIsolation): Promise<ComposeApp> {
   if (!isCommandBoot(app.boot)) {
-    if (app.boot.prebuilt === undefined) return app as ComposeApp
+    const images = new Map(Object.entries(app.boot.companions ?? {}))
+    if (app.boot.prebuilt !== undefined) images.set(app.boot.service, app.boot.prebuilt)
+    if (!images.size) return app as ComposeApp
     const override = baseImageOverrideFile(isolation.project)
-    await writeFile(override, baseImageOverride(app.boot.service, app.boot.prebuilt), { mode: 0o600 })
+    await writeFile(override, imageOverrides(images), { mode: 0o600 })
     return { ...(app as ComposeApp), overrides: [override] }
   }
   const file = commandBootFile(isolation.project)
@@ -1259,6 +1268,15 @@ export async function bootApp(profile: QaProfile, opts: BootOpts = {}): Promise<
   const env = composeEnv(isolation)
   // A command boot is written to a compose project of its own (#379), and
   // from here on it is booted as any compose boot is.
+  const boot = profile.app.boot
+  if (!isCommandBoot(boot) && (profile.companions?.length || boot.companions)) {
+    const config = await composeConfigOf(profile.app as ComposeApp, runCompose, isolation, env) as { services?: Record<string, unknown> } | undefined
+    const names = new Set([...Object.keys(boot.companions ?? {}), ...(profile.companions ?? []).map((spec) => spec.service)])
+    for (const service of names) {
+      if (service === boot.service || !Object.hasOwn(boot.companions ?? {}, service) || !Object.hasOwn(config?.services ?? {}, service))
+        return { kind: 'blocked', reason: `companion ${service} needs a pinned image and a distinct service in the Compose file`, logs: '', isolation }
+    }
+  }
   let app: ComposeApp
   try {
     app = await composeAppOf(profile.app, opts.root ?? process.cwd(), isolation)

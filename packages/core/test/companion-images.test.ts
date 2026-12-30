@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { companionImages, githubCommit, resolveReferences, type CompanionRequest } from '../src/companions.js'
+import { companionRequests, companionImages, githubCommit, resolveReferences, type CompanionRequest } from '../src/companions.js'
 import type { RunDocker } from '../src/base-image.js'
 
 const first = 'a'.repeat(40)
@@ -16,6 +16,17 @@ const runWith = (calls: string[][], label = first): RunDocker => async (args) =>
     Config: { Labels: { 'org.opencontainers.image.revision': label } },
   }]) }
 }
+
+test('a pair is scoped to its named profile and never changes another app using the same service', () => {
+  const { service, repository, revision, image } = api
+  const profile = { companions: [{ service, repository, revision, image }] }
+  const profiles = ['left', 'right'].map((key) => ({ key, profile }))
+  const requests = companionRequests(profiles, { 'right/api': 27 }, true)
+  expect(requests.map((r) => [r.profile, r.side, r.pullRequest])).toEqual([
+    ['left', 'base', undefined], ['left', 'head', undefined], ['right', 'base', undefined], ['right', 'head', 27],
+  ])
+  expect(() => companionRequests(profiles, { api: 27 }, true)).toThrow(/no companion/)
+})
 
 test('default companions resolve and pull once even when a branch could move between sides', async () => {
   let count = 0

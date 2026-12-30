@@ -1,10 +1,27 @@
 import { defaultRunDocker, type RunDocker } from './base-image.js'
-import { parseCompanions, type ProfileCompanion } from './profile.js'
+import { parseCompanions, type ProfileCompanion, type QaProfile } from './profile.js'
 
 export interface CompanionRequest extends ProfileCompanion {
   side: 'base' | 'head'
   profile?: string
   pullRequest?: number
+}
+
+/** The head declarations own both sides. A job can select only a PR number, never an image. */
+export function companionRequests(profiles: Array<{ key: string; profile: Pick<QaProfile, 'companions' | 'base'> }>, pairs: Record<string, number> | undefined, both: boolean): CompanionRequest[] {
+  const unmatched = new Set(Object.keys(pairs ?? {}))
+  const requests: CompanionRequest[] = []
+  for (const { key, profile } of profiles) {
+    for (const spec of profile.companions ?? []) {
+      const name = key ? `${key}/${spec.service}` : spec.service
+      const pullRequest = unmatched.delete(name) ? pairs?.[name] : undefined
+      const declared = key ? { ...spec, profile: key } : spec
+      if (both && profile.base?.criteria !== 'none') requests.push({ ...declared, side: 'base' })
+      requests.push({ ...declared, side: 'head', ...(pullRequest === undefined ? {} : { pullRequest }) })
+    }
+  }
+  if (unmatched.size) throw new Error(`no companion declared for ${[...unmatched].join(', ')}`)
+  return requests
 }
 
 /** A commit and the rendered tag, then the immutable identity observed at pull time. */
