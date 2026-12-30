@@ -248,3 +248,22 @@ test('marker evidence accepts later redaction without losing strict result loadi
   expect(saved.target.revisionChecked).toBe(true)
   expect(JSON.stringify(saved)).not.toMatch(/tenant-4|build-9/)
 })
+
+test('rollout retries inside a short health timeout even with the default poll interval', async (t) => {
+  const app = await deployment(t, (res, visit) => res.end(JSON.stringify({ commit: visit === 1 ? 'old' : 'new' })))
+  const job = deployed(app, { revision, health: { ...health, timeout: '400ms' } })
+  expect((await runJob(job)).result.verdict).toBe('passed')
+  expect(app.requests).toEqual([up, version, version, site])
+})
+
+test('marker evidence keeps quoted identifiers redacted in a blocked reason and comment', async (t) => {
+  const marker = 'seed"internal'
+  const app = await deployment(t, (res) => res.end(JSON.stringify({ commit: marker })))
+  const job = deployed(app, { revision, health: { ...health, timeout: '160ms' } },
+    {}, { redact: { values: [marker] } })
+  const { result } = await runJob(job, poll)
+  expect(result.verdict).toBe('blocked')
+  const saved = await evidence(app)
+  expect(JSON.stringify(saved)).not.toContain('internal')
+  expect(saved.comment).not.toContain('Checked against the running target')
+})

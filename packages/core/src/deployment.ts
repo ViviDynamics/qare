@@ -40,7 +40,7 @@ async function readMarkers(url: string, sources: Map<keyof Observed, TargetMarke
 }
 
 /** Health has succeeded. Both assertions must hold in the same poll before any criterion runs. */
-export async function checkDeployment(target: ProfileTarget, job: SingleProfileJob, intervalMs = 500): Promise<{ markers: Markers; problem?: string }> {
+export async function checkDeployment(target: ProfileTarget, job: SingleProfileJob, intervalMs?: number): Promise<{ markers: Markers; problem?: string }> {
   const oneOff = job.baseRef === 'none' && job.headRef === 'as running'
   if (target.revision && !isTargetMarker(job.headRef))
     return { markers: {}, problem: 'the job head is not a valid deployment revision' }
@@ -49,7 +49,7 @@ export async function checkDeployment(target: ProfileTarget, job: SingleProfileJ
     ...(job.expectedDataset === undefined ? {} : { expectedDataset: job.expectedDataset }),
   }
   if (job.expectedDataset !== undefined && !target.dataset)
-    return { markers: expected, problem: `expected dataset ${JSON.stringify(job.expectedDataset)} but the target declares no dataset source` }
+    return { markers: expected, problem: `expected dataset "${job.expectedDataset}" but the target declares no dataset source` }
   const paths = new Map<string, Map<keyof Observed, TargetMarkerSource>>()
   for (const key of keys) {
     const source = target[key]
@@ -61,28 +61,36 @@ export async function checkDeployment(target: ProfileTarget, job: SingleProfileJ
     paths.set(url, group)
   }
   if (!paths.size) return { markers: expected }
-  const deadline = Date.now() + parseDurationMs(target.health.timeout)
+  const timeout = parseDurationMs(target.health.timeout)
+  const deadline = Date.now() + timeout
+  // Leave room for another attempt even on a sub-second rollout budget.
+  const interval = intervalMs ?? Math.max(1, Math.min(500, Math.floor(timeout / 4)))
+  const record = (sample: Observed): Markers => ({
+    ...expected, ...sample, revisionChecked: sample.revision !== undefined && expected.expectedRevision !== undefined,
+  })
   let last: Observed = {}
   while (Date.now() < deadline) {
     const signal = AbortSignal.timeout(Math.max(1, Math.min(10_000, deadline - Date.now())))
     const answers = await Promise.all([...paths].map(([url, sources]) => readMarkers(url, sources, signal)))
     const observed: Observed = Object.assign({}, ...answers)
-    const markers = { ...expected, ...observed, revisionChecked: observed.revision !== undefined && expected.expectedRevision !== undefined }
     const complete = (!target.revision || observed.revision !== undefined) && (!target.dataset || observed.dataset !== undefined)
     if (complete && (!expected.expectedRevision || expected.expectedRevision === observed.revision) &&
         (!expected.expectedDataset || expected.expectedDataset === observed.dataset) && Date.now() <= deadline)
-      return { markers }
+      return { markers: record(observed) }
     // A final timed-out request must not erase the last reported mismatch.
     // Retain observations only for diagnostics, never to satisfy another poll.
     if (observed.revision !== undefined || observed.dataset !== undefined) last = observed
     const remaining = deadline - Date.now()
-    if (remaining > 0) await delay(Math.min(intervalMs, remaining))
+    if (remaining > 0) await delay(Math.min(interval, remaining))
   }
-  const markers = { ...expected, ...last, revisionChecked: last.revision !== undefined && expected.expectedRevision !== undefined }
+  // Keep each literal intact until the evidence sweep, including quotes inside identifiers.
   const details = keys.filter((key) => target[key]).map((key) => {
     const wanted = key === 'revision' ? expected.expectedRevision : expected.expectedDataset
-    const actual = last[key] === undefined ? 'unavailable' : JSON.stringify(last[key])
-    return `${key} ${actual}` + (wanted === undefined ? '' : `, expected ${JSON.stringify(wanted)}`)
+    const actual = last[key] === undefined ? 'unavailable' : `"${last[key]}"`
+    return `${key} ${actual}` + (wanted === undefined ? '' : `, expected "${wanted}"`)
   })
-  return { markers, problem: `the target did not report all required markers together within ${target.health.timeout}. Last observations: ${details.join('; ')}` }
+  return {
+    markers: record(last),
+    problem: `the target did not report all required markers together within ${target.health.timeout}. The last observation showed ${details.join(' and ')}.`,
+  }
 }
