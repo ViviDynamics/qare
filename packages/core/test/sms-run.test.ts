@@ -27,6 +27,7 @@ async function exercise(checks: unknown[], options: Options = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'sms-run-'))
   const out = join(dir, 'out')
   const events: string[] = []
+  let traces = 0
   const requests: string[] = []
   const handle = createCatcher(() => new Date(Date.now() + 1).toISOString())
   const source = catcherSource(root.replace('{{run.app_port}}', '1'), handle)
@@ -52,7 +53,7 @@ async function exercise(checks: unknown[], options: Options = {}) {
     const { result } = await runJob({ ...job, profile: { inline: profile } }, {
       runCompose: async () => ({ code: 0, stdout: '', stderr: '' }), probe: async () => ({ ok: true }), workers: 3,
       messageSource: url => { requests.push(url); return { ...source, ...options.patch } },
-      flowSession: async () => ({ page, trace: { start: async () => 'trace', stop: async () => {} }, dispose: async () => {} }),
+      flowSession: async () => ({ page, trace: { start: async () => { traces++; return 'trace' }, stop: async () => {} }, dispose: async () => {} }),
     })
     const files: Record<string, string> = {}
     for (const file of await readdir(out, { recursive: true, withFileTypes: true })) {
@@ -61,16 +62,18 @@ async function exercise(checks: unknown[], options: Options = {}) {
     for (const secret of [code, 'unique-token', 'other-token', 'private-source-detail']) {
       expect(JSON.stringify({ files, result })).not.toContain(secret)
     }
-    return { events, requests, files, result }
+    return { events, requests, files, result, traces }
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
 }
 
 test('read a fresh text to the leased number across criteria, use its code and link and withhold captures', async () => {
-  const { events, result, files, requests } = await exercise([send, read, redeem, open, { kind: 'command', run: 'echo {{run.sms_number}} ' + other }], { split: true })
+  const { events, result, files, requests, traces } = await exercise([send, read, redeem, open, { kind: 'command', run: 'echo {{run.sms_number}} ' + other }], { split: true })
   expect(result.verdict).toBe('passed')
   expect(events).toEqual([first, code, link])
+  // Only the initial request can be traced. The next two flows consume a code and a link.
+  expect(traces).toBe(1)
   expect(requests).toHaveLength(1)
   expect(requests[0]).toMatch(/127\.0\.0\.1:\d+\/sms$/)
   expect(JSON.parse(files['checks/item1/0/sms.json']!)).toMatchObject({ bodyMatched: true, codePresent: true, links: 2 })

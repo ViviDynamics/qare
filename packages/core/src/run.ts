@@ -4044,8 +4044,9 @@ async function runFlowCheckJob(
       signal: giveUp.signal,
       actions: target === undefined ? check.actions ?? [] : (check.actions ?? []).map((action) => onTarget(action, target.url)),
       page: started.page,
-      // Raw traces can include filled values. A target sign-in keeps the swept log instead.
-      trace: target && check.actions?.some(a => ['password', 'totp', 'backupCode'].includes(a.action)) ? undefined : started.trace,
+      // Traces include filled values and network bodies. Only keep the swept
+      // log when a flow uses a message code, SMS link or target login.
+      trace: mailCodes.length > 0 || (target && check.actions?.some(a => ['password', 'totp', 'backupCode'].includes(a.action))) ? undefined : started.trace,
       loginTarget: target?.url,
       outDir: join(evidenceDir, checkDir),
       tracesDir: join(tracesRoot ?? resolve(evidenceDir, '..', 'traces'), checkDir),

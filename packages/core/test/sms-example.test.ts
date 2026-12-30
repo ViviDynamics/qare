@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { expect, test } from 'vitest'
+import { parse } from 'yaml'
 import { jobFromPlan, loadPlan, loadProfile } from '../src/index.js'
 import { createApp } from '../../../examples/sms-app/app.mjs'
 import { createCatcher } from '../../../examples/sms-app/catcher.mjs'
@@ -43,5 +44,11 @@ test('the example plan sends and enters the code in browser flows with a local c
   expect(JSON.stringify(job.criteria[0]?.checks)).toContain('{{sms.signin.code}}')
   expect(JSON.stringify(job.criteria[0]?.checks)).toContain('{{run.sms_number}}')
   const ci = await readFile(new URL('../../../.github/workflows/ci.yml', import.meta.url), 'utf8')
-  expect(ci).toContain('node scripts/sms-boot.mjs qare-core:ci')
+  const steps = parse(ci).jobs['compose-boot'].steps
+  const commands = steps.flatMap((s: { run?: string }) => s.run?.split('\n') ?? [])
+  expect(commands).toContain('node scripts/sms-browser.mjs')
+  expect(commands).toContain('node scripts/sms-boot.mjs qare-core:ci evidence-sms-app')
+  const upload = steps.find((s: { with?: { name?: string } }) => s.with?.name === 'compose-boot-evidence')
+  const paths = upload.with.path.trim().split(/\s+/)
+  expect(paths.filter((path: string) => path.startsWith('evidence-sms-app'))).toEqual(['evidence-sms-app/sms-proof-*/**'])
 })

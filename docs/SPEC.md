@@ -1002,8 +1002,8 @@ check `unverified` with a reason.
 The receipt `sms.json` records when a message arrived, wait time, polls,
 body match, code presence and link count. Message bodies stay in the
 catcher. The runner sweeps the codes and links it reads from later evidence
-and withholds screenshots of flows using either. On exit it releases the
-number and records the count deleted or a cleanup error in
+and withholds screenshots and traces of flows using either. On exit it
+releases the number and records the count deleted or a cleanup error in
 `sms-cleanup.json`, with a suffix for a named app or isolated criterion.
 
 The [example catcher](../examples/sms-app/catcher.mjs) accepts form fields
@@ -1024,6 +1024,12 @@ docker build -f images/core/Dockerfile -t qare-core:ci .
 node packages/core/node_modules/playwright-core/cli.js install --only-shell chromium
 node scripts/sms-boot.mjs qare-core:ci
 ```
+
+With Chromium installed, `node scripts/sms-browser.mjs` exercises two
+runs sharing one catcher over loopback without Docker. It checks that the
+two numbers fall in the profile range, that neither run can read the other
+message and that both users reach the dashboard. The hosted Compose job
+also checks stack containment.
 
 ### Mail checks
 
