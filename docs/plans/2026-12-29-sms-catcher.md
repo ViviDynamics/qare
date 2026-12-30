@@ -17,5 +17,5 @@ Exercise an app's sign-in flow with a code or link read from a local SMS catcher
 
 - [x] 1. Test reservation conflicts, delivery and owner-only cleanup against a local provider fixture.
 - [x] 2. Parse the profile, job and plan. Keep message checks and their consumers ordered and expose the check to the planner.
-- [ ] 3. Collect fresh messages, withhold sensitive evidence, record cleanup and test unavailable sources.
+- [x] 3. Collect fresh messages, withhold sensitive evidence, record cleanup and test unavailable sources.
 - [ ] 4. Boot an example, send and redeem a code in a flow, and exercise it in CI. Document the contract and limits.

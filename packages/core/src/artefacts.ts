@@ -10,6 +10,16 @@
 export type ArtefactField = 'link' | 'code'
 
 export class Artefacts {
+  constructor(private readonly kind: 'sms' | 'mail' = 'mail') {}
+
+  private texts?: Artefacts
+
+  /** Keep an identically named mail and text independent, including single-use consumption. */
+  forSource(kind: 'mail' | 'sms'): Artefacts {
+    if (kind === this.kind) return this
+    return this.texts ??= new Artefacts(kind)
+  }
+
   private readonly ready = new Map<string, { link?: string; code?: string; singleUse: boolean }>()
   private readonly spent = new Map<string, string>()
 
@@ -40,18 +50,18 @@ export class Artefacts {
   peek(name: string, field: ArtefactField): { ok: true; artefact: string; singleUse: boolean } | { ok: false; reason: string } {
     const entry = this.ready.get(name)
     if (entry === undefined) {
-      return { ok: false, reason: `no message was read by mail check ${name}, so no ${field} is available to substitute` }
+      return { ok: false, reason: `no message was read by ${this.kind} check ${name}, so no ${field} is available to substitute` }
     }
     const value = entry[field]
     if (value === undefined) {
       const noun = field === 'link' ? 'links' : 'code'
-      return { ok: false, reason: `the message read by mail check ${name} carries no ${noun}, so there is no artefact to substitute` }
+      return { ok: false, reason: `the message read by ${this.kind} check ${name} carries no ${noun}, so there is no artefact to substitute` }
     }
     if (entry.singleUse) {
       const spentBy = this.spent.get(`${field}:${value}`)
       if (spentBy !== undefined) {
         const verb = field === 'link' ? 'follow' : 'use'
-        return { ok: false, reason: `the single-use ${field} from mail check ${name} was already consumed by criterion ${spentBy}; a retry requires a fresh message, and this run will not ${verb} the same ${field} twice` }
+        return { ok: false, reason: `the single-use ${field} from ${this.kind} check ${name} was already consumed by criterion ${spentBy}; a retry requires a fresh message, and this run will not ${verb} the same ${field} twice` }
       }
     }
     return { ok: true, artefact: value, singleUse: entry.singleUse }
