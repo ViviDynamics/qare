@@ -1,6 +1,7 @@
 import { readFile, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { parse as parseYaml } from 'yaml'
+import { requireExecute, validFixtureName } from './target-login.js'
 import { imageRef } from './vm-images.js'
 import { A11Y_IMPACTS, A11Y_STANDARDS, type A11yAccepted, type A11yImpact, type ProfileA11y } from './a11y.js'
 import { parseDurationMs, shellCharacter } from './duration.js'
@@ -133,7 +134,23 @@ export type TargetMarkerSource = { path: string } & ({ field: string } | { heade
  * The health check proves it is up; `hosts` are the other hosts a check may
  * reach, besides the target's own.
  */
+export interface FixtureReference {
+  ref: string
+}
+
+/** Public descriptions and names only. Execute reads the disposable values (#607). */
+export interface TargetLogin {
+  role: string
+  identifier?: string
+  password?: FixtureReference
+  totp?: FixtureReference & Omit<ProfileLoginTotp, 'secret'>
+  backupCode?: FixtureReference
+  apiToken?: FixtureReference
+  apiHeader?: string
+}
+
 export interface ProfileTarget {
+  login?: TargetLogin
   name?: string
   url: string
   health: { http: string; timeout: string }
@@ -143,7 +160,7 @@ export interface ProfileTarget {
 }
 
 /** Reviewed alternatives, retained until the caller supplies a name. */
-export type ProfileTargets = Pick<ProfileTarget, 'health' | 'hosts' | 'revision' | 'dataset'> & (
+export type ProfileTargets = Pick<ProfileTarget, 'health' | 'hosts' | 'revision' | 'dataset' | 'login'> & (
   | { pool: { name: string; url: string; hosts: string[] }[] }
   | { urlTemplate: string; namePattern: string }
 )
@@ -1321,8 +1338,9 @@ function markerSource(value: unknown, at: string): TargetMarkerSource {
   return { path, field }
 }
 
-function targetMarkers(value: Record<string, unknown>, at: string) {
+function targetOptions(value: Record<string, unknown>, at: string) {
   return {
+    ...(value.login === undefined ? {} : { login: parseTargetLogin(value.login, `${at}.login`) }),
     ...(value.revision === undefined ? {} : { revision: markerSource(value.revision, `${at}.revision`) }),
     ...(value.dataset === undefined ? {} : { dataset: markerSource(value.dataset, `${at}.dataset`) }),
   }
@@ -1331,9 +1349,9 @@ function targetMarkers(value: Record<string, unknown>, at: string) {
 function parseTargets(value: unknown): ProfileTargets {
   if (!isRecord(value) || !isRecord(value.health)) fail('targets', 'provide a pool or a URL template and a shared health path')
   for (const key of Object.keys(value)) {
-    if (!['health', 'hosts', 'pool', 'urlTemplate', 'namePattern', 'revision', 'dataset'].includes(key)) fail(`targets.${key}`, 'unknown target set field')
+    if (!['health', 'hosts', 'pool', 'urlTemplate', 'namePattern', 'revision', 'dataset', 'login'].includes(key)) fail(`targets.${key}`, 'unknown target set field')
   }
-  const markers = targetMarkers(value, 'targets')
+  const common = targetOptions(value, 'targets')
   const http = nonEmptyString(value.health.http, 'targets.health.http', 'health path')
   if (!http.startsWith('/')) fail('targets.health.http', 'give a path on the selected target such as /up')
   const health = { http, timeout: nonEmptyString(value.health.timeout, 'targets.health.timeout', 'health timeout') }
@@ -1357,7 +1375,7 @@ function parseTargets(value: unknown): ProfileTargets {
       if (parsed.username || parsed.password) fail(field, 'keep credentials out of target URLs')
       return { name: entry.name, url, hosts: memberHosts }
     })
-    return { pool, health, hosts, ...markers }
+    return { pool, health, hosts, ...common }
   }
 
   const urlTemplate = nonEmptyString(value.urlTemplate, 'targets.urlTemplate', 'preview URL template')
@@ -1367,7 +1385,7 @@ function parseTargets(value: unknown): ProfileTargets {
   const { url } = parseTarget({ url: urlTemplate.replace(TARGET_SLOT, 'a'), health, hosts })
   if (!new URL(url).hostname.split('.').every((label) => DNS_LABEL.test(label)))
     fail('targets.urlTemplate', 'give the preview a valid DNS name')
-  return { urlTemplate, namePattern: previewPattern(value.namePattern), health, hosts, ...markers }
+  return { urlTemplate, namePattern: previewPattern(value.namePattern), health, hosts, ...common }
 }
 
 export class TargetSelectionError extends ProfileValidationError {
@@ -1402,13 +1420,14 @@ export function selectTarget(profile: QaProfile, name?: string): QaProfile {
     const parsed = URL.parse(url)
     if (!parsed || !DNS_LABEL.test(parsed.hostname.split('.')[0]!)) throw invalid()
   }
-  return { ...rest, target: { name, ...parseTarget({ url, health: targets.health, hosts, revision: targets.revision, dataset: targets.dataset }) } }
+  return { ...rest, target: { name, ...parseTarget({ url, health: targets.health, hosts, revision: targets.revision, dataset: targets.dataset, login: targets.login }) } }
 }
 
 function parseTarget(value: unknown): ProfileTarget {
   if (!isRecord(value)) fail('target', 'target must be a YAML object with url and health')
   const url = nonEmptyString(value.url, 'target.url', 'target URL')
   const base = httpUrl(url, 'target.url', 'target URL')
+  if (value.login !== undefined && (base.username || base.password)) fail('target.url', 'keep credentials out of target URLs')
   if (!isRecord(value.health)) fail('target.health', 'target.health must be a YAML object with http and timeout')
   // The health check may be a path on the target, which is the usual case.
   const http = nonEmptyString(value.health.http, 'target.health.http', 'health URL')
@@ -1429,7 +1448,7 @@ function parseTarget(value: unknown): ProfileTarget {
   return {
     url,
     health: { http: healthUrl, timeout },
-    ...targetMarkers(value, 'target'),
+    ...targetOptions(value, 'target'),
     hosts: value.hosts === undefined ? [] : stringArray(value.hosts, 'target.hosts', 'target hosts'),
   }
 }
@@ -1512,6 +1531,34 @@ function parseApp(value: unknown): ProfileApp {
 const TOTP_DIGITS = [6, 7, 8]
 const TOTP_ALGORITHM_VALUES = ['SHA1', 'SHA256', 'SHA512'] as const
 
+function parseTargetLogin(value: unknown, at: string): TargetLogin {
+  const fields = ['role', 'identifier', 'password', 'totp', 'backupCode', 'apiToken', 'apiHeader']
+  if (!isRecord(value) || Object.keys(value).some(key => !fields.includes(key)))
+    fail(at, 'give a QA role and named fixture references only')
+  const login: TargetLogin = { role: nonEmptyString(value.role, `${at}.role`, 'login role') }
+  if (value.identifier !== undefined) login.identifier = nonEmptyString(value.identifier, `${at}.identifier`, 'public QA identifier')
+  for (const key of ['password', 'totp', 'backupCode', 'apiToken'] as const) {
+    const spec = value[key]
+    if (spec === undefined) continue
+    const field = `${at}.${key}`
+    const allowed = key === 'totp' ? ['ref', 'step', 'digits', 'period', 'algorithm'] : ['ref', 'step']
+    if (!isRecord(spec) || Object.keys(spec).some(k => !allowed.includes(k)) || !validFixtureName(spec.ref))
+      fail(field, 'reference a disposable QA fixture with { ref: QARE_FIXTURE_NAME }')
+    requireExecute(spec.step, field, fail)
+    if (key === 'totp') login.totp = { ref: spec.ref, ...factorSettings(spec, field) }
+    else login[key] = { ref: spec.ref }
+  }
+  if (!login.password && !login.totp && !login.apiToken) fail(at, 'declare a password, second factor or API token reference')
+  if (login.backupCode && !login.totp) fail(`${at}.backupCode`, 'a backup code needs a totp reference')
+  if (value.apiHeader !== undefined) {
+    const header = value.apiHeader
+    if (!login.apiToken || typeof header !== 'string' || !HEADER_NAME.test(header) || CLIENT_WRITTEN_HEADERS.has(header.toLowerCase()))
+      fail(`${at}.apiHeader`, 'give an API token and a header the client can set')
+    login.apiHeader = header
+  }
+  return login
+}
+
 function parseLogin(value: Record<string, unknown>): ProfileLogin {
   const login: ProfileLogin = {
     fixture: nonEmptyString(value.fixture, 'app.login.fixture', 'login fixture path'),
@@ -1527,16 +1574,20 @@ function parseLogin(value: Record<string, unknown>): ProfileLogin {
 function parseLoginTotp(value: unknown): ProfileLoginTotp {
   if (!isRecord(value)) fail('app.login.totp', 'app.login.totp must be a YAML object with secret, digits, period and algorithm')
   const secret = nonEmptyString(value.secret, 'app.login.totp.secret', 'totp secret')
+  return { secret, ...factorSettings(value, 'app.login.totp') }
+}
+
+function factorSettings(value: Record<string, unknown>, at: string): Omit<ProfileLoginTotp, 'secret'> {
   const digits = value.digits === undefined ? 6 : value.digits
   if (typeof digits !== 'number' || !TOTP_DIGITS.includes(digits))
-    fail('app.login.totp.digits', `totp digits must be one of ${TOTP_DIGITS.join(', ')} (got ${JSON.stringify(digits)})`)
+    fail(`${at}.digits`, `totp digits must be one of ${TOTP_DIGITS.join(', ')} (got ${JSON.stringify(digits)})`)
   const period = value.period === undefined ? 30 : value.period
   if (typeof period !== 'number' || !Number.isInteger(period) || period <= 0 || period > 3600)
-    fail('app.login.totp.period', 'totp period must be a whole number of seconds between 1 and 3600')
+    fail(`${at}.period`, 'totp period must be a whole number of seconds between 1 and 3600')
   const algorithm = value.algorithm === undefined ? 'SHA1' : value.algorithm
   if (!TOTP_ALGORITHM_VALUES.includes(algorithm as ProfileLoginTotp['algorithm']))
-    fail('app.login.totp.algorithm', `totp algorithm must be one of ${TOTP_ALGORITHM_VALUES.join(', ')} (got ${JSON.stringify(algorithm)})`)
-  return { secret, digits: digits as ProfileLoginTotp['digits'], period, algorithm: algorithm as ProfileLoginTotp['algorithm'] }
+    fail(`${at}.algorithm`, `totp algorithm must be one of ${TOTP_ALGORITHM_VALUES.join(', ')} (got ${JSON.stringify(algorithm)})`)
+  return { digits, period, algorithm: algorithm as ProfileLoginTotp['algorithm'] }
 }
 
 function parseBackupCode(value: unknown): { value: string } {

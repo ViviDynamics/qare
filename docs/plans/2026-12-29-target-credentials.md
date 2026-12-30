@@ -17,7 +17,9 @@ and the in-stack message catcher have separate delivery and test requirements.
 ## Tasks
 
 - [x] 1. Describe the options, affected checks and acceptance tests in ADR-0015.
-- [ ] 2. Record the owner's decision and link the common decision to #217.
-- [ ] 3. Test and implement strict references and refusals at the chosen boundary.
+- [x] 2. Record the owner's decision for disposable QA sign-in.
+- [ ] Link #217 to ADR-0015 once the decision has a public URL.
+- [x] 3. Validate strict target references and refuse reads outside execute.
+- [ ] Resolve the fixture for the selected role in execute and name missing inputs.
 - [ ] 4. Prove sign-in and token checks with synthetic accounts and inspect every
   evidence surface for secrets. Document the workflow and exercise it in CI.

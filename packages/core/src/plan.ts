@@ -1,3 +1,4 @@
+import { requireExecute } from './target-login.js'
 // The flow vocabulary is the runner's (flow.ts); the plan loader accepts it
 // verbatim and rejects anything else. Type-only import: the loader adds no
 // runtime dependency on the runner.
@@ -727,6 +728,7 @@ function rejectUndeclaredActions(plan: Plan, driver: FlowDriverCapabilities): vo
 function parseFlowAction(value: unknown, base: string, extraFlowActions: readonly string[] = []): FlowActionStep {
   if (!isRecord(value)) fail(base, 'a flow action must be an object, not a free-form string')
   const kind = value.action
+  if (kind === 'password' || kind === 'totp' || kind === 'backupCode') requireExecute(value.step, base, fail)
   if (typeof kind !== 'string' || (!FLOW_ACTION_KINDS.includes(kind as 'open') && !extraFlowActions.includes(kind))) {
     const expected = [...FLOW_ACTION_KINDS, ...extraFlowActions.filter((extra) => !FLOW_ACTION_KINDS.includes(extra as 'open'))]
       .map((k) => `"${k}"`)

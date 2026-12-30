@@ -1,3 +1,4 @@
+import { requireExecute } from './target-login.js'
 // The shape of an http check (#378), shared by the plan and job loaders. A
 // model may plan one, so every field it carries is bounded here, where the
 // plan loads: nothing downstream is left to decide whether a request is one
@@ -126,6 +127,7 @@ export function parseHttpFields(value: Record<string, unknown>, base: string, fa
   if (value.credential !== undefined) {
     if (value.credential !== 'login')
       fail(`${base}.credential`, 'credential names the login role\'s API credential as "login", the one credential a check may ask for; its value is never written into a plan')
+    requireExecute(value.step, base, fail)
     credential = 'login'
     // The credential is the authorization header unless the fixture names
     // another; a plan that writes one beside it asks for two.
