@@ -1,3 +1,4 @@
+import type { CompanionRequest } from './companions.js'
 import { isAbsolute, join, resolve } from 'node:path'
 
 /**
@@ -36,6 +37,8 @@ export interface UnresolvedImage {
 }
 
 export interface ImageList {
+  /** Requests only. Discovery has no network. The trusted runner resolves them before pulling. */
+  companions?: CompanionRequest[]
   images: HandedInImage[]
   unresolved: UnresolvedImage[]
 }
@@ -227,10 +230,10 @@ export type ReadText = (path: string) => Promise<string | undefined>
  * builds is not pulled under its `image:`, which names what the build makes,
  * and neither is another service's `image:` that names it.
  */
-export async function composeImages(config: unknown, opts: { label: string; read: ReadText; into: ImageCollector }): Promise<void> {
+export async function composeImages(config: unknown, opts: { replaced?: string[]; label: string; read: ReadText; into: ImageCollector }): Promise<void> {
   const services = typeof config === 'object' && config !== null ? ((config as { services?: unknown }).services ?? {}) : {}
   if (typeof services !== 'object' || services === null) return
-  const entries = Object.entries(services as Record<string, ComposeService>)
+  const entries = Object.entries(services as Record<string, ComposeService>).filter(([name]) => !opts.replaced?.includes(name))
   const built = new Set<string>()
   for (const [, service] of entries)
     if (service?.build !== undefined && service.build !== null && typeof service.image === 'string') built.add(imageRef(service.image) ?? service.image)

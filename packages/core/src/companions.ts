@@ -1,4 +1,5 @@
-import { defaultRunDocker, type RunDocker } from './base-image.js'
+import { readFile } from 'node:fs/promises'
+import { defaultRunDocker, IMAGES_HANDED_IN_ENV, type RunDocker } from './base-image.js'
 import { parseCompanions, type ProfileCompanion, type QaProfile } from './profile.js'
 
 export interface CompanionRequest extends ProfileCompanion {
@@ -96,22 +97,54 @@ async function pull(pin: CompanionRequest, run: RunDocker): Promise<string> {
   const ref = pin.image
   const pulled = await run(['pull', '--', ref], 300_000)
   if (pulled.code !== 0) throw new Error(`docker pull exited ${pulled.code}`)
+  return inspect(pin, ref, run)
+}
+
+async function inspect(pin: CompanionRequest, ref: string, run: RunDocker): Promise<string> {
   const result = await run(['image', 'inspect', '--', ref], 60_000)
   if (result.code !== 0) throw new Error('docker image inspect failed')
   const [info] = JSON.parse(result.stdout) as Array<{ RepoDigests?: string[]; Config?: { Labels?: Record<string, string> } }>
   const label = info?.Config?.Labels?.['org.opencontainers.image.revision']
   if (label !== undefined && label.toLowerCase() !== pin.revision) throw new Error('the revision label disagrees with the commit')
-  const repo = normalRepository(ref.slice(0, ref.lastIndexOf(':')))
+  const repo = normalRepository(pin.image.slice(0, pin.image.lastIndexOf(':')))
   const match = info?.RepoDigests?.find((d) => normalRepository(d.split('@')[0] ?? '') === repo)
   const digest = match?.split('@')[1]
   if (!digest || !DIGEST.test(digest)) throw new Error('the pulled repository has no digest')
   return digest
 }
 
+/** Match the runner's record back to the job. Never resolve a moving ref or contact a registry inside the VM. */
+async function guestImages(requests: CompanionRequest[], run: RunDocker, read: () => Promise<unknown>): Promise<CompanionImage[]> {
+  const rows = await read().catch(() => undefined)
+  if (!Array.isArray(rows) || rows.length !== requests.length) throw new Error('the VM did not receive the requested companion images')
+  const pins = await resolveReferences(requests, async (spec) => {
+    const index = requests.findIndex((req) => req.side === spec.side && req.service === spec.service && req.profile === spec.profile)
+    return (rows[index] as CompanionImage | undefined)?.revision ?? ''
+  })
+  const records: CompanionImage[] = []
+  for (const [i, pin] of pins.entries()) {
+    const row = rows[i] as CompanionImage | undefined
+    if (!row || row.service !== pin.service || row.repository !== pin.repository || row.side !== pin.side ||
+        row.pullRequest !== pin.pullRequest || row.profile !== pin.profile || row.revision !== pin.revision ||
+        row.image !== pin.image || typeof row.digest !== 'string' || !DIGEST.test(row.digest))
+      throw new Error(`the VM received a different image for ${companionName(pin)}`)
+    const record = { ...pin, digest: row.digest }
+    const actual = await inspect(pin, pinnedImage(record), run).catch(() => undefined)
+    if (actual !== record.digest) throw new Error(`the VM could not verify ${companionName(pin)} at ${record.digest}`)
+    records.push(record)
+  }
+  return records
+}
+
 export async function companionImages(requests: CompanionRequest[], opts: {
   resolveCompanion?: ResolveCompanion
   runDocker?: RunDocker
+  handedInCompanions?: () => Promise<unknown>
 }): Promise<CompanionImage[]> {
+  if (process.env[IMAGES_HANDED_IN_ENV] === '1') {
+    const read = opts.handedInCompanions ?? (async () => JSON.parse(await readFile('/opt/qare-companions.json', 'utf8')) as unknown)
+    return guestImages(requests, opts.runDocker ?? defaultRunDocker, read)
+  }
   const images = new Map<string, string>()
   const pins = await resolveReferences(requests, opts.resolveCompanion)
   const records = []

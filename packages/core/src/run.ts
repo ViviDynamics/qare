@@ -2102,7 +2102,10 @@ export async function stackImagesOf(job: Job, opts: { baseRepo?: string; runComp
   const into = new ImageCollector()
   const runCompose = opts.runCompose ?? ((args, timeoutMs) => defaultRunCompose(args, timeoutMs))
   const read = opts.read ?? ((path: string) => readFile(path, 'utf8').catch(() => undefined))
-  for (const { key, profile } of await headProfilesOf(job)) {
+  const profiles = await headProfilesOf(job)
+  // The CLI asks for a base comparison even without an existing base checkout.
+  const companions = companionRequests(profiles, job.pairs, true)
+  for (const { key, profile } of profiles) {
     const app = profile.app
     if (app === undefined) continue
     const named = key === '' ? '' : `${key} `
@@ -2128,7 +2131,8 @@ export async function stackImagesOf(job: Job, opts: { baseRepo?: string; runComp
           into.unresolve(`${side.label} compose file ${side.file}`, 'compose config did not answer with JSON')
           continue
         }
-        await composeImages(parsed, { label: side.label, read, into })
+        const replaced = (profile.companions ?? []).map(({ service }) => service)
+        await composeImages(parsed, { label: side.label, read, into, replaced })
       }
     }
     if (profile.base?.image !== undefined) {
@@ -2136,7 +2140,7 @@ export async function stackImagesOf(job: Job, opts: { baseRepo?: string; runComp
       else into.unresolve(`${named}base.image`, `the base ${job.baseRef} is not a full commit, so ${profile.base.image} names no one image`)
     }
   }
-  return into.list()
+  return companions.length ? { ...into.list(), companions } : into.list()
 }
 
 /**
