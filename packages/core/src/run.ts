@@ -11,7 +11,7 @@ import { prepareBaseCheckout, type BaseCheckout, type BaseCheckoutInput, type Ba
 import { baseImageRef, defaultRunDocker, resolveBaseImage } from './base-image.js'
 import { executionLogin, fixtureProblem, withoutFixtures, type FixtureProblems, type LoginValues } from './target-login.js'
 import { collectCriterionFiles, criterionCacheKey, FileCheckCache, planFingerprint, profileFingerprint, resolveRefSha } from './cache.js'
-import { Artefacts, type ArtefactField } from './artefacts.js'
+import { Artefacts } from './artefacts.js'
 import { inspectRunnerSafety, type RunnerSafetyProbes } from './runner-safety.js'
 import { detectExecution, runEnvironment, type ExecutionKind } from './environment.js'
 import type { RunBoundary } from './vm-boundary.js'
@@ -36,6 +36,7 @@ import { JobValidationError, type Job, type JobCheck, type JobCommandCheck, type
 import type { FlowActionStep } from './plan.js'
 import { feedRunLedger } from './ledger-feed.js'
 import { FileLedgerStore } from './ledger.js'
+import { readSms, withSms, type MessageSourceFactory, type SmsSession } from './sms-run.js'
 import { mailReader, mailSourceOf, type DeclaredMailSource, type MailSource } from './mail-source.js'
 import { assessDelivery } from './mail-auth.js'
 import { extractCode, mailEvidence, recipientsOf, runMailCheck, type MailProof, type ReadMail } from './mailbox.js'
@@ -45,7 +46,7 @@ import { ProfileMissingError, TargetSelectionError, selectTarget, clientExecutab
 import { mostlyBinary, renderPieces, splitBinary, type StreamPiece } from './binary-output.js'
 import { BUILTIN_REDACTION_RULES, REDACTED, decodeText, redactEvidenceDir, redactResult, redactText, mailEvidenceRules, redactValue, redactionRules, valueRules, type RedactionRule } from './redact.js'
 import { BOOT_TAIL_LINES, RESULT_SCHEMA_VERSION, type CriterionBase, type CriterionResult, type RunBase, type RunBaseImage, type RunBootFailure, type RunBootService, type RunEgress, type RunProfileSummary, type RunRepairRecord, type RunResult, type RunVerdict } from './result.js'
-import { shardCriteria, type LanePlan } from './shards.js'
+import { checkNeedsSms, shardCriteria, type LanePlan } from './shards.js'
 import { flowOpenUrl } from './app-address.js'
 import { runHttpCheckJob, type HttpCredential } from './http-run.js'
 import { runVisualCheckJob, visualPageUrl, type VisualComparison, type VisualContext, type VisualSessionFactory } from './visual-run.js'
@@ -447,6 +448,7 @@ export type RunJobOpts = BootOpts & {
   readMail?: ReadMail
   /** How a declared mail source becomes an adapter (#65); the adapter its kind names by default. */
   mailSource?: MailSourceFactory
+  messageSource?: MessageSourceFactory
   flowSession?: FlowSessionFactory
   /**
    * How the build a client profile launches becomes a flow session (#75):
@@ -974,7 +976,7 @@ async function runSide(job: Job, opts: SideOpts = {}, side?: SideContext): Promi
     const egress = new StackEgressLedger()
     const criteria = await runCriteriaAcrossLanes(
       job.criteria,
-      shardCriteria(job.criteria, opts.workers ?? 1, isolatedSuitesOf(profile)),
+      shardCriteria(job.criteria, opts.workers ?? 1, isolatedSuitesOf(profile), profile.suites),
       { job, profile, rules, values, mail, artefacts, flow, execution, cache, policy, opts, egress, ...(side?.gate === undefined ? {} : { gate: side.gate }) },
     )
     await cleanMail(mail, values.mail_address, job.evidenceDir, 'mail-cleanup.json', rules)
@@ -1393,6 +1395,7 @@ async function runProfileGroup(
     ledgerFeed?: { dir: string }
     readMail?: ReadMail
     mailSource?: MailSourceFactory
+    messageSource?: MessageSourceFactory
     flowSession?: FlowSessionFactory
     visualSession?: VisualSessionFactory
     flowDriver?: FlowDriverCapabilities
@@ -1526,8 +1529,9 @@ async function runProfileGroup(
     const ledger = new StackEgressLedger()
     const criteria = await runCriteriaAcrossLanes(
       group.criteria,
-      shardCriteria(group.criteria, opts.workers ?? 1, isolatedSuitesOf(profile)),
+      shardCriteria(group.criteria, opts.workers ?? 1, isolatedSuitesOf(profile), profile.suites),
       { job, profile, rules, values, mail, artefacts, flow, execution, cache, policy, opts, egress: ledger, ...(side?.gate === undefined ? {} : { gate: side.gate }) },
+      `sms-cleanup-${group.name}.json`,
     )
     await cleanMail(mail, values.mail_address, job.evidenceDir, `mail-cleanup-${group.name}.json`, rules)
     // Each app's stack is held to its own profile's stubs (#382).
@@ -1605,7 +1609,9 @@ interface FlowContext {
  * addressed with the run's values, behind the reader a mail check waits on.
  * `label` is what a reason calls it.
  */
-interface MailContext {
+interface MessageContext {
+  sms?: SmsSession
+  smsDeclared?: boolean
   label?: string
   /** The receiving provider the profile declares its source to be (#218), by the id its results are written under. */
   authserv?: string
@@ -1618,7 +1624,7 @@ interface MailContext {
 /** How a run turns the source a profile declares into an adapter; tests hand in one that reads a fake. */
 export type MailSourceFactory = (declared: DeclaredMailSource) => MailSource
 
-function mailContextOf(profile: QaProfile, values: RunValues, opts: { readMail?: ReadMail; mailSource?: MailSourceFactory }): MailContext {
+function mailContextOf(profile: QaProfile, values: RunValues, opts: { readMail?: ReadMail; mailSource?: MailSourceFactory }): MessageContext {
   const injected = opts.readMail
   const declared: DeclaredMailSource | undefined =
     profile.mail?.source ?? (profile.mail?.inbox === undefined ? undefined : { kind: 'inbox', url: profile.mail.inbox })
@@ -1645,7 +1651,7 @@ const MAIL_CLEANUP_TIMEOUT_MS = 10_000
  * decides nothing: a source that cannot delete is named in the record, and
  * the verdict stands.
  */
-async function cleanMail(mail: MailContext, minted: string | undefined, evidenceDir: string, file: string, rules: readonly RedactionRule[]): Promise<void> {
+async function cleanMail(mail: MessageContext, minted: string | undefined, evidenceDir: string, file: string, rules: readonly RedactionRule[]): Promise<void> {
   if (mail.source === undefined || mail.waited.size === 0) return
   const addresses: Array<{ address: string; deleted?: number; left?: string; error?: string }> = []
   for (const address of mail.waited) {
@@ -1668,14 +1674,14 @@ interface LaneContext {
   profile: QaProfile
   rules: readonly RedactionRule[]
   values: RunValues
-  mail: MailContext
+  mail: MessageContext
   artefacts: Artefacts
   flow: FlowContext
   execution: ExecutionKind
   cache: RunCacheContext | undefined
   /** The run's flake policy (#50): every criterion in every lane consults the same one. */
   policy: FlakePolicy
-  opts: BootOpts & { ledgerFeed?: { dir: string }; readMail?: ReadMail; mailSource?: MailSourceFactory; flowSession?: FlowSessionFactory; flowDriver?: FlowDriverCapabilities; workers?: number }
+  opts: BootOpts & { ledgerFeed?: { dir: string }; readMail?: ReadMail; mailSource?: MailSourceFactory; messageSource?: MessageSourceFactory; flowSession?: FlowSessionFactory; flowDriver?: FlowDriverCapabilities; workers?: number }
   /**
    * The base side's limits (#147): a reason a criterion does not run at all,
    * asked just before it would. A gated criterion is unverified with that
@@ -1727,6 +1733,7 @@ async function runOwnBootCriterion(criterion: JobCriterion, ctx: LaneContext): P
     mail_address: mintedMailAddress(shardIsolation.runId, profile.mail?.domain),
     ...(shardIsolation.port === undefined ? {} : { app_port: String(shardIsolation.port) }),
   }
+  delete shardValues.sms_number
   const bootedShard = {
     ...profile,
     app: { ...profile.app, health: { ...profile.app.health, http: isolatedHealthUrl(substituteValues(profile.app.health.http, shardValues), shardIsolation.port) } },
@@ -1766,7 +1773,9 @@ async function runOwnBootCriterion(criterion: JobCriterion, ctx: LaneContext): P
       ...(shardCommands === undefined ? {} : { commands: shardCommands }),
       ...(boot.browserHosts === undefined ? {} : { browserHosts: boot.browserHosts }),
     }
-    const result = await runCriterion(criterion, job, ctx.rules, shardValues, shardMail, new Artefacts(), shardFlow, ctx.execution, ctx.cache, ctx.policy, ctx.profile?.commands)
+    const result = await withSms(usesSms(criterion, profile) ? profile.sms : undefined, shardValues, opts.messageSource,
+      join(job.evidenceDir, `sms-cleanup-${criterion.id}.json`), sms =>
+        runCriterion(criterion, job, ctx.rules, shardValues, { ...shardMail, sms, smsDeclared: !!profile.sms }, new Artefacts(), shardFlow, ctx.execution, ctx.cache, ctx.policy, profile.commands))
     await cleanMail(shardMail, shardValues.mail_address, job.evidenceDir, `mail-cleanup-${criterion.id}.json`, ctx.rules)
     return result
   } finally {
@@ -1793,7 +1802,18 @@ async function runOwnBootCriterion(criterion: JobCriterion, ctx: LaneContext): P
  * with an app of its own beside them. Never two sequential criteria, and
  * never a sequential criterion on the shared app beside a shared criterion.
  */
-async function runCriteriaAcrossLanes(criteria: JobCriterion[], lanes: LanePlan, ctx: LaneContext): Promise<CriterionResult[]> {
+async function runCriteriaAcrossLanes(criteria: JobCriterion[], lanes: LanePlan, ctx: LaneContext, cleanup = 'sms-cleanup.json'): Promise<CriterionResult[]> {
+  const own = new Set(lanes.sequential.filter(lane => lane.ownBoot).map(lane => lane.index))
+  const needed = criteria.some((criterion, i) => !own.has(i) && usesSms(criterion, ctx.profile))
+  return withSms(needed ? ctx.profile.sms : undefined, ctx.values, ctx.opts.messageSource, join(ctx.job.evidenceDir, cleanup),
+    sms => executeLanes(criteria, lanes, { ...ctx, mail: { ...ctx.mail, sms, smsDeclared: !!ctx.profile.sms } }))
+}
+
+function usesSms(criterion: JobCriterion, profile: QaProfile): boolean {
+  return (criterion.checks ?? []).some(check => checkNeedsSms(check, profile.suites))
+}
+
+async function executeLanes(criteria: JobCriterion[], lanes: LanePlan, ctx: LaneContext): Promise<CriterionResult[]> {
   const results: CriterionResult[] = new Array(criteria.length)
   const criterionAt = (index: number): JobCriterion => {
     const criterion = criteria[index]
@@ -2670,10 +2690,15 @@ function validatePlanValues(criteria: JobCriterion[], profile: QaProfile, values
   }
   // A mail source may be published behind a port the run mints (#65).
   if (profile.mail?.source !== undefined) validateValueReferences(profile.mail.source.url, values, 'mail.source.url')
-  // Mail artefact names are validated in walk order: a check may only read an
-  // artefact from a mail check that has already waited for its message (#69),
+  // Validate references before boot. Only a successful reservation supplies a runtime value.
+  if (profile.sms !== undefined) {
+    validateValueReferences(profile.sms.source.url, values, 'sms.source.url')
+    values = { ...values, sms_number: profile.sms.range.first }
+  }
+  // Message artefact names are validated in walk order: a check may only read an
+  // artefact from a message check that has already run (#69),
   // and only for the fields that check actually exposes (#64).
-  const mailChecks = new Map<string, { count: number; code: boolean }>()
+  const messageChecks = new Map<string, { count: number; code: boolean }>()
   const unserved = undeclaredCheckKinds(flowDriver)
   for (const [criterionIndex, criterion] of criteria.entries()) {
     for (const [checkIndex, check] of (criterion.checks ?? []).entries()) {
@@ -2682,15 +2707,17 @@ function validatePlanValues(criteria: JobCriterion[], profile: QaProfile, values
       // refused like an action it lacks (#72), before anything boots.
       if (unserved.includes(check.kind))
         throw new JobValidationError(`${base}.kind`, `a ${check.kind} check is not one the ${flowDriver.name} driver declares, so the plan cannot run against it`)
-      if (check.kind === 'mail') {
-        validateValueReferences(check.address, values, `${base}.address`)
-        for (const field of ['from', 'subject', 'body'] as const) {
-          const value = check[field]
-          if (value !== undefined) validateValueReferences(value, values, `${base}.${field}`)
+      if (check.kind === 'mail' || check.kind === 'sms') {
+        if (check.kind === 'mail') {
+          validateValueReferences(check.address, values, `${base}.address`)
+          if (check.from !== undefined) validateValueReferences(check.from, values, `${base}.from`)
+          if (check.subject !== undefined) validateValueReferences(check.subject, values, `${base}.subject`)
         }
+        if (check.body !== undefined) validateValueReferences(check.body, values, `${base}.body`)
         if (check.name !== undefined) {
-          const seen = mailChecks.get(check.name) ?? { count: 0, code: false }
-          mailChecks.set(check.name, { count: seen.count + 1, code: seen.code || check.code !== undefined })
+          const key = `${check.kind}.${check.name}`
+          const seen = messageChecks.get(key) ?? { count: 0, code: false }
+          messageChecks.set(key, { count: seen.count + 1, code: seen.code || check.code !== undefined })
         }
         continue
       }
@@ -2708,8 +2735,8 @@ function validatePlanValues(criteria: JobCriterion[], profile: QaProfile, values
         // the page's or the suite's own, and pass through untouched.
         const allow = (field: string) => (name: string): boolean => {
           if (name.startsWith('run.')) return false
-          if (!name.startsWith('mail.')) return true
-          validateMailArtefactName(name, mailChecks, field)
+          if (!name.startsWith('mail.') && !name.startsWith('sms.')) return true
+          validateMessageArtefactName(name, messageChecks, field)
           return true
         }
         for (const [actionIndex, action] of (check.actions ?? []).entries()) {
@@ -2770,7 +2797,7 @@ function validatePlanValues(criteria: JobCriterion[], profile: QaProfile, values
           )
         const allow = (field: string) => (name: string): boolean => {
           if (!name.startsWith('mail.')) return false
-          validateMailArtefactName(name, mailChecks, field)
+          validateMessageArtefactName(name, messageChecks, field)
           return true
         }
         for (const [key, value] of Object.entries(check.args ?? {})) {
@@ -2795,8 +2822,8 @@ function validatePlanValues(criteria: JobCriterion[], profile: QaProfile, values
       }
       if (check.kind === 'pr-template') continue
       const allow = (field: string) => (name: string): boolean => {
-        if (!name.startsWith('mail.')) return false
-        validateMailArtefactName(name, mailChecks, field)
+        if (!name.startsWith('mail.') && !name.startsWith('sms.')) return false
+        validateMessageArtefactName(name, messageChecks, field)
         return true
       }
       validateValueReferences(check.run, values, `${base}.run`, allow(`${base}.run`))
@@ -2816,21 +2843,21 @@ function validatePlanValues(criteria: JobCriterion[], profile: QaProfile, values
  * mail checks share. The seed command and a mail check's own matchers never carry
  * artefact references at all: a mail artefact does not exist before a run starts.
  */
-function validateMailArtefactName(name: string, mailChecks: Map<string, { count: number; code: boolean }>, field: string): void {
+function validateMessageArtefactName(name: string, messageChecks: Map<string, { count: number; code: boolean }>, field: string): void {
   const parts = name.split('.')
   const [kind, checkName, artefact] = parts
-  if (kind !== 'mail' || checkName === undefined || (artefact !== 'link' && artefact !== 'code') || parts.length !== 3) {
-    throw new JobValidationError(field, `unknown artefact ${JSON.stringify(`{{${name}}}`)}; a mail check exposes {{mail.<name>.link}}, the first link in the message it read, and {{mail.<name>.code}}, the one-time code read from its body, and a mail check name carries no dot`)
+  if ((kind !== 'mail' && kind !== 'sms') || checkName === undefined || (artefact !== 'link' && artefact !== 'code') || parts.length !== 3) {
+    throw new JobValidationError(field, `unknown artefact ${JSON.stringify(`{{${name}}}`)}; a ${kind} check exposes {{${kind}.<name>.link}}, the first link in the message it read, and {{${kind}.<name>.code}}, the one-time code read from its body, and a ${kind} check name carries no dot`)
   }
-  const entry = mailChecks.get(checkName)
+  const entry = messageChecks.get(`${kind}.${checkName}`)
   if (entry === undefined) {
-    throw new JobValidationError(field, `no mail check named ${checkName} runs before this check; an artefact is read from a mail check that has already waited for its message`)
+    throw new JobValidationError(field, `no ${kind} check named ${checkName} runs before this check; an artefact is read from a ${kind} check that has already waited for its message`)
   }
   if (entry.count > 1) {
-    throw new JobValidationError(field, `${entry.count} earlier mail checks are named ${checkName}; the artefact reference is ambiguous, so rename one of them`)
+    throw new JobValidationError(field, `${entry.count} earlier ${kind} checks are named ${checkName}; the artefact reference is ambiguous, so rename one of them`)
   }
   if (artefact === 'code' && !entry.code) {
-    throw new JobValidationError(field, `the mail check named ${checkName} declares no code section, so it exposes no {{mail.${checkName}.code}}; give it a code section with a pattern, or read {{mail.${checkName}.link}}`)
+    throw new JobValidationError(field, `the ${kind} check named ${checkName} declares no code section, so it exposes no {{${kind}.${checkName}.code}}; give it a code section with a pattern, or read {{${kind}.${checkName}.link}}`)
   }
 }
 
@@ -2938,7 +2965,7 @@ async function openRunCache(job: Job, criteria: JobCriterion[], profile: QaProfi
   if (profile.target?.login) return undefined
   // A deployment can be reseeded at any time. The checkout cache knows
   // neither its observed dataset nor when it was last reset.
-  if (cacheDir === undefined || profile.target?.revision || profile.target?.dataset) return undefined
+  if (cacheDir === undefined || profile.sms !== undefined || profile.target?.revision || profile.target?.dataset) return undefined
   const [baseSha, headSha] = await Promise.all([resolveRefSha(job.repoPath, job.baseRef), resolveRefSha(job.repoPath, job.headRef)])
   if (baseSha === undefined || headSha === undefined) {
     console.error(`caching skipped: ${job.repoPath} at ${JSON.stringify(baseSha === undefined ? job.baseRef : job.headRef)} could not be resolved to a revision, so the run executes uncached`)
@@ -2989,7 +3016,7 @@ async function runCriterion(
   job: Job,
   rules: readonly RedactionRule[],
   values: RunValues,
-  mail: MailContext,
+  mail: MessageContext,
   artefacts: Artefacts,
   flow: FlowContext,
   execution: ExecutionKind,
@@ -3068,7 +3095,7 @@ async function runCriterion(
   // The values a run publishes or consumes — a mail message's link, its
   // one-time code — are secrets like any other: they join the profile's
   // redaction rules for every piece of evidence written after them (#64).
-  const sweepRules = [...rules]
+  const sweepRules = [...rules, ...valueRules([...(mail.sms?.sweep ?? [])])]
   // Per-attempt evidence directories (#50): the first attempt writes the
   // plain directory, and each repeat writes its own, so the evidence shows
   // every attempt a check was given and never overwrites one with another.
@@ -3079,6 +3106,10 @@ async function runCriterion(
   // and one from before the criterion, an earlier run's included, never does.
   const criterionStartedAt = Date.now()
   for (const [index, check] of checks.entries()) {
+    if (mail.sms === undefined && checkNeedsSms(check, flow.suites)) {
+      unverifiedReason ??= mail.smsDeclared ? 'could not reserve an SMS number for this run' : 'no SMS catcher is available'
+      continue
+    }
     const substituted = substituteCheck(check, values)
     // A check whose attempts failed and then passed is unstable (#50): the run
     // records it in the quarantine store with a reason and a date, and this
@@ -3117,6 +3148,24 @@ async function runCriterion(
         evidence.push(path)
         return record
       }, policy.attempts))
+      continue
+    }
+    if (substituted.kind === 'sms') {
+      const session = mail.sms
+      if (session === undefined) throw new Error('SMS reservation missing after validation')
+      // Reading a text is either proof or a gap. Neither is a failed product assertion to retry.
+      const outcome = await readSms(session, substituted, substituted.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS)
+      sweepRules.push(...valueRules([...session.sweep]))
+      if (outcome.receipt) {
+        const dir = dirFor(index, 0)
+        await mkdir(join(job.evidenceDir, dir), { recursive: true })
+        const path = join(dir, 'sms.json')
+        await writeFile(join(job.evidenceDir, path), JSON.stringify(redactValue(outcome.receipt, sweepRules), null, 2) + '\n')
+        evidence.push(path)
+        if (outcome.status === 'unverified') unverifiedMessages.push(path)
+      }
+      if (outcome.status === 'unverified') unverifiedReason ??= redactText(outcome.reason, sweepRules)
+      else artefacts.forSource('sms').publish(substituted.name, { link: outcome.link, code: outcome.code }, substituted.singleUse === true)
       continue
     }
     if (substituted.kind === 'mail') {
@@ -3669,6 +3718,7 @@ function substituteCheck(check: JobCheck, values: RunValues): JobCheck {
     if (check.actions === undefined) return check
     return { ...check, actions: check.actions.map((action) => mapFlowStrings(action, (value) => substituteValues(value, values))) }
   }
+  if (check.kind === 'sms') return { ...check, body: substituteValues(check.body, values) }
   if (check.kind === 'mail') {
     return {
       ...check,
@@ -3994,8 +4044,9 @@ async function runFlowCheckJob(
       signal: giveUp.signal,
       actions: target === undefined ? check.actions ?? [] : (check.actions ?? []).map((action) => onTarget(action, target.url)),
       page: started.page,
-      // Raw traces can include filled values. A target sign-in keeps the swept log instead.
-      trace: target && check.actions?.some(a => ['password', 'totp', 'backupCode'].includes(a.action)) ? undefined : started.trace,
+      // Traces include filled values and network bodies. Only keep the swept
+      // log when a flow uses a message code, SMS link or target login.
+      trace: mailCodes.length > 0 || (target && check.actions?.some(a => ['password', 'totp', 'backupCode'].includes(a.action))) ? undefined : started.trace,
       loginTarget: target?.url,
       outDir: join(evidenceDir, checkDir),
       tracesDir: join(tracesRoot ?? resolve(evidenceDir, '..', 'traces'), checkDir),
@@ -4402,7 +4453,7 @@ async function recordOutbound(
 }
 
 /**
- * Substitute `{{mail.<name>.link}}` references in a command check's strings at
+ * Substitute mail and SMS references in a command check's strings at
  * run time, from the artefacts the run has observed so far (#69). A reference
  * the registry cannot resolve — no message, no links, or a single-use artefact
  * that is already spent — returns the reason the check is skipped unverified,
@@ -4417,36 +4468,12 @@ function resolveArtefactFields(
   for (const text of [check.run, ...(check.cwd === undefined ? [] : [check.cwd]), ...Object.values(check.env ?? {})]) {
     for (const match of text.matchAll(REFERENCE)) {
       const name = match[1] ?? ''
-      if (name.startsWith('mail.')) names.add(name)
+      if (name.startsWith('mail.') || name.startsWith('sms.')) names.add(name)
     }
   }
-  const consumed: { source: string; artefact: string }[] = []
-  const resolved = new Map<string, string>()
-  // Every reference is resolved before any one is spent: a failure on a
-  // later reference must not burn earlier single-use values (#64).
-  for (const name of names) {
-    // The reference names the mail check between the `mail.` namespace and the
-    // artefact field: {{mail.<name>.link}} reads from the mail check <name>.
-    // Plan time refuses anything else, so a shape that reaches this point is
-    // the run's own bug, and a literal left in a command is not an option.
-    const [namespace, checkName, field] = name.split('.')
-    if (namespace !== 'mail' || checkName === undefined || (field !== 'link' && field !== 'code') || name.split('.').length !== 3) {
-      return { ok: false, reason: `malformed artefact reference {{${name}}}; a reference is {{mail.<name>.link}} or {{mail.<name>.code}}` }
-    }
-  }
-  for (const name of names) {
-    const [, checkName, field] = name.split('.') as [string, string, ArtefactField]
-    const outcome = artefacts.peek(checkName, field)
-    if (!outcome.ok) return outcome
-    resolved.set(name, outcome.artefact)
-    consumed.push({ source: `mail.${checkName}`, artefact: outcome.artefact })
-  }
-  for (const name of names) {
-    const [, checkName, field] = name.split('.') as [string, string, ArtefactField]
-    artefacts.spend(checkName, field, consumer)
-  }
-  const substitute = (text: string): string =>
-    [...resolved.entries()].reduce((acc, [name, artefact]) => acc.split(`{{${name}}}`).join(artefact), text)
+  const read = resolveMessages(names, artefacts, consumer)
+  if (!read.ok) return read
+  const { substitute, consumed } = read
   return {
     ok: true,
     check: {
@@ -4466,7 +4493,7 @@ function resolveArtefactFields(
 }
 
 /**
- * Substitute `{{mail.<name>.<field>}}` references in a flow's open URLs and
+ * Substitute mail and SMS references in a flow's open URLs and
  * typed values at run time (#64). Returns the resolved actions with the values
  * substituted, plus every artefact value that landed on the page, so the
  * caller sweeps them from the action log like the flow's own codes.
@@ -4481,38 +4508,40 @@ function resolveFlowArtefacts(
     mapFlowStrings(action, (value) => {
       for (const match of value.matchAll(REFERENCE)) {
         const name = match[1] ?? ''
-        if (name.startsWith('mail.')) names.add(name)
+        if (name.startsWith('mail.') || name.startsWith('sms.')) names.add(name)
       }
       return value
     })
   }
-  const resolved = new Map<string, string>()
-  const values: string[] = []
-  const codes: string[] = []
-  // The shape of every reference first, then every reference resolved before
-  // any one is spent: a failure on a later reference must not burn earlier
-  // single-use values (#64).
-  for (const name of names) {
-    const [namespace, checkName, field] = name.split('.')
-    if (namespace !== 'mail' || checkName === undefined || (field !== 'link' && field !== 'code') || name.split('.').length !== 3) {
-      return { ok: false, reason: `malformed artefact reference {{${name}}}; a reference is {{mail.<name>.link}} or {{mail.<name>.code}}` }
-    }
+  const read = resolveMessages(names, artefacts, consumer)
+  if (!read.ok) return read
+  return {
+    ok: true, actions: actions.map(action => mapFlowStrings(action, read.substitute)),
+    values: read.consumed.map(entry => entry.artefact), codes: read.withheld,
   }
+}
+
+/** Peek at every value before consuming any. A missing link must not spend a code from another message. */
+function resolveMessages(names: Set<string>, artefacts: Artefacts, consumer: string) {
+  const resolved = new Map<string, string>()
+  const consumed: ResolvedArtefacts['consumed'] = []
+  const withheld: string[] = []
+  const spend: Array<() => void> = []
   for (const name of names) {
-    const [, checkName, field] = name.split('.') as [string, string, ArtefactField]
-    const outcome = artefacts.peek(checkName, field)
+    const [kind, checkName, field] = name.split('.')
+    if ((kind !== 'mail' && kind !== 'sms') || !checkName || (field !== 'link' && field !== 'code') || name.split('.').length !== 3)
+      return { ok: false as const, reason: `malformed artefact reference {{${name}}}` }
+    const ledger = artefacts.forSource(kind)
+    const outcome = ledger.peek(checkName, field)
     if (!outcome.ok) return outcome
     resolved.set(name, outcome.artefact)
-    values.push(outcome.artefact)
-    if (field === 'code') codes.push(outcome.artefact)
+    consumed.push({ source: `${kind}.${checkName}`, artefact: outcome.artefact })
+    if (field === 'code' || kind === 'sms') withheld.push(outcome.artefact)
+    if (outcome.singleUse) spend.push(() => ledger.spend(checkName, field, consumer))
   }
-  for (const name of names) {
-    const [, checkName, field] = name.split('.') as [string, string, ArtefactField]
-    artefacts.spend(checkName, field, consumer)
-  }
-  const substitute = (text: string): string =>
-    [...resolved.entries()].reduce((acc, [name, artefact]) => acc.split(`{{${name}}}`).join(artefact), text)
-  return { ok: true, actions: actions.map((action) => mapFlowStrings(action, (value) => substitute(value))), values, codes }
+  for (const commit of spend) commit()
+  const substitute = (text: string): string => text.replace(REFERENCE, (token, name) => resolved.get(name) ?? token)
+  return { ok: true as const, consumed, withheld, substitute }
 }
 
 interface CheckOutcome {

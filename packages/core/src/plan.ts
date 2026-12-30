@@ -4,6 +4,7 @@ import { requireExecute } from './target-login.js'
 // runtime dependency on the runner.
 import { undeclaredCheckKinds, type FlowAction, type FlowDriverCapabilities, type FlowElement } from './flow.js'
 import { suiteFilterViolation } from './suite-filter.js'
+import { parseSmsCheck, type SmsCheck } from './sms-check.js'
 import { parseMailDelivery, type MailAuthenticationAssertion } from './mail-delivery.js'
 import { parseHttpFields, type HttpCheckFields } from './http-check.js'
 import { identityOfPath, isSnapshotPath } from './locator.js'
@@ -14,7 +15,7 @@ import { UNPLANNABLE_CLASSES, isUnplannableClass, type UnplannableClass } from '
 
 export const PLAN_SCHEMA_VERSION = '1'
 
-export type CheckKind = 'pr-template' | 'command' | 'flow' | 'visual' | 'mail' | 'tool' | 'a11y' | 'http'
+export type CheckKind = 'pr-template' | 'command' | 'flow' | 'visual' | 'mail' | 'sms' | 'tool' | 'a11y' | 'http'
 
 export type FlowActionStep = FlowAction
 
@@ -135,7 +136,7 @@ export interface HttpCheck extends HttpCheckFields {
   inferred?: boolean
 }
 
-export type PlanCheck = PrTemplateCheck | CommandCheck | FlowCheck | VisualCheck | MailCheck | ToolCheck | A11yCheck | HttpCheck
+export type PlanCheck = PrTemplateCheck | CommandCheck | FlowCheck | VisualCheck | MailCheck | (SmsCheck & { inferred?: boolean }) | ToolCheck | A11yCheck | HttpCheck
 
 export interface PlannedCriterion {
   id: string
@@ -260,7 +261,7 @@ function parseTiming(value: unknown): PlanBatchTiming[] | undefined {
 
 export const PLAN_PROFILE_SOURCES: readonly PlanProfileSource[] = ['checkout', 'pull-request', 'none']
 
-const CHECK_KINDS: CheckKind[] = ['pr-template', 'command', 'flow', 'visual', 'mail', 'tool', 'a11y', 'http']
+const CHECK_KINDS: CheckKind[] = ['pr-template', 'command', 'flow', 'visual', 'mail', 'sms', 'tool', 'a11y', 'http']
 
 /** The widest viewport a visual check captures at (#143): wider is a typo, not a screen. */
 export const MAX_VISUAL_WIDTH = 10000
@@ -508,7 +509,7 @@ function parseCheck(value: unknown, base: string, extraFlowActions: readonly str
 
   const kind = value.kind
   if (typeof kind !== 'string' || !CHECK_KINDS.includes(kind as CheckKind))
-    fail(`${base}.kind`, `unknown check kind ${JSON.stringify(kind)} (expected "pr-template", "command", "flow", "visual", "mail", "tool", "a11y" or "http")`)
+    fail(`${base}.kind`, `unknown check kind ${JSON.stringify(kind)} (expected "pr-template", "command", "flow", "visual", "mail", "sms", "tool", "a11y" or "http")`)
   const name = nonEmptyString(value.name, `${base}.name`, 'name')
   const inferred = parseInferred(value.inferred, `${base}.inferred`)
 
@@ -566,6 +567,8 @@ function parseCheck(value: unknown, base: string, extraFlowActions: readonly str
         inferred,
       )
     }
+    case 'sms':
+      return finish(parseSmsCheck(value, base, fail, true), inferred)
     case 'mail': {
       const address = nonEmptyString(value.address, `${base}.address`, 'address')
       const from = value.from === undefined ? undefined : nonEmptyString(value.from, `${base}.from`, 'from')

@@ -1,0 +1,9 @@
+services:
+  app:
+    build: .
+    depends_on: [catcher]
+    ports:
+      - "127.0.0.1:${QARE_APP_PORT:-3000}:3000"
+  catcher:
+    build: .
+    command: ["node", "server.mjs", "catcher"]

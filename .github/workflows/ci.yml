@@ -97,6 +97,12 @@ jobs:
         run: |
           pnpm --filter ./packages/core build
           node scripts/companion-boot.mjs qare-core:ci
+      - name: Sign in through a real browser with a code from the stack's SMS catcher
+        run: |
+          node packages/core/node_modules/playwright-core/cli.js install --only-shell chromium
+          node scripts/sms-browser.mjs
+          mkdir evidence-sms-app
+          node scripts/sms-boot.mjs qare-core:ci evidence-sms-app
       # The same steps against an app booted from a start command in a stock
       # image, with no compose file (#379). The compose app's evidence is
       # set aside first, so both are uploaded.
@@ -146,6 +152,7 @@ jobs:
           path: |
             evidence/
             evidence-compose-app/
+            evidence-sms-app/sms-proof-*/**
             evidence-command-app/
             evidence-egress-app/
             evidence-pinned-app/

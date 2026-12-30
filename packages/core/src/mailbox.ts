@@ -243,8 +243,12 @@ export function recipientsOf(message: MailMessage): { to: string[]; cc: string[]
   return { to: named('to'), cc: named('cc') }
 }
 
+export function messageLinks(body: string): string[] {
+  return [...new Set((body.match(LINK) ?? []).map((link) => link.replace(/[.,;:]+$/, '')))]
+}
+
 export function mailEvidence(message: MailMessage, waitMs: number, polls: number): MailEvidenceMessage {
-  const links = [...new Set((message.body.match(LINK) ?? []).map((link) => link.replace(/[.,;:]+$/, '')))]
+  const links = messageLinks(message.body)
   const { to, cc } = recipientsOf(message)
   return {
     ...(to.length === 0 ? {} : { to }),

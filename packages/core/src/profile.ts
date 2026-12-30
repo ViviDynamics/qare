@@ -7,6 +7,7 @@ import { A11Y_IMPACTS, A11Y_STANDARDS, type A11yAccepted, type A11yImpact, type 
 import { parseDurationMs, shellCharacter } from './duration.js'
 import { hostName } from './cell-wire.js'
 import { CLIENT_HEADERS as CLIENT_WRITTEN_HEADERS, HEADER_NAME, isSecretHeader, parseHttpPath } from './http-check.js'
+import { validRange, type SmsRange } from './sms-source.js'
 import { MAIL_SOURCE_KINDS, type DeclaredMailSource, type MailSourceKind } from './mail-source.js'
 import { channelToolName, nareNameProblem, nareToolName } from './mcp.js'
 import { namesSecret, RedactionError, redactionRules, validateMaskSelectors, type ProfileRedaction } from './redact.js'
@@ -480,6 +481,7 @@ export interface QaProfile {
   flavour?: ImageFlavour
   /** Where the harness reads the mail a check waits for (#67). */
   mail?: ProfileMail
+  sms?: { range: SmsRange; source: { kind: 'catcher'; url: string } }
   /** The host's MCP servers the planner may look through (#93). */
   mcp?: ProfileMcpServer[]
   /**
@@ -879,6 +881,8 @@ function accountOf(fixture: unknown, role: string): ProfileLoginAccount | undefi
 export function validateProfileConfig(config: unknown): QaProfile {
   if (!isRecord(config))
     fail('config.yml', 'config.yml must be a YAML object with app, stubs, visual and suites, or with target, or with client')
+  if (config.sms !== undefined && (config.targets !== undefined || config.target !== undefined || config.client !== undefined))
+    fail('sms', 'only a Compose app can provide an SMS catcher')
   if (config.companions !== undefined && (config.targets !== undefined || config.target !== undefined || config.client !== undefined))
     fail('companions', 'only a Compose profile can replace services')
   if (config.targets !== undefined) {
@@ -899,6 +903,7 @@ export function validateProfileConfig(config: unknown): QaProfile {
   return {
     app,
     ...(companions === undefined ? {} : { companions }),
+    ...(config.sms === undefined ? {} : { sms: parseSms(config.sms, isCommandBoot(app.boot)) }),
     stubs,
     visual: parseVisual(config.visual),
     suites: parseSuites(config.suites),
@@ -1833,6 +1838,18 @@ function suiteSelection(value: Record<string, unknown>, base: string, command: s
   if (!REPORT_FORMATS.includes(report as ReportFormat))
     fail(base, `report ${JSON.stringify(report)} must be one of the formats the runner reads: ${REPORT_FORMATS.join(', ')}`)
   return { filter, report: report as ReportFormat }
+}
+
+function parseSms(value: unknown, command: boolean): NonNullable<QaProfile['sms']> {
+  if (command || !isRecord(value) || !isRecord(value.range) || !isRecord(value.source))
+    fail('sms', 'a Compose app must declare a range and a catcher source')
+  const { first, last } = value.range
+  if (typeof first !== 'string' || typeof last !== 'string' || !validRange(first, last))
+    fail('sms.range', 'use up to 10000 consecutive international test numbers of the same length')
+  const { kind, url } = value.source
+  if (kind !== 'catcher' || typeof url !== 'string' || !/^http:\/\/(?:127\.0\.0\.1|localhost):\{\{run\.app_port\}\}(?:\/[a-zA-Z0-9_-]+)*\/?$/.test(url))
+    fail('sms.source', 'use a catcher on the app loopback port, for example http://127.0.0.1:{{run.app_port}}/sms')
+  return { range: { first, last }, source: { kind, url } }
 }
 
 function parseMail(value: unknown): ProfileMail {

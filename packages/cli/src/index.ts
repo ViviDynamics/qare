@@ -1415,6 +1415,7 @@ async function planCommand(argv: string[], out: Writer, err: Writer): Promise<nu
         ...plannerTargetLogin(profile),
         // A catcher in the run's own stack reaches no person (#494), so a mail
         // check may wait at a QA user's address there.
+        ...(profile?.sms === undefined ? {} : { sms: { catcher: true as const } }),
         ...(profile !== undefined && mailCatcherInStack(profile) ? { mail: { catcher: true as const } } : {}),
         ...(profile?.redact === undefined ? {} : { redact: profile.redact }),
         ...(profile?.commands === undefined ? {} : { commands: profile.commands }),

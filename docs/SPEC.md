@@ -201,7 +201,7 @@ Execute stages, per side (base, head):
 
 1. Provision the application under test from the `.qa/` profile (#75): boot a server from its compose recipe (every service compose starts by default, not only `app.boot.service` and what it depends on, so a worker the app relies on runs too; the boot waits on `app.boot.service`, #510), install a client build from the artefact the profile names for this side, or reach a preview URL. Then prove it is up with a health check the harness runs: an HTTP probe for a server, a launch that opens its first window for a desktop build. A provisioning that fails is `blocked`, with its log attached as `provision.log`, and no criterion is `failed`. See [Provisioning](#provisioning).
 2. Seed the application (#240): once it is healthy and before any check, the harness runs the profile's `app.seed.command`, once for each app it booted on the side. A seed that exits non-zero, outlives `app.seed.timeout` or cannot start ends the side `blocked`: every criterion is `unverified`, naming the seed command and how it ended, with `seed.log` as its evidence, and no check runs against an app that was not seeded. See [Seeding](#seeding).
-3. Run `command` checks (exit code and output), `flow` checks (a fixed action set driven by a client driver, or existing suites), `visual` checks (a page captured at named widths and themes; the head's captures are compared with the base side's, see [Visual checks](#visual-checks)), and `mail` checks (a message waited for and read). Each `command` check also writes `command.json` beside its streams: the command as run, its outcome, and the exit code it closed with. A check that passes silently (`test -f`, `grep -q`) saves no output, so the streams alone read as a check that never ran; the record is the evidence that the harness ran it and captured its result. A captured stream that is not text (a NUL byte, or bytes that are not valid UTF-8, by the same test the evidence sweep uses, held to the bytes the command wrote) is not saved as it came (#470), since the sweep before the upload fails closed on a file it cannot read, and one noisy check must not cost the run every other criterion's evidence and its verdict. Its readable text is kept and only its binary spans are replaced (#524): each span becomes the note `[binary output: <n> bytes that are not text stood here]`, giving the number of bytes the command wrote there, followed by a line end unless the text after it starts with one, so a test runner's result line written after the bytes is still a line of its own. A binary span is a run of bytes that are a NUL or another control character text does not use (everything below 0x20 except backspace, tab, the line ends, vertical tab, form feed and escape, and DEL), bytes that are not valid UTF-8, a C1 control, or U+FFFD, which a decoder upstream wrote for bytes it could not read. A run of text shorter than 16 bytes between two binary bytes counts as part of the span, because random bytes are full of short runs that only look like text; text at the start or end of the stream is kept whatever its length. A stream that is all or mostly binary is replaced whole, as before, by a one-line note naming the check, the number of bytes and that the output was binary: mostly binary means its binary spans are more than half of its bytes, or the text it would keep is only white space, since the text left in such a stream is little more than the strings inside a binary file. The kept text is redacted exactly as any other output is. The notes change only the saved file: the check's outcome and exit code are what the command did. A suite's streams are held to the same rule, after its bound: when the start was dropped, a partial first line of text goes with it. A `flow` check that names a suite saves three files in its check directory (#272): `suite.txt`, the record (the suite's name, the command as run, that it ran uncontained, its outcome, the exit code it closed with, and its reason); `stdout.txt` and `stderr.txt`, what the suite wrote, whatever its outcome. The two streams are swept for secrets like every other evidence file, and each is bounded at 1 MiB with the end kept, because a test run says what failed last: a longer stream loses its start, and the file's first line says so. All three are listed as the criterion's evidence. For a saved stream over 16 KiB the verifier receives up to three excerpts (#587). For example, `stdout.head.txt` and `stdout.tail.txt` preserve both ends of stdout. If the intervening text fits in one more excerpt, `stdout.middle.txt` carries it. Each holds up to 16 KiB of swept text plus labels. Cuts favor complete lines. Labels identify partial lines and say how many bytes are missing between excerpts. The saved stream remains in the evidence for inspection. Short streams reach the verifier whole. A failed suite's reason is `suite <name> exited <code>` followed by how its output ended: the last six lines of stdout and the last three of stderr, without terminal colour codes, each line cut at 200 characters, joined on one line.
+3. Run `command` checks (exit code and output), `flow` checks (a fixed action set driven by a client driver, or existing suites), `visual` checks (a page captured at named widths and themes; the head's captures are compared with the base side's, see [Visual checks](#visual-checks)), and `mail` and `sms` checks (a message waited for and read). Each `command` check also writes `command.json` beside its streams: the command as run, its outcome, and the exit code it closed with. A check that passes silently (`test -f`, `grep -q`) saves no output, so the streams alone read as a check that never ran; the record is the evidence that the harness ran it and captured its result. A captured stream that is not text (a NUL byte, or bytes that are not valid UTF-8, by the same test the evidence sweep uses, held to the bytes the command wrote) is not saved as it came (#470), since the sweep before the upload fails closed on a file it cannot read, and one noisy check must not cost the run every other criterion's evidence and its verdict. Its readable text is kept and only its binary spans are replaced (#524): each span becomes the note `[binary output: <n> bytes that are not text stood here]`, giving the number of bytes the command wrote there, followed by a line end unless the text after it starts with one, so a test runner's result line written after the bytes is still a line of its own. A binary span is a run of bytes that are a NUL or another control character text does not use (everything below 0x20 except backspace, tab, the line ends, vertical tab, form feed and escape, and DEL), bytes that are not valid UTF-8, a C1 control, or U+FFFD, which a decoder upstream wrote for bytes it could not read. A run of text shorter than 16 bytes between two binary bytes counts as part of the span, because random bytes are full of short runs that only look like text; text at the start or end of the stream is kept whatever its length. A stream that is all or mostly binary is replaced whole, as before, by a one-line note naming the check, the number of bytes and that the output was binary: mostly binary means its binary spans are more than half of its bytes, or the text it would keep is only white space, since the text left in such a stream is little more than the strings inside a binary file. The kept text is redacted exactly as any other output is. The notes change only the saved file: the check's outcome and exit code are what the command did. A suite's streams are held to the same rule, after its bound: when the start was dropped, a partial first line of text goes with it. A `flow` check that names a suite saves three files in its check directory (#272): `suite.txt`, the record (the suite's name, the command as run, that it ran uncontained, its outcome, the exit code it closed with, and its reason); `stdout.txt` and `stderr.txt`, what the suite wrote, whatever its outcome. The two streams are swept for secrets like every other evidence file, and each is bounded at 1 MiB with the end kept, because a test run says what failed last: a longer stream loses its start, and the file's first line says so. All three are listed as the criterion's evidence. For a saved stream over 16 KiB the verifier receives up to three excerpts (#587). For example, `stdout.head.txt` and `stdout.tail.txt` preserve both ends of stdout. If the intervening text fits in one more excerpt, `stdout.middle.txt` carries it. Each holds up to 16 KiB of swept text plus labels. Cuts favor complete lines. Labels identify partial lines and say how many bytes are missing between excerpts. The saved stream remains in the evidence for inspection. Short streams reach the verifier whole. A failed suite's reason is `suite <name> exited <code>` followed by how its output ended: the last six lines of stdout and the last three of stderr, without terminal colour codes, each line cut at 200 characters, joined on one line.
 4. Record every outbound connection attempt. Anything outside the stub map is a `refused: missing stub` finding. A booted stack runs contained (#382): every network of it is internal, every service resolves through the run's resolver, which answers a declared stub host with the address of the service that provides it and records any other name, and a relay publishes the stack's ports. Each recorded name no stub declares is `refused: missing stub: <host>:unknown (dns)`, at the head or at the base, and the run is refused; a record the run cannot read leaves it blocked. A connection to a literal address is refused by the network and not recorded, since it names no host. A stack the run cannot contain (no run image to start the resolver from, host networking, an external network, a published udp port) runs uncontained, and its evidence says so and why. See [pipeline.md](pipeline.md#the-stacks-egress-is-contained).
 5. Tear down what was provisioned. A client build the run installed is removed when its side's checks are done; a booted stack is left up for its logs and taken down by the pipeline when the run ends.
 
@@ -566,8 +566,9 @@ fresh for each run. The first minted value is a per-run mail address
 free with it (`{{run.id}}`, `{{run.started_at}}`). A run against a target also mints
 `{{run.target_url}}`, the URL its checks point at, and a run that boots its own
 app mints `{{run.app_port}}`, the host port its compose project publishes the
-app on (#53). Checks may also carry
-`{{mail.<name>.link}}` references, which the harness substitutes at run time
+app on (#53). With a [local SMS catcher](#sms-checks), the checks can use
+`{{run.sms_number}}` after boot and seeding. Checks may also carry
+`{{mail.<name>.link}}` or `{{sms.<name>.link}}` references, which the harness substitutes at run time
 with artefacts the run has observed (single-use artefacts, below). This is
 substitution, not a language: no expressions, no conditionals, no nesting. A
 reference to a name the harness does not mint, to an artefact from a mail check
@@ -953,6 +954,82 @@ refuses, a tagged criterion planned with no http check and no `proofNote`. The
 tag is read from the criterion as asked, not from the model's copy of it.
 `proofNote` is an optional non-empty string on a planned criterion, and the
 loader refuses one on an unplannable criterion, whose reason already says why.
+
+### SMS checks
+
+Use a disposable Compose stack to test the path a visitor takes from
+requesting a text to reaching the next page. The [SMS example](../examples/sms-app)
+includes the app, catcher, profile and a runnable plan. In `.qa/config.yml`
+declare a range of synthetic numbers and the path to the catcher on the
+app's own port.
+
+```yaml
+sms:
+  range: { first: "+12025550100", last: "+12025550199" }
+  source: { kind: catcher, url: "http://127.0.0.1:{{run.app_port}}/sms" }
+```
+
+The numbers include a leading plus and 7 to 15 digits. Use equal widths
+and at most 10,000 consecutive numbers. The URL must use HTTP on
+`127.0.0.1` or `localhost` with `{{run.app_port}}`. The adapter refuses
+redirects. An app that starts from a command, a deployed target and a
+client build cannot declare this source.
+
+1. In a flow, type `{{run.sms_number}}` into the destination field and
+   ask the app to send the text. The run reserves that number in its
+   stack after boot and seeding. An isolated criterion owns its own stack
+   and reservation.
+2. Wait for a case-sensitive substring in the body of a text to that number.
+   The check below also extracts a code.
+
+```json
+{ "kind": "sms", "name": "signin", "body": "Your sign-in code is", "code": {}, "singleUse": true, "timeoutMs": 10000 }
+```
+
+3. Have a later flow type `{{sms.signin.code}}` or open `{{sms.signin.link}}`,
+   the first HTTP or HTTPS link in the message. A command can also consume
+   these values. Use a unique name without dots or braces. The producer
+   must precede its consumer in the same stack. A name shared with a mail
+   check stays separate. With `singleUse: true` a second consumption of
+   the same code or link is unverified.
+
+Omit `code` for a notification. An empty object selects six to eight
+digits. With `"code": {"pattern": "PIN ([A-Z]+)"}` the first capture is
+the code. An exhausted range, unreadable source, missing match by the
+deadline (60 seconds by default) or missing requested code leaves the
+check `unverified` with a reason.
+
+The receipt `sms.json` records when a message arrived, wait time, polls,
+body match, code presence and link count. Message bodies stay in the
+catcher. The runner sweeps the codes and links it reads from later evidence
+and withholds screenshots and traces of flows using either. On exit it
+releases the number and records the count deleted or a cleanup error in
+`sms-cleanup.json`, with a suffix for a named app or isolated criterion.
+
+The [example catcher](../examples/sms-app/catcher.mjs) accepts form fields
+`To` and `Body` on `POST /2010-04-01/Accounts/ACtest/Messages.json`. It
+holds messages in memory. The app exposes only the lease and listing
+operations under `/sms` for the runner. There is no outside delivery.
+Reading a real SMS provider on a deployment remains a follow-up. It shares
+[the credential decision for mail in #217](https://github.com/ViviDynamics/qare/issues/217#issuecomment-8209915882).
+A trusted reader would need to hold the provider credentials. The current
+profile rejects a provider source and rejects `sms` on a deployed target.
+
+To run the browser example from the repository root with the workspace
+installed and Docker available, use the same steps as the Compose CI job.
+
+```sh
+pnpm --filter ./packages/core build
+docker build -f images/core/Dockerfile -t qare-core:ci .
+node packages/core/node_modules/playwright-core/cli.js install --only-shell chromium
+node scripts/sms-boot.mjs qare-core:ci
+```
+
+With Chromium installed, `node scripts/sms-browser.mjs` exercises two
+runs sharing one catcher over loopback without Docker. It checks that the
+two numbers fall in the profile range, that neither run can read the other
+message and that both users reach the dashboard. The hosted Compose job
+also checks stack containment.
 
 ### Mail checks
 

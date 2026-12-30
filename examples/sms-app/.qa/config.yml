@@ -1,0 +1,16 @@
+app:
+  boot: { compose: examples/sms-app/compose.yaml, service: app }
+  health: { http: "http://127.0.0.1:{{run.app_port}}/up", timeout: 180s }
+  seed: { command: "true" }
+stubs:
+  - service: messaging
+    hosts: ["sms.qa.test"]
+    ports: [9200]
+    provided_by: { compose_service: catcher }
+sms:
+  source: { kind: catcher, url: "http://127.0.0.1:{{run.app_port}}/sms" }
+  range: { first: "+12025550100", last: "+12025550199" }
+visual:
+  widths: [1280]
+  themes: [light]
+suites: []
