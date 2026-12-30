@@ -331,3 +331,79 @@ test('qare boundary collect with a policy blocks when the resolver left no recor
   expect(await main([...args, '--policy', join(dir, 'policy.json')], capture().writer, err.writer)).toBe(4)
   expect(err.lines.join('')).toContain('boundary policy')
 })
+
+async function previewRepo() {
+  const urlTemplate = ['https:', '//pr-{{target.name}}.example.test'].join('')
+  const targets = { health: { http: '/up', timeout: '1s' }, urlTemplate, namePattern: '^[0-9]{1,5}$' }
+  const { dir, runArgs } = await repo(JSON.stringify({ targets, explore: 'target', flavour: 'web' }))
+  const probes: string[] = []
+  const boot = {
+    probe: async (url: string) => {
+      probes.push(url)
+      return { ok: true }
+    },
+  }
+  return { dir, runArgs, targets, probes, boot }
+}
+
+test('preview targets agree across qare run, exploration and boundary policy (#609)', async () => {
+  const { dir, runArgs, targets, probes, boot } = await previewRepo()
+  const out = capture()
+  const err = capture()
+  const choice = ['--target-name', '42']
+  expect(await main(['boundary', 'policy', ...runArgs, ...choice], out.writer, err.writer)).toBe(0)
+  const allowed = JSON.parse(out.lines.join('')).allowed.map((it: { host: string }) => it.host)
+  expect(allowed).toEqual(['pr-42.example.test'])
+  expect(await main(['run', ...runArgs, ...choice], out.writer, err.writer, boot)).toBe(0)
+  const result = JSON.parse(await readFile(join(dir, 'evidence', 'result.json'), 'utf8'))
+  const url = targets.urlTemplate.replace('{{target.name}}', '42')
+  expect(probes).toEqual([url + '/up'])
+  expect(result.target).toEqual({ name: '42', url, hosts: ['pr-42.example.test'], comparison: 'none' })
+  expect(JSON.parse(await readFile(join(dir, 'evidence', 'target.json'), 'utf8'))).toEqual(result.target)
+  expect(await main(['explore', 'boot', '--profile', join(dir, '.qa'), '--out', join(dir, 'explore'), ...choice], out.writer, err.writer)).toBe(0)
+  const app = JSON.parse(await readFile(join(dir, 'explore', 'app.json'), 'utf8'))
+  expect(app).toEqual({ origin: url, url: url + '/', hosts: allowed })
+  console.info({ allowed, probes, target: result.target, exploration: app })
+})
+
+test('preview targets reject missing and invalid names before probing (#609)', async () => {
+  const { runArgs, targets, probes, boot } = await previewRepo()
+  const out = capture()
+  const err = capture()
+  expect(await main(['run', ...runArgs], out.writer, err.writer, boot)).toBe(3)
+  expect(err.lines.join('')).toMatch(/--target-name.*namePattern/)
+  const refused = capture()
+  expect(await main(['run', ...runArgs, '--target-name', 'elsewhere'], out.writer, refused.writer, boot)).toBe(3)
+  expect(refused.lines.join('')).toContain('"elsewhere" is outside ' + targets.urlTemplate + ' with namePattern ' + targets.namePattern)
+  const choice = ['--target-name', '42']
+  expect(await main(['run', ...runArgs, ...choice, ...choice], out.writer, err.writer, boot)).toBe(4)
+  expect(await main(['run', ...runArgs, '--target-name', '--version'], out.writer, err.writer, boot)).toBe(4)
+  expect(probes).toEqual([])
+  console.info(err.lines.join(''), refused.lines.join(''), { probes })
+})
+
+test('preview targets resolve job and CLI names and refuse conflicts (#609)', async () => {
+  const { dir, targets, probes, boot } = await previewRepo()
+  const out = capture()
+  const err = capture()
+  const job = {
+    id: 'test', repoPath: dir, baseRef: 'main', headRef: 'HEAD', profile: { path: '.qa' },
+    criteria: [{ id: 'c1', text: 'address', checks: [{ kind: 'command', run: 'node --version' }] }],
+    evidenceDir: join(dir, 'job-evidence'), post: 'none',
+  }
+  const path = join(dir, 'job.json')
+  const choice = ['--target-name', '42']
+  await writeFile(path, JSON.stringify(job))
+  expect(await main(['run', '--job', path, ...choice], out.writer, err.writer, boot)).toBe(0)
+  await writeFile(path, JSON.stringify({ ...job, targetName: '43' }))
+  expect(await main(['run', '--job', path], out.writer, err.writer, boot)).toBe(0)
+  const result = JSON.parse(await readFile(join(job.evidenceDir, 'result.json'), 'utf8'))
+  expect(result.target).toMatchObject({ name: '43', hosts: ['pr-43.example.test'] })
+  expect(await main(['run', '--job', path, ...choice], out.writer, err.writer, boot)).toBe(4)
+  expect(err.lines.join('')).toContain('--target-name "42" conflicts with the job\'s targetName "43"')
+  await writeFile(path, JSON.stringify({ ...job, targetName: 'elsewhere' }))
+  expect(await main(['run', '--job', path], out.writer, err.writer, boot)).toBe(3)
+  expect(err.lines.join('')).toContain('"elsewhere" is outside ' + targets.urlTemplate + ' with namePattern ' + targets.namePattern)
+  expect(probes).toEqual(['42', '43'].map((name) => targets.urlTemplate.replace('{{target.name}}', name) + '/up'))
+  console.info({ probes, target: result.target }, err.lines.join(''))
+})

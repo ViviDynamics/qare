@@ -1,0 +1,9 @@
+targets:
+  health: { http: /up, timeout: 5s }
+  hosts: [static.example.test]
+  pool:
+    - name: green
+      url: https://green.example.test
+    - name: blue
+      url: https://blue.example.test
+      hosts: [blue-static.example.test]

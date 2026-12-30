@@ -548,6 +548,9 @@ export function renderComment(input: RunResult, links: EvidenceLinks = { kind: '
     ...(result.target === undefined
       ? []
       : [
+          ...(result.target.name === undefined ? [] : [
+            `Selected target ${codeSpan(result.target.name)}. Its hosts are ${result.target.hosts!.map((host) => codeSpan(host)).join(', ')}.`,
+          ]),
           `Checked against the running target ${codeSpan(result.target.url)}. Nothing ran at a base revision, so there is no base comparison and no regression was looked for. The target is not a stack this run booted, so its own egress was not contained by the run.`,
           '',
         ]),

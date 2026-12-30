@@ -161,6 +161,7 @@ interface JobBase {
  * `qare plan` and the single-run path know.
  */
 export interface SingleProfileJob extends JobBase {
+  targetName?: string
   profile: JobProfileRef
   criteria: JobCriterion[]
 }
@@ -171,6 +172,7 @@ export interface SingleProfileJob extends JobBase {
  * collide between apps.
  */
 export interface SeveralProfilesJob extends JobBase {
+  targetName?: never
   profiles: JobProfileGroup[]
 }
 
@@ -242,6 +244,7 @@ export function parseJob(input: unknown): Job {
   // The fields are validated in the order a job file names them, so the first
   // mistake a plan made is the first one reported.
   if (input.profiles !== undefined) {
+    if (input.targetName !== undefined) fail('targetName', 'choose a target for a single profile only')
     if (input.profile !== undefined)
       fail('profile', 'a job carries either one profile, or named profiles for several apps, not both')
     if (input.criteria !== undefined)
@@ -253,7 +256,8 @@ export function parseJob(input: unknown): Job {
   const profile = parseProfileRef(input.profile)
   const criteria = parseCriteria(input.criteria)
   const evidenceDir = nonEmptyString(input.evidenceDir, 'evidenceDir', 'evidence output directory')
-  return { ...base, profile, criteria, evidenceDir, post: parsePost(input.post) }
+  const choice = input.targetName === undefined ? {} : { targetName: nonEmptyString(input.targetName, 'targetName', 'target name') }
+  return { ...base, ...choice, profile, criteria, evidenceDir, post: parsePost(input.post) }
 }
 
 /**

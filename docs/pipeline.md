@@ -209,6 +209,7 @@ so use the separate base and head check evidence for revision-specific claims.
 | `verify-batch-size` | empty | How many proven criteria the verifier is asked about in one model turn. Empty keeps qare's default of 1: each proven criterion is its own turn, with its own `max-output-tokens` budget, and the turns' findings are merged. If the verifier repeats itself or reaches `max_tokens`, nare gets one correction for a single criterion. A larger batch splits once into two smaller turns without another cutoff correction (#545, #565). A turn that is still cut off, errors or cannot be read leaves only its own criteria unverified, with the reason, and the verifier's recorded usage is the sum over every turn, the cut-off one included. A passing failure of the model service (HTTP 429 or a gateway status, a closed connection, a timeout) is tried again by nare inside the turn, and each retry is written to the judge job's log by class. It is a setting of its own and not `plan-batch-size`: the planner writes checks and the verifier reads evidence, so the size that suits one says nothing about the other. Every turn carries the diff again, so raise it for a model that answers fast and bills for input. For long suite output the verifier reads the opening observations and final summary in separate files (up to 16 KiB of swept text each). A third file covers the middle if it fits in 16 KiB. Otherwise the opening file reports the omitted byte count. The full saved stream remains available in the evidence. Outside the pipeline the same setting is the `QARE_VERIFY_BATCH_SIZE` environment variable. |
 | `model-key-env` | `OPENAI_API_KEY` | The environment variable the provider reads its key from. Set it to `ANTHROPIC_API_KEY` with `nare-provider: anthropic`. |
 | `profile` | `.qa` | The directory that holds the QA profile. |
+| `target-name` | empty | For a [target set](#choosing-a-target-for-one-run), pass a pool member or a preview name. Every other profile leaves this empty. |
 | `runs-on` | `"ubuntu-latest"` | Where every job runs, as JSON: one label, or a list of labels for your own runners. |
 | `execute-runs-on` | empty | Where execute and main_execute run, in the same JSON form. Self-hosted execution requires a pool different from `runs-on`, unless `ephemeral-runners` is `true`. Empty still means `runs-on` on GitHub-hosted runners. See "Your own runners". |
 | `ephemeral-runners` | empty | `true` declares that each job gets a fresh machine destroyed afterwards, with no docker daemon, volume or cache shared between jobs. This caller declaration is recorded in `result.json` and posted evidence; qare cannot verify the lifecycle. See "Your own runners". |
@@ -1608,9 +1609,34 @@ prompt and every evidence file, as it does the password:
   "credential": "login", "expect": { "status": 422 } }
 ```
 
+### Choosing a target for one run
+
+Use a reviewed [pool or preview template](SPEC.md#choosing-a-target-for-one-run)
+for an app that is already running. If a separate job called `claim`
+reserves the slot and outputs its name, add the dependency and forward
+that name in your existing caller. Keep its other inputs and secrets.
+
+```yaml
+needs: claim
+# In the job that calls the QARE pipeline
+with:
+  target-name: ${{ needs.claim.outputs.slot }}
+```
+
+Keep the reservation through execution and release it in the caller's
+cleanup job even when verification stops. For a preview named by pull
+request number, pass `target-name: pr-${{ github.event.pull_request.number }}`
+on pull request events. For scheduled runs, provide a name that exists
+for that event. No slot is claimed or released by QARE.
+
+The pipeline passes the name to target exploration, planning, VM policy
+and execution. A set requires an explicit name. The profile supplies the
+URL, health path and extra hosts. A fixed target continues to use the
+empty input.
+
 ### Planning against a running target
 
-A target profile (one with a `target` section instead of `app`) boots
+A target profile (one with `target` or `targets` in place of `app`) boots
 nothing, so there is no base app to explore. It can have the planner look at
 the running target instead (#464):
 

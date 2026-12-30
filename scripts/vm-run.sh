@@ -160,6 +160,7 @@ run_plan() {
   HEAD_SHA="$(git rev-parse HEAD)" \
   PR_NUMBER=0 \
   PROFILE="$example/.qa" \
+  TARGET_NAME= \
   FLAKE_ATTEMPTS=2 \
   QUARANTINE=.qa \
   BUILD_CACHE= \

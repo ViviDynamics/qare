@@ -1,0 +1,5 @@
+targets:
+  health: { http: /up, timeout: 5s }
+  hosts: [static.example.test]
+  urlTemplate: https://qa-{{target.name}}.example.test
+  namePattern: '^pr-[0-9]{1,8}$'

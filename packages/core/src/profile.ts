@@ -129,10 +129,17 @@ export interface ProfileApp {
  * reach, besides the target's own.
  */
 export interface ProfileTarget {
+  name?: string
   url: string
   health: { http: string; timeout: string }
   hosts: string[]
 }
+
+/** Reviewed alternatives, retained until the caller supplies a name. */
+export type ProfileTargets = Pick<ProfileTarget, 'health' | 'hosts'> & (
+  | { pool: { name: string; url: string; hosts: string[] }[] }
+  | { urlTemplate: string; namePattern: string }
+)
 
 /**
  * The client drivers a profile may name (#72). The browser is the default and
@@ -404,6 +411,7 @@ export interface QaProfile {
   app?: ProfileApp
   /** A running app to check in place of booting one (#122); exclusive with app. */
   target?: ProfileTarget
+  targets?: ProfileTargets
   /** A build the run launches and drives through a client driver (#72); exclusive with app and target. */
   client?: ProfileClient
   stubs: ProfileStub[]
@@ -817,6 +825,10 @@ function accountOf(fixture: unknown, role: string): ProfileLoginAccount | undefi
 export function validateProfileConfig(config: unknown): QaProfile {
   if (!isRecord(config))
     fail('config.yml', 'config.yml must be a YAML object with app, stubs, visual and suites, or with target, or with client')
+  if (config.targets !== undefined) {
+    if (config.target !== undefined || config.client !== undefined) fail('targets', 'choose just one of target, targets or client')
+    return validateTargetConfig(config)
+  }
   if (config.client !== undefined) return validateClientConfig(config)
   if (config.target !== undefined) return validateTargetConfig(config)
   const commands = config.commands === undefined ? undefined : parseCommands(config.commands)
@@ -864,7 +876,7 @@ function validateTargetConfig(config: Record<string, unknown>): QaProfile {
   const explore = exploreOf(config.explore, config.flavour, 'target')
   const commands = config.commands === undefined ? undefined : parseCommands(config.commands)
   return {
-    target: parseTarget(config.target),
+    ...(config.targets === undefined ? { target: parseTarget(config.target) } : { targets: parseTargets(config.targets) }),
     stubs: [],
     visual: config.visual === undefined ? { widths: [], themes: [] } : parseVisual(config.visual),
     suites: config.suites === undefined ? [] : parseSuites(config.suites),
@@ -1223,6 +1235,104 @@ export function pathOnTarget(targetUrl: string, path: string): string | undefine
   const resolved = new URL(`./${path.replace(/^\/+/, '')}`, base)
   if (resolved.origin !== base.origin || !resolved.pathname.startsWith(base.pathname)) return undefined
   return resolved.href
+}
+
+const TARGET_SLOT = '{{target.name}}'
+const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+
+// A single class with an optional literal prefix, one quantifier and no
+// grouping, alternation or backreferences. The name itself is also bounded.
+function previewPattern(value: unknown): string {
+  const pattern = nonEmptyString(value, 'targets.namePattern', 'preview name pattern')
+  const match = /^\^[a-z0-9-]{0,62}\[(?:a-z|0-9|[a-z0-9]){1,36}-?\](?:\+|\{([1-9]\d?)(?:,([1-9]\d?))?\})\$$/.exec(pattern)
+  if (!match || Number(match[1]) > 63 || Number(match[2]) > 63 || Number(match[1]) > Number(match[2]))
+    fail('targets.namePattern', 'use an anchored DNS name pattern such as ^[a-z0-9-]{1,20}$ or ^pr-[0-9]+$')
+  return pattern
+}
+
+function targetHosts(value: unknown, field: string): string[] {
+  return stringArray(value, field, 'target hosts').map((host) => {
+    const wildcard = host.startsWith('*.')
+    const name = hostName(wildcard ? host.slice(2) : host)
+    if (name === undefined) fail(field, `invalid target host ${JSON.stringify(host)}`)
+    return wildcard ? `*.${name}` : name
+  })
+}
+
+function parseTargets(value: unknown): ProfileTargets {
+  if (!isRecord(value) || !isRecord(value.health)) fail('targets', 'provide a pool or a URL template and a shared health path')
+  for (const key of Object.keys(value)) {
+    if (!['health', 'hosts', 'pool', 'urlTemplate', 'namePattern'].includes(key)) fail(`targets.${key}`, 'unknown target set field')
+  }
+  const http = nonEmptyString(value.health.http, 'targets.health.http', 'health path')
+  if (!http.startsWith('/')) fail('targets.health.http', 'give a path on the selected target such as /up')
+  const health = { http, timeout: nonEmptyString(value.health.timeout, 'targets.health.timeout', 'health timeout') }
+  const hosts = value.hosts === undefined ? [] : targetHosts(value.hosts, 'targets.hosts')
+  if (value.pool !== undefined) {
+    if (!Array.isArray(value.pool) || !value.pool.length || value.urlTemplate !== undefined || value.namePattern !== undefined)
+      fail('targets.pool', 'give a non-empty pool or a URL template with a name pattern')
+    const seen = new Set<string>()
+    const pool = value.pool.map((entry, i) => {
+      const field = `targets.pool[${i}]`
+      if (!isRecord(entry) || typeof entry.name !== 'string' || !DNS_LABEL.test(entry.name))
+        fail(field, 'give each pool member a DNS label as its name')
+      if (seen.has(entry.name)) fail(field, `duplicate target name ${entry.name}`)
+      seen.add(entry.name)
+      for (const key of Object.keys(entry)) {
+        if (!['name', 'url', 'hosts'].includes(key)) fail(`${field}.${key}`, 'pool members take name, url and optional hosts')
+      }
+      const memberHosts = entry.hosts === undefined ? hosts : targetHosts(entry.hosts, `${field}.hosts`)
+      const { url } = parseTarget({ url: entry.url, health })
+      const parsed = new URL(url)
+      if (parsed.username || parsed.password) fail(field, 'keep credentials out of target URLs')
+      return { name: entry.name, url, hosts: memberHosts }
+    })
+    return { pool, health, hosts }
+  }
+
+  const urlTemplate = nonEmptyString(value.urlTemplate, 'targets.urlTemplate', 'preview URL template')
+  // Keep the scheme, suffix, port and path entirely in the reviewed profile.
+  if (!/^https?:\/\/[a-z0-9-]*\{\{target\.name\}\}[a-z0-9-]*\.[a-z0-9.-]+(?::\d+)?(?:\/[^{}\\\s]*)?$/.test(urlTemplate))
+    fail('targets.urlTemplate', 'put one {{target.name}} in the first DNS label below a fixed suffix')
+  const { url } = parseTarget({ url: urlTemplate.replace(TARGET_SLOT, 'a'), health, hosts })
+  if (!new URL(url).hostname.split('.').every((label) => DNS_LABEL.test(label)))
+    fail('targets.urlTemplate', 'give the preview a valid DNS name')
+  return { urlTemplate, namePattern: previewPattern(value.namePattern), health, hosts }
+}
+
+export class TargetSelectionError extends ProfileValidationError {
+  constructor(message: string) {
+    super('targetName', message)
+    this.name = 'TargetSelectionError'
+  }
+}
+
+/** Resolve before planning or execution. The selected profile carries no other destinations. */
+export function selectTarget(profile: QaProfile, name?: string): QaProfile {
+  const { targets, ...rest } = profile
+  if (!targets) {
+    if (name !== undefined) throw new TargetSelectionError(`${JSON.stringify(name)} was supplied but this profile has no target set`)
+    return profile
+  }
+  const choices = 'pool' in targets
+    ? `pool [${targets.pool.map((entry) => entry.name).join(', ')}]`
+    : `${targets.urlTemplate} with namePattern ${targets.namePattern}`
+  if (name === undefined) throw new TargetSelectionError(`supply --target-name (workflow input target-name) for ${choices}`)
+  const invalid = () => new TargetSelectionError(`${JSON.stringify(name)} is outside ${choices}`)
+  let url: string
+  let hosts = targets.hosts
+  if ('pool' in targets) {
+    const entry = targets.pool.find((entry) => entry.name === name)
+    if (!entry) throw invalid()
+    url = entry.url
+    hosts = entry.hosts
+  } else {
+    if (!DNS_LABEL.test(name) || !new RegExp(targets.namePattern).test(name)) throw invalid()
+    url = targets.urlTemplate.replace(TARGET_SLOT, name)
+    const parsed = URL.parse(url)
+    if (!parsed || !DNS_LABEL.test(parsed.hostname.split('.')[0]!)) throw invalid()
+  }
+  return { ...rest, target: { name, ...parseTarget({ url, health: targets.health, hosts }) } }
 }
 
 function parseTarget(value: unknown): ProfileTarget {

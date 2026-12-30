@@ -2848,6 +2848,86 @@ sources exist only in this mode, never in the sandboxed step that executes pull
 request code, and anything that cannot be reached is reported as `unverified`
 with the reason named, never as a failed criterion.
 
+### Choosing a target for one run
+
+A single-profile job can use `targets` in place of `target` (#609).
+The profile defines the destinations. The caller supplies a name.
+
+#### A shared pool
+
+An orchestrator claims a slot from the shared pool and waits for its
+deployment. If it claims `blue`, it passes `--target-name blue` to
+`qare run` to check `https://blue.example.test`. The orchestrator releases
+the slot during cleanup, even if the check fails.
+
+```yaml
+targets:
+  health: { http: /up, timeout: 5s }
+  hosts: [static.example.test]
+  pool:
+    - name: green
+      url: https://green.example.test
+    - name: blue
+      url: https://blue.example.test
+      hosts: [blue-static.example.test]
+```
+
+Here `green` can reach its own host and `static.example.test`. The list on
+`blue` replaces the shared list. An empty list allows just the target's
+own host. The health path resolves under the selected URL, including any
+path prefix. Pool names are unique lower-case DNS labels.
+
+#### A preview environment per pull request
+
+For a preview environment per pull request, the caller builds the name
+from the pull request number. For pull request 42, `--target-name pr-42`
+selects `https://qa-pr-42.example.test`. The template fixes the parent
+domain and the pattern limits the names the caller can supply.
+
+```yaml
+targets:
+  health: { http: /up, timeout: 5s }
+  hosts: [static.example.test]
+  urlTemplate: https://qa-{{target.name}}.example.test
+  namePattern: '^pr-[0-9]{1,8}$'
+```
+
+The template takes one `{{target.name}}`. Both the name and the completed
+label use 1 to 63 lower-case ASCII letters, digits or interior hyphens.
+The pattern must have anchors, an optional literal prefix, one character
+class using those characters or the ranges `a-z` and `0-9`, and one
+quantifier (`+`, `{n}` or `{min,max}` with bounds from 1 to 63). For
+example, `^[a-z0-9-]{1,20}$` permits short slot names. A caller cannot
+supply a scheme, suffix, port, path or extra host.
+
+#### Passing the name and checking the result
+
+Pass `targetName: blue` in the job, or use `--target-name blue` with
+`qare plan`, `qare run`, `qare check` or `qare boundary policy`. The name
+belongs to the run. A job and a flag must agree. A set requires a name
+even when the pool has one member. A missing name or a name outside the
+set stops selection before the model or the health probe. Omit the input
+for a fixed `target.url`.
+
+The selected URL becomes `{{run.target_url}}`. Only that target contributes
+hosts to the VM policy. Separately declared mail sources and `outbound.hosts`
+still apply. The [result](schemas.md#resultjson-schemaversion-1), `target.json`
+and pull request comment identify the choice. These identify where the
+run went. They do not attest which revision the site served.
+
+Both example profiles live under [examples/target-sets](../examples/target-sets).
+After `pnpm build`, run `node --test examples/test/target-sets.test.mjs`
+to exercise the built CLI against a local HTTP server. The server sees
+the selected hostname on both the health probe (`GET /up`) and the
+application request (`GET /site`). The response names the site that answered.
+
+The [CI workflow](../.github/workflows/ci.yml) builds the CLI and runs
+the examples and package tests with `pnpm test`. The
+[orchestrator test](../packages/cli/test/orchestrator.test.ts) runs the
+command above and checks the names and hosts against this guide. Each
+request reports its method, path, host and status. The examples use
+loopback and need no deployed environment.
+
 ## Triggers
 
 - CI completes green on a PR (`workflow_run`), once per head SHA.

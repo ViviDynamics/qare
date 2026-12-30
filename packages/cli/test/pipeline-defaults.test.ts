@@ -282,3 +282,24 @@ test('only named lockfiles reach qare plan and qare judge through the same scrub
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('a caller selects a reviewed target in exploration, planning and both execution lanes (#609)', () => {
+  expect(inputs['target-name']).toMatchObject({ type: 'string', default: '' })
+  const steps = Object.values(pipeline.jobs).flatMap((job) => job.steps)
+    .filter((step) => step.run?.includes('--target-name'))
+  expect(steps).toHaveLength(4)
+  for (const step of steps) {
+    expect(step).toMatchObject({ env: { TARGET_NAME: '${{ inputs.target-name }}' } })
+    const run = step.run!
+    expect(run).not.toContain('${{ inputs.target-name }}')
+    expect(run).toContain('target_args=()')
+    expect(run).toContain('target_args=(--target-name "$TARGET_NAME")')
+    if (run.includes('vm_run=')) {
+      expect(run).toMatch(/vm_run=\(qare run[^\n]+\n.*"\$\{target_args\[@\]\}".*--evidence evidence\)/)
+      expect(run).toMatch(/qare run --plan plan.json \\\n[^]*?"\$\{target_args\[@\]\}"/)
+      expect(run).toContain('qare boundary policy "${vm_run[@]:2}"')
+    } else {
+      expect(run).toMatch(/qare (?:explore boot|plan) [^]*?"\$\{target_args\[@\]\}"/)
+    }
+  }
+})

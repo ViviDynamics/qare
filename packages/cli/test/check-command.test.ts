@@ -270,3 +270,32 @@ test('what the verifier overturned is reported, as qare judge reports it', async
 
   expect(err.text()).toContain('verifier: check-1 failed: verifier: wrong page (checks/check-1/0/stdout.txt)')
 })
+
+test('check and plan accept a reviewed target name and refuse a mismatch before consulting nare (#609)', async () => {
+  const repo = await targetRepo()
+  const qa = join(repo, '.qa')
+  const targets = {
+    health: { http: '/health', timeout: '1s' },
+    pool: [{ name: 'one', url: TARGET_URL }, { name: 'two', url: TARGET_URL.replace('wiki', 'two') }],
+  }
+  await writeFile(join(qa, 'config.yml'), JSON.stringify({ targets }))
+  const nare = await fakeNare(PLAN)
+  const out = capture()
+  const err = capture()
+  const input = ['check', ...PLAN.criteria.map((it) => it.text), ...args(repo, '--nare', nare.binary)]
+  await writeFile(join(repo, 'criteria.json'), JSON.stringify(PLAN.criteria.map(({ id, text }) => ({ id, text }))))
+  await writeFile(join(repo, 'diff'), '')
+  const plan = ['plan', '--out', join(repo, 'plan.json'), '--criteria', join(repo, 'criteria.json'), '--diff', join(repo, 'diff'), '--profile', qa, '--nare', nare.binary]
+  for (const cmd of [input, plan]) {
+    expect(await main([...cmd, '--target-name', 'elsewhere'], out.writer, err.writer, UP)).toBe(4)
+    expect(err.text()).toMatch(/elsewhere.*one.*two/)
+  }
+  expect(await nare.prompts()).toEqual([])
+  expect(await main([...plan, '--target-name', 'two'], out.writer, err.writer, UP), err.text()).toBe(0)
+  expect(await main([...input, '--target-name', 'two'], out.writer, err.writer, UP), err.text()).toBe(2)
+  const prompts = (await nare.prompts()).join('\n')
+  expect(prompts).toContain('two.example.test')
+  expect(prompts).not.toContain('wiki.example.test')
+  const result = loadResult(await readFile(join(repo, 'evidence', 'judged-result.json'), 'utf8'))
+  expect(result.target).toMatchObject({ name: 'two', url: targets.pool[1]!.url })
+})

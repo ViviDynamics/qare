@@ -130,6 +130,18 @@ plan's fields (`planUsage`, `planProfile`, `planExploreSkipped`) and
 | `advisory` | document | optional (#150): what the advisory UX review reported, written by the judge step onto `judged-result.json` after the verdict is computed. Nothing that computes an outcome or a verdict reads it, and judging a result that carries it drops it. `advisory.status` is `"reviewed"` or `"unavailable"`; `unavailable` carries a non-empty `advisory.reason`, which names a fixed failure class for a model call that failed and never the call's own words (#469). `advisory.screens` is the array of evidence directories the reviewer was asked about (relative paths). `advisory.dismissed` is an optional array of the ids left out because a person dismissed them, and `advisory.usage` an optional `{ inputTokens, outputTokens }`, the reviewer model's spend |
 | `findings` | `advisory` | required array, at most 12, the most severe first. Each finding carries `id` (8 lowercase hex characters: its screen, category and element, hashed), `screen` (a relative path, one of `advisory.screens`), `criterionId` (the criterion whose check drove the screen; context, never a judgement of it), `category` (`"label"`, `"error-message"`, `"consistency"`, `"flow"`, `"copy"`, `"layout"`, `"feedback"` or `"other"`), `severity` (`"high"`, `"medium"` or `"low"`), `saw` and `why` (non-empty strings, redacted), and optionally `element` and `screenshot` (a relative path to a screenshot the run saved). A finding has no field that names an outcome |
 
+### Named targets
+
+When a job specifies `targetName`, the target record also includes `name`
+and `hosts`. The first host belongs to `url`. The rest are the selected
+target's additional hosts. Both fields appear together in the result and
+in the redacted `target.json` evidence file. A single fixed target retains
+its existing `url` and `comparison` fields.
+
+```json
+{ "name": "blue", "url": "https://blue.example.test", "hosts": ["blue.example.test", "blue-static.example.test"], "comparison": "none" }
+```
+
 ### boundary.json (schemaVersion "1")
 
 Written beside `result.json` by the runner, outside the VM, when a run under

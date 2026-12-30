@@ -11,7 +11,7 @@ import { startMcpToolServer, startRegisteredMcpSources, mcpRecordsFile, type Mcp
 import { PLAN_SCHEMA_VERSION, type Plan } from './plan.js'
 import { NO_DIFF, planFailureDetail, planFailureReason, planRun } from './plan-step.js'
 import { qaMdPages } from './qa-md-pages.js'
-import { ProfileMissingError, loadProfile, loginSecrets, type QaProfile } from './profile.js'
+import { ProfileMissingError, loadProfile, selectTarget, loginSecrets, type QaProfile } from './profile.js'
 import { redactText, redactionRules, valueRules } from './redact.js'
 import type { RunResult } from './result.js'
 import { runJob, type FlowSessionFactory } from './run.js'
@@ -30,6 +30,7 @@ export interface CheckOptions {
   criteria: string[]
   /** The `.qa/` profile directory. */
   profileDir: string
+  targetName?: string
   /** Where command checks run. */
   repoPath: string
   evidenceDir: string
@@ -118,7 +119,7 @@ export async function checkCriteria(opts: CheckOptions): Promise<CheckOutcome> {
   const plan =
     profile === undefined
       ? unplanned(criteria, 'there is no usable profile to plan against')
-      : await planOrReport(opts.planner, criteria, profile, opts.evidenceDir, notes, opts.repoPath)
+      : await planOrReport(opts.planner, criteria, selectTarget(profile, opts.targetName), opts.evidenceDir, notes, opts.repoPath)
   await writeFile(join(opts.evidenceDir, 'plan.json'), `${JSON.stringify(plan, null, 2)}\n`)
 
   const { job, notes: runNotes } = jobFromPlan(plan, {
@@ -129,6 +130,7 @@ export async function checkCriteria(opts: CheckOptions): Promise<CheckOutcome> {
     headRef: 'as running',
     // Loaded once: the run gets the profile validated here. A missing one
     // goes by path, so the run refuses it and names the gap.
+    targetName: opts.targetName,
     profile: profile === undefined ? { path: opts.profileDir } : { inline: profile },
     evidenceDir: opts.evidenceDir,
   })

@@ -127,6 +127,10 @@ on:
         description: The directory that holds the repository's QA profile (config.yml, QA.md, stubs).
         type: string
         default: .qa
+      target-name:
+        description: Name from the profile's reviewed pool or preview pattern. Required when the profile declares targets.
+        type: string
+        default: ''
       nare-model:
         description: The model the planner and the verifier ask, as the provider names it.
         type: string
@@ -1116,12 +1120,15 @@ jobs:
         env:
           IMAGE_REF: ${{ steps.explore-image.outputs.digest }}
           PROFILE: ${{ inputs.profile }}
+          TARGET_NAME: ${{ inputs.target-name }}
         run: |
           set -euo pipefail
+          target_args=()
+          if [ -n "${TARGET_NAME:-}" ]; then target_args=(--target-name "$TARGET_NAME"); fi
           mkdir -p .qare-explore
           if ! docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp \
               -v "$PWD:$PWD" -w "$PWD" \
-              "$IMAGE_REF" qare explore boot --profile "$PROFILE" --out .qare-explore; then
+              "$IMAGE_REF" qare explore boot --profile "$PROFILE" --out .qare-explore "${target_args[@]}"; then
             echo "the target could not be named for exploration, so nothing was planned" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
@@ -1207,10 +1214,13 @@ jobs:
           QARE_PLAN_BATCH_SIZE: ${{ inputs.plan-batch-size }}
           QARE_PLAN_CONCURRENCY: ${{ inputs.plan-concurrency }}
           PROFILE: ${{ inputs.profile }}
+          TARGET_NAME: ${{ inputs.target-name }}
           PLAN_PROFILE: ${{ needs.collect.outputs.plan-profile }}
           EXPLORE_ENDPOINT: ${{ steps.serve.outputs.endpoint }}
         run: |
           set -euo pipefail
+          target_args=()
+          if [ -n "${TARGET_NAME:-}" ]; then target_args=(--target-name "$TARGET_NAME"); fi
           # Fail closed (rule 6): a planner without a key is stopped here, by
           # name, rather than left to fail somewhere inside the model call.
           if [ -z "$MODEL_KEY" ]; then
@@ -1294,7 +1304,7 @@ jobs:
             -v "$PWD:$PWD" -w "$PWD" \
             "$IMAGE_REF" qare plan \
             --criteria criteria.json --diff change-planner.diff --out plan.json \
-            --nare /usr/local/bin/nare "${profile_args[@]}" "${flow_actions[@]}" "${explore_args[@]}" 2>plan.err; then
+            --nare /usr/local/bin/nare "${profile_args[@]}" "${flow_actions[@]}" "${explore_args[@]}" "${target_args[@]}" 2>plan.err; then
             # The planner's copy of the diff (scrubbed of the values the
             # change adds, with the paths the caller names left out) is what
             # the planner always reads. Any failure surfaces as it happened.
@@ -1864,11 +1874,14 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PROFILE: ${{ inputs.profile }}
+          TARGET_NAME: ${{ inputs.target-name }}
           FLAKE_ATTEMPTS: ${{ inputs.flake-attempts }}
           QUARANTINE: ${{ inputs.quarantine }}
           BUILD_CACHE: ${{ inputs.build-cache }}
         run: |
           set -uo pipefail
+          target_args=()
+          if [ -n "${TARGET_NAME:-}" ]; then target_args=(--target-name "$TARGET_NAME"); fi
           # The run's own facts come from here rather than from the plan: a
           # plan is the same wherever it runs (#105). The run executes inside
           # the flavour image, so the runner's own record names the image ref
@@ -1975,7 +1988,7 @@ jobs:
               -e QARE_SELF_HOSTED="${QARE_SELF_HOSTED:-}" -e QARE_EPHEMERAL_RUNNERS="${QARE_EPHEMERAL_RUNNERS:-}"
               -v "$PWD:$PWD" -w "$PWD" "${base_mount[@]}" "${quarantine_mount[@]}")
             vm_run=(qare run --plan plan.json --id "pr-${PR_NUMBER}" --repo "$PWD" --base "$BASE_SHA" --head "$HEAD_SHA"
-              --profile "$PROFILE" "${base_args[@]}" --flake-attempts "$FLAKE_ATTEMPTS" "${quarantine_args[@]}" --evidence evidence)
+              --profile "$PROFILE" "${base_args[@]}" --flake-attempts "$FLAKE_ATTEMPTS" "${quarantine_args[@]}" "${target_args[@]}" --evidence evidence)
             # The build cache (#381), read and never written: restored on the
             # runner, it goes in on the inputs disk at its own path.
             vm_cache_args=()
@@ -2057,6 +2070,7 @@ jobs:
               --base "$BASE_SHA" \
               --head "$HEAD_SHA" \
               --profile "$PROFILE" \
+              "${target_args[@]}" \
               "${base_args[@]}" \
               --flake-attempts "$FLAKE_ATTEMPTS" \
               "${quarantine_args[@]}" \
@@ -3787,11 +3801,14 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
           PROFILE: ${{ inputs.profile }}
+          TARGET_NAME: ${{ inputs.target-name }}
           FLAKE_ATTEMPTS: ${{ inputs.flake-attempts }}
           QUARANTINE: ${{ inputs.quarantine }}
           BUILD_CACHE: ${{ inputs.build-cache }}
         run: |
           set -uo pipefail
+          target_args=()
+          if [ -n "${TARGET_NAME:-}" ]; then target_args=(--target-name "$TARGET_NAME"); fi
           # One revision, so one side: the base and the head are the same
           # commit, the run says there is nothing to compare, and whether a
           # failure is a regression is the ledger's record to say, not a
@@ -3857,7 +3874,7 @@ jobs:
               -e QARE_SELF_HOSTED="${QARE_SELF_HOSTED:-}" -e QARE_EPHEMERAL_RUNNERS="${QARE_EPHEMERAL_RUNNERS:-}"
               -v "$PWD:$PWD" -w "$PWD" "${quarantine_mount[@]}")
             vm_run=(qare run --plan plan.json --id "main-${RUN_ID}-${RUN_ATTEMPT}" --repo "$PWD" --base "$HEAD_SHA" --head "$HEAD_SHA"
-              --profile "$PROFILE" --flake-attempts "$FLAKE_ATTEMPTS" "${quarantine_args[@]}" --evidence evidence)
+              --profile "$PROFILE" --flake-attempts "$FLAKE_ATTEMPTS" "${quarantine_args[@]}" "${target_args[@]}" --evidence evidence)
             # The build cache (#381): what was restored goes in on the inputs
             # disk, and the layers the run's builds export come back on a disk
             # of their own (--cache-out), read by qare's extractor once the VM
@@ -3933,6 +3950,7 @@ jobs:
               --base "$HEAD_SHA" \
               --head "$HEAD_SHA" \
               --profile "$PROFILE" \
+              "${target_args[@]}" \
               --flake-attempts "$FLAKE_ATTEMPTS" \
               "${quarantine_args[@]}" \
               "${cache_args[@]}" \
