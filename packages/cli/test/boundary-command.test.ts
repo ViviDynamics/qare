@@ -407,3 +407,21 @@ test('preview targets resolve job and CLI names and refuse conflicts (#609)', as
   expect(probes).toEqual(['42', '43'].map((name) => targets.urlTemplate.replace('{{target.name}}', name) + '/up'))
   console.info({ probes, target: result.target }, err.lines.join(''))
 })
+
+test('dataset input refuses flags, duplicates and conflicts before probing (#608)', async () => {
+  const { dir, runArgs, probes, boot } = await previewRepo()
+  const out = capture()
+  const err = capture()
+  for (const args of [['--version'], [''], ['a', '--expected-dataset', 'b']]) {
+    expect(await main(['run', ...runArgs, '--target-name', '42', '--expected-dataset', ...args], out.writer, err.writer, boot)).toBe(4)
+  }
+  const file = join(dir, 'job.json')
+  await writeFile(file, JSON.stringify({
+    id: 'seed', repoPath: dir, headRef: 'def', baseRef: 'abc', post: 'none', profile: { path: '.qa' },
+    criteria: [{ id: 'ok', text: 'shop opens', checks: [{ kind: 'command', run: 'node --version' }] }],
+    expectedDataset: 'one', targetName: '42', evidenceDir: join(dir, 'evidence'),
+  }))
+  expect(await main(['run', '--job', file, '--expected-dataset', 'two'], out.writer, err.writer, boot)).toBe(4)
+  expect(err.lines.join('')).toMatch(/--expected-dataset.*conflicts/)
+  expect(probes).toEqual([])
+})

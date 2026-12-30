@@ -18,6 +18,7 @@ export interface RunContext {
   /** The single form's profile. A plan that names its profiles carries them instead. */
   profile?: JobProfileRef
   targetName?: string
+  expectedDataset?: string
   evidenceDir: string
   post?: JobPostTarget
 }
@@ -186,6 +187,7 @@ export function jobFromPlan(plan: Plan, context: RunContext): { job: Job; notes:
         baseRef: context.baseRef,
         headRef: context.headRef,
         targetName: context.targetName,
+        expectedDataset: context.expectedDataset,
         profiles: groups.filter((group) => group.criteria.length > 0),
         evidenceDir: context.evidenceDir,
         post: context.post ?? 'none',
@@ -204,6 +206,7 @@ export function jobFromPlan(plan: Plan, context: RunContext): { job: Job; notes:
       headRef: context.headRef,
       profile: context.profile,
       targetName: context.targetName,
+      expectedDataset: context.expectedDataset,
       criteria,
       evidenceDir: context.evidenceDir,
       post: context.post ?? 'none',

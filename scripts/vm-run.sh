@@ -161,6 +161,7 @@ run_plan() {
   PR_NUMBER=0 \
   PROFILE="$example/.qa" \
   TARGET_NAME= \
+  EXPECTED_DATASET= \
   FLAKE_ATTEMPTS=2 \
   QUARANTINE=.qa \
   BUILD_CACHE= \

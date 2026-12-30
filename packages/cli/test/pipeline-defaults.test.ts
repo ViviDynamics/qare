@@ -284,6 +284,7 @@ test('only named lockfiles reach qare plan and qare judge through the same scrub
 })
 
 test('a caller selects a reviewed target in exploration, planning and both execution lanes (#609)', () => {
+  expect(inputs['expected-dataset']).toMatchObject({ type: 'string', default: '' })
   expect(inputs['target-name']).toMatchObject({ type: 'string', default: '' })
   const steps = Object.values(pipeline.jobs).flatMap((job) => job.steps)
     .filter((step) => step.run?.includes('--target-name'))
@@ -295,6 +296,9 @@ test('a caller selects a reviewed target in exploration, planning and both execu
     expect(run).toContain('target_args=()')
     expect(run).toContain('target_args=(--target-name "$TARGET_NAME")')
     if (run.includes('vm_run=')) {
+      expect(step).toMatchObject({ env: { EXPECTED_DATASET: '${{ inputs.expected-dataset }}' } })
+      expect(run).not.toContain('${{ inputs.expected-dataset }}')
+      expect(run).toContain('target_args+=(--expected-dataset "$EXPECTED_DATASET")')
       expect(run).toMatch(/vm_run=\(qare run[^\n]+\n.*"\$\{target_args\[@\]\}".*--evidence evidence\)/)
       expect(run).toMatch(/qare run --plan plan.json \\\n[^]*?"\$\{target_args\[@\]\}"/)
       expect(run).toContain('qare boundary policy "${vm_run[@]:2}"')

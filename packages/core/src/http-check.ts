@@ -35,8 +35,16 @@ export const CLIENT_HEADERS: ReadonlySet<string> = new Set([
   'expect',
 ])
 
+/** Headers whose value is a credential, whichever way it travels. */
+const SECRET_HEADERS = new Set(['authorization', 'proxy-authorization', 'cookie', 'set-cookie'])
+
+export function isSecretHeader(name: string): boolean {
+  const lower = name.toLowerCase()
+  return SECRET_HEADERS.has(lower) || /(?:^|-)(?:api-?key|auth|token|secret|password|session)(?:-|$)/.test(lower)
+}
+
 /** A header name as RFC 9110 writes a token. */
-const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
+export const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
 
 /** One matcher on a response header, named case-insensitively. */
 export interface HttpHeaderAssertion {
@@ -98,7 +106,7 @@ export function parseHttpFields(value: Record<string, unknown>, base: string, fa
   const method = value.method
   if (typeof method !== 'string' || !(HTTP_METHODS as readonly string[]).includes(method))
     fail(`${base}.method`, `method must be one of ${HTTP_METHODS.join(', ')}`)
-  const path = parsePath(value.path, `${base}.path`, fail)
+  const path = parseHttpPath(value.path, `${base}.path`, fail)
   const headers = parseHeaders(value.headers, `${base}.headers`, fail)
   let body: string | undefined
   if (value.body !== undefined) {
@@ -137,7 +145,7 @@ export function parseHttpFields(value: Record<string, unknown>, base: string, fa
   }
 }
 
-function parsePath(value: unknown, field: string, fail: Fail): string {
+export function parseHttpPath(value: unknown, field: string, fail: Fail): string {
   if (typeof value !== 'string' || value === '') fail(field, 'path must be a non-empty string')
   // A path, and only a path: the run resolves it on the app it booted or on
   // the profile's target, so a plan never names a host (#378).

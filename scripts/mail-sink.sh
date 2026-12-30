@@ -54,6 +54,7 @@ HEAD_SHA="$(git rev-parse HEAD)" \
 PR_NUMBER=0 \
 PROFILE=examples/mail-app/.qa \
 TARGET_NAME= \
+EXPECTED_DATASET= \
 FLAKE_ATTEMPTS=1 \
 QUARANTINE= \
 BUILD_CACHE= \

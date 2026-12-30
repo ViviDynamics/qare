@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { parse as parseYaml } from 'yaml'
+import { isTargetMarker } from './target-marker.js'
 import { parseMailDelivery, type MailAuthenticationAssertion } from './mail-delivery.js'
 import { isUnsafeProfileName, type QaProfile } from './profile.js'
 import { suiteFilterViolation } from './suite-filter.js'
@@ -162,6 +163,7 @@ interface JobBase {
  */
 export interface SingleProfileJob extends JobBase {
   targetName?: string
+  expectedDataset?: string
   profile: JobProfileRef
   criteria: JobCriterion[]
 }
@@ -173,6 +175,7 @@ export interface SingleProfileJob extends JobBase {
  */
 export interface SeveralProfilesJob extends JobBase {
   targetName?: never
+  expectedDataset?: never
   profiles: JobProfileGroup[]
 }
 
@@ -244,6 +247,7 @@ export function parseJob(input: unknown): Job {
   // The fields are validated in the order a job file names them, so the first
   // mistake a plan made is the first one reported.
   if (input.profiles !== undefined) {
+    if (input.expectedDataset !== undefined) fail('expectedDataset', 'expect a dataset for a single profile only')
     if (input.targetName !== undefined) fail('targetName', 'choose a target for a single profile only')
     if (input.profile !== undefined)
       fail('profile', 'a job carries either one profile, or named profiles for several apps, not both')
@@ -257,7 +261,13 @@ export function parseJob(input: unknown): Job {
   const criteria = parseCriteria(input.criteria)
   const evidenceDir = nonEmptyString(input.evidenceDir, 'evidenceDir', 'evidence output directory')
   const choice = input.targetName === undefined ? {} : { targetName: nonEmptyString(input.targetName, 'targetName', 'target name') }
-  return { ...base, ...choice, profile, criteria, evidenceDir, post: parsePost(input.post) }
+  const dataset = input.expectedDataset === undefined ? {} : { expectedDataset: parseExpectedDataset(input.expectedDataset) }
+  return { ...base, ...choice, ...dataset, profile, criteria, evidenceDir, post: parsePost(input.post) }
+}
+
+export function parseExpectedDataset(value: unknown): string {
+  if (!isTargetMarker(value)) fail('expectedDataset', 'give a non-empty dataset of up to 256 characters without surrounding whitespace or controls')
+  return value
 }
 
 /**
