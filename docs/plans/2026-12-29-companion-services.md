@@ -16,7 +16,7 @@ A Compose profile can replace a service with an image built from a GitHub reposi
 ## Tasks
 
 - [x] 1. Validate declarations and pairing inputs, including duplicate or invalid services.
-- [ ] 2. Test resolution, deduplication, Docker inspection and missing images before either side boots.
+- [x] 2. Test resolution, deduplication, Docker inspection and missing images before either side boots.
 - [ ] 3. Exercise default and paired Compose overrides, failures, evidence, comments and result loading.
 - [ ] 4. Verify VM discovery and the transfer of the pinned images without guest network access.
 - [ ] 5. Exercise CLI and workflow inputs, a two-repository example, and the full preflight.

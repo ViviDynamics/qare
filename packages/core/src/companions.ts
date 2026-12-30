@@ -1,0 +1,114 @@
+import { defaultRunDocker, type RunDocker } from './base-image.js'
+import { parseCompanions, type ProfileCompanion } from './profile.js'
+
+export interface CompanionRequest extends ProfileCompanion {
+  side: 'base' | 'head'
+  profile?: string
+  pullRequest?: number
+}
+
+/** A commit and the rendered tag, then the immutable identity observed at pull time. */
+export type CompanionImage = CompanionRequest & { digest: string }
+export type ResolveCompanion = (request: CompanionRequest) => Promise<string>
+export const COMMIT = /^[0-9a-f]{40}$/
+export const DIGEST = /^sha256:[0-9a-f]{64}$/
+
+type Read = (url: string, options: RequestInit) => Promise<Response>
+
+/** No checkout, redirects or ambient credentials. The paired ref is the PR head, never the test merge. */
+export async function githubCommit(request: CompanionRequest, read: Read = fetch): Promise<string> {
+  const { repository, revision, pullRequest } = request
+  const path = pullRequest === undefined ? `commits/${encodeURIComponent(revision)}` : `pulls/${pullRequest}`
+  const response = await read(`https://api.github.com/repos/${repository}/${path}`, {
+    signal: AbortSignal.timeout(15_000), redirect: 'error', credentials: 'omit',
+  })
+  if (!response.ok) throw new Error(`GitHub returned HTTP ${response.status}`)
+  const body = await response.json() as { sha?: unknown; head?: { sha?: unknown } }
+  const sha = pullRequest === undefined ? body.sha : body.head?.sha
+  if (typeof sha !== 'string' || !COMMIT.test(sha)) throw new Error('GitHub did not return a commit')
+  return sha
+}
+
+export function companionRequest(value: unknown): CompanionRequest {
+  if (!value || typeof value !== 'object') throw new Error('expected a companion request')
+  const { side, pullRequest, profile, ...spec } = value as CompanionRequest
+  const [parsed] = parseCompanions([spec])
+  if (!parsed || (side !== 'base' && side !== 'head') ||
+      (pullRequest !== undefined && (side !== 'head' || !Number.isSafeInteger(pullRequest) || pullRequest <= 0)) ||
+      (profile !== undefined && (typeof profile !== 'string' || !/^[\w.-]+$/.test(profile))))
+    throw new Error('invalid companion profile, side or pull request')
+  return { ...parsed, side, ...(profile === undefined ? {} : { profile }), ...(pullRequest === undefined ? {} : { pullRequest }) }
+}
+
+/** Freeze a moving branch or PR once for the entire job, even across profiles. */
+export async function resolveReferences(requests: CompanionRequest[], resolve: ResolveCompanion = githubCommit): Promise<CompanionRequest[]> {
+  const commits = new Map<string, string>()
+  const pins = []
+  for (const spec of requests.map(companionRequest)) {
+    const { repository, revision, pullRequest } = spec
+    const key = pullRequest === undefined ? `${repository} ref ${revision}` : `${repository} PR #${pullRequest}`
+    let commit = commits.get(key)
+    if (commit === undefined) {
+      try {
+        commit = pullRequest === undefined && COMMIT.test(revision) ? revision : await resolve(spec)
+        if (typeof commit !== 'string' || !COMMIT.test(commit)) throw new Error('expected a full commit')
+      } catch (error) {
+        throw new Error(`could not resolve companion ${key} for ${spec.service}: ${error instanceof Error ? error.message : 'no response'}`)
+      }
+      commits.set(key, commit)
+    }
+    pins.push({ ...spec, revision: commit, image: spec.image.replace('{revision}', commit) })
+  }
+  return pins
+}
+
+export function pinnedImage(pin: CompanionImage): string {
+  return pin.image.slice(0, pin.image.lastIndexOf(':')) + '@' + pin.digest
+}
+
+export function companionName(pin: CompanionRequest): string {
+  return `${pin.side} companion ${pin.service} from ${pin.repository} at ${pin.revision} (${pin.image})`
+}
+
+function normalRepository(name: string): string {
+  return name.replace(/^docker\.io\//, '').replace(/^library\//, '')
+}
+
+/** A local tag is never a fallback for a failed pull. Read only the digest for the requested repository. */
+async function pull(pin: CompanionRequest, run: RunDocker): Promise<string> {
+  const ref = pin.image
+  const pulled = await run(['pull', '--', ref], 300_000)
+  if (pulled.code !== 0) throw new Error(`docker pull exited ${pulled.code}`)
+  const result = await run(['image', 'inspect', '--', ref], 60_000)
+  if (result.code !== 0) throw new Error('docker image inspect failed')
+  const [info] = JSON.parse(result.stdout) as Array<{ RepoDigests?: string[]; Config?: { Labels?: Record<string, string> } }>
+  const label = info?.Config?.Labels?.['org.opencontainers.image.revision']
+  if (label !== undefined && label.toLowerCase() !== pin.revision) throw new Error('the revision label disagrees with the commit')
+  const repo = normalRepository(ref.slice(0, ref.lastIndexOf(':')))
+  const match = info?.RepoDigests?.find((d) => normalRepository(d.split('@')[0] ?? '') === repo)
+  const digest = match?.split('@')[1]
+  if (!digest || !DIGEST.test(digest)) throw new Error('the pulled repository has no digest')
+  return digest
+}
+
+export async function companionImages(requests: CompanionRequest[], opts: {
+  resolveCompanion?: ResolveCompanion
+  runDocker?: RunDocker
+}): Promise<CompanionImage[]> {
+  const images = new Map<string, string>()
+  const pins = await resolveReferences(requests, opts.resolveCompanion)
+  const records = []
+  for (const pin of pins) {
+    let digest = images.get(pin.image)
+    if (!digest) {
+      try {
+        digest = await pull(pin, opts.runDocker ?? defaultRunDocker)
+      } catch (error) {
+        throw new Error(`could not pull or verify ${companionName(pin)}: ${error instanceof Error ? error.message : 'no response'}`)
+      }
+      images.set(pin.image, digest)
+    }
+    records.push({ ...pin, digest })
+  }
+  return records
+}
