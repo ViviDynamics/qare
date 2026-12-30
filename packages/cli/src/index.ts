@@ -24,6 +24,7 @@ import {
   loadJobFromText,
   jobFromPlan,
   parseExpectedDataset,
+  parsePairs,
   readQuarantine,
   checkCriteria,
   defaultCheckEvidenceDir,
@@ -174,6 +175,14 @@ export async function main(
       return 4
     }
   }
+  const pairsAt = own.indexOf('--pairs')
+  if (pairsAt !== -1 && ['run', 'boundary'].includes(own[0] ?? '')) {
+    const pairs = own[pairsAt + 1]
+    if (pairsAt !== own.lastIndexOf('--pairs') || !pairs || pairs.startsWith('-')) {
+      err.write('--pairs needs one service=number list, given once\n')
+      return 4
+    }
+  }
   if (own.includes('--version') || own.includes('-v')) {
     out.write(`${VERSION}\n`)
     return 0
@@ -206,7 +215,7 @@ export async function main(
   // the image it is in, never by a person, so the usage below does not list it.
   if (argv[0] === 'cell') return runCellCommand(argv.slice(1), { out: (line) => out.write(`${line}\n`), err: (line) => err.write(`${line}\n`) })
   out.write(
-    `qare ${VERSION}\nusage: qare --version | qare check "<criterion>"... [--target-name <name>] [--expected-dataset <name>] [--file <path>] [--profile <dir>] [--repo <dir>] [--evidence <dir>] [--nare <binary> | --runner none] | qare linked-issues --body <path> | qare issue-criteria --out <file> (<issue.md>... | --pr-body <path>) | qare plan [--target-name <name>] (--issue <path> | --criteria <path>) --diff <path> [--allow-no-criteria] [--out <file>] [--suites a,b] [--nare <binary>] [--profile <dir> | --pr-profile <dir>] | qare run [--target-name <name>] [--expected-dataset <name>] (--job <path|-> | --plan <path> --id <id> --repo <dir> --base <ref> --head <ref> [--profile <dir>] --evidence <dir> | --criteria <ids> --id <id> --repo <dir> --base <ref> --head <ref> --profile <dir> --evidence <dir> [--ledger <dir>]) [--base-repo <dir>] [--workers <n>] [--build-cache-from <dir>] [--build-cache-to <dir>] | qare judge --result <path> (--plan <path> (--diff <path> | --no-diff) [--nare <binary>] | --runner none) [--outDir <dir>] [--profile <dir>] [--dismissed <path>] [--no-advisory] | qare ledger <list|show|diff|status|plan|contradict|resolve|decide|export|import|publish|migrate> [--ledger <dir>] | qare select [--ledger <dir>] (--diff <path> | --paths a,b) [--budget <ms>] [--smoke <suite>] [--out <file>] | qare ingest --sources <manifest.json> --out <dir> --nare <binary> [--ledger <dir>] [--profile <dir>] | qare init [path] [--target <url>] [--health <path>] [--service <name>] [--model <name>] [--file-issues <owner/name>] [--author-skill | --author-only] | qare readiness [path] [--out <file>] | qare rehearse [path] [--suite <name>] [--evidence <new-dir>] | qare profiles [path] [--diff <path> | --paths a,b) [--out <file>] | qare doctor [--profile <dir>] [--nare <binary>] [--json] | qare redact --evidence <dir> [--profile <dir>] | qare job-summary <plan --plan <path> [--flow-actions a,b] | run --result <path> [--artifact-url <url>]> | qare sweep [--ledger <dir>] [--json] [--out <file>] | qare metrics <record|note> | qare reap [project...] | qare replay <dir>\n`,
+    `qare ${VERSION}\nusage: qare --version | qare check "<criterion>"... [--target-name <name>] [--expected-dataset <name>] [--file <path>] [--profile <dir>] [--repo <dir>] [--evidence <dir>] [--nare <binary> | --runner none] | qare linked-issues --body <path> | qare issue-criteria --out <file> (<issue.md>... | --pr-body <path>) | qare plan [--target-name <name>] (--issue <path> | --criteria <path>) --diff <path> [--allow-no-criteria] [--out <file>] [--suites a,b] [--nare <binary>] [--profile <dir> | --pr-profile <dir>] | qare run [--pairs <service=number,...>] [--target-name <name>] [--expected-dataset <name>] (--job <path|-> | --plan <path> --id <id> --repo <dir> --base <ref> --head <ref> [--profile <dir>] --evidence <dir> | --criteria <ids> --id <id> --repo <dir> --base <ref> --head <ref> --profile <dir> --evidence <dir> [--ledger <dir>]) [--base-repo <dir>] [--workers <n>] [--build-cache-from <dir>] [--build-cache-to <dir>] | qare judge --result <path> (--plan <path> (--diff <path> | --no-diff) [--nare <binary>] | --runner none) [--outDir <dir>] [--profile <dir>] [--dismissed <path>] [--no-advisory] | qare ledger <list|show|diff|status|plan|contradict|resolve|decide|export|import|publish|migrate> [--ledger <dir>] | qare select [--ledger <dir>] (--diff <path> | --paths a,b) [--budget <ms>] [--smoke <suite>] [--out <file>] | qare ingest --sources <manifest.json> --out <dir> --nare <binary> [--ledger <dir>] [--profile <dir>] | qare init [path] [--target <url>] [--health <path>] [--service <name>] [--model <name>] [--file-issues <owner/name>] [--author-skill | --author-only] | qare readiness [path] [--out <file>] | qare rehearse [path] [--suite <name>] [--evidence <new-dir>] | qare profiles [path] [--diff <path> | --paths a,b) [--out <file>] | qare doctor [--profile <dir>] [--nare <binary>] [--json] | qare redact --evidence <dir> [--profile <dir>] | qare job-summary <plan --plan <path> [--flow-actions a,b] | run --result <path> [--artifact-url <url>]> | qare sweep [--ledger <dir>] [--json] [--out <file>] | qare metrics <record|note> | qare reap [project...] | qare replay <dir>\n`,
   )
   return 0
 }
@@ -2862,6 +2871,23 @@ async function jobFromRunArgs(argv: string[], err: Writer, stdin: Readable): Pro
         throw new Error("--expected-dataset conflicts with the job's expectedDataset")
       job.expectedDataset = parseExpectedDataset(expectedDataset)
     }
+  }
+  const pairs = flag(argv, '--pairs')
+  if (pairs !== undefined) {
+    const selected = new Map<string, number>()
+    for (const item of pairs.split(',')) {
+      const [name, number, extra] = item.split('=')
+      if (!name || !number || extra !== undefined || !/^[1-9][0-9]*$/.test(number) || selected.has(name))
+        throw new Error('--pairs needs a comma-separated list of unique service=number assignments')
+      selected.set(name, Number(number))
+    }
+    let parsed: Record<string, number>
+    try { parsed = parsePairs(Object.fromEntries(selected)) }
+    catch { throw new Error('--pairs needs a service or profile/service and a positive pull request number') }
+    const existing = job.pairs
+    if (existing && (Object.keys(existing).length !== selected.size || Object.entries(existing).some(([key, n]) => selected.get(key) !== n)))
+      throw new Error("--pairs conflicts with the job's pairs")
+    job.pairs = parsed
   }
   return job
 }

@@ -1,0 +1,21 @@
+{
+  "schemaVersion": "1",
+  "criteria": [
+    {
+      "id": "catalogue",
+      "text": "The shop serves a catalogue build identified by a commit.",
+      "checks": [
+        {
+          "kind": "http",
+          "name": "read-build",
+          "method": "GET",
+          "path": "/build.json",
+          "expect": {
+            "status": 200,
+            "json": [{ "path": "revision", "matches": "^[0-9a-f]{40}$" }]
+          }
+        }
+      ]
+    }
+  ]
+}

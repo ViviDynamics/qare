@@ -97,6 +97,7 @@ IMAGE_REF="$image" IMAGE_TAG_REF="$image_tag" IMAGE_DIGEST="$image_digest" \
 HEAD_SHA="$(git rev-parse HEAD)" RUN_ID=0 RUN_ATTEMPT=1 PROFILE="$example/.qa" \
 TARGET_NAME= \
 EXPECTED_DATASET= \
+COMPANION_PRS= \
 FLAKE_ATTEMPTS=1 QUARANTINE= BUILD_CACHE=true \
   step main_execute 'Run the plan on main' || code=$?
 IMAGE_REF="$image" step main_execute 'Tear down what the run booted'
@@ -136,6 +137,7 @@ IMAGE_REF="$image" IMAGE_TAG_REF="$image_tag" IMAGE_DIGEST="$image_digest" \
 BASE_SHA="$(git rev-parse 'HEAD^1')" HEAD_SHA="$(git rev-parse HEAD)" PR_NUMBER=0 PROFILE="$example/.qa" \
 TARGET_NAME= \
 EXPECTED_DATASET= \
+COMPANION_PRS= \
 FLAKE_ATTEMPTS=1 QUARANTINE= BUILD_CACHE=true \
   step execute 'Run the plan' || code=$?
 IMAGE_REF="$image" step execute 'Tear down what the run booted'

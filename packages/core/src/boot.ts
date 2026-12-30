@@ -596,6 +596,9 @@ async function pinnedSubnetClash(app: ComposeApp, isolation: RunIsolation, runDo
   // a file that cannot be read or parsed leaves the check to compose.
   const pinned: Array<{ network: string; name: string; subnet: string }> = []
   for (const file of [app.boot.compose, ...(app.overrides ?? [])]) {
+    // Our image-only override never declares networks and uses Compose's
+    // !reset tag, which a general YAML reader does not understand.
+    if (file !== app.boot.compose && file === baseImageOverrideFile(isolation.project)) continue
     let config: ComposeConfig
     try {
       config = (parseYaml(await readFile(resolve(file), 'utf8')) ?? {}) as ComposeConfig

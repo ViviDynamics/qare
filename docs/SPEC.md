@@ -352,6 +352,49 @@ Agent-written stubs are allowed only when flagged: any check that depends on a
 stub QARE wrote itself is shown as such and cannot count as `proven` without a
 human note.
 
+### Companion services (#610)
+
+A Compose profile can replace a service with a build from another repository.
+The service must already exist in Compose, be distinct from the primary
+service, and appear at most once in `companions`.
+
+```yaml
+companions:
+  - service: api
+    repository: acme/api
+    revision: main
+    image: "ghcr.io/acme/api:{revision}"
+```
+
+`revision` is a branch, tag or full lowercase commit. QARE looks up each
+moving ref once before starting either side. The image tag must contain
+`{revision}` exactly once. The publisher must build the named commit and
+publish that tag. QARE checks the OCI revision label when present, rejects a
+contradiction, and runs the digest from the pull. A tag alone cannot attest
+to the source of a build.
+
+The head profile supplies both sides' defaults. Set `pairs: { api: 123 }`
+in a job or `--pairs api=123` on `qare run` to replace the head side's
+API with the build of the exact head of PR 123 in `acme/api`. Separate
+multiple assignments with commas. In a multi-profile job, use the key
+`profile/service`. A flag and a job field must agree. The reusable workflow
+takes the same assignments in `companion-prs`. Leave it empty for the
+default. The model cannot select a repository, revision or image.
+
+Branch, tag and PR lookups use the public GitHub API without credentials.
+For a private repository, supply a full commit and an image readable by
+the runner. An unavailable ref, failed pull or missing digest blocks the
+run. No stale local tag or Compose build substitutes for a missing build.
+With `execute-vm: block`, the runner resolves and pulls the images and
+hands them to the guest by digest. The guest checks the record against
+the job and inspects the local images without making a registry request.
+
+`result.json` carries the selected `companions` for each side, including
+the service, repository, resolved `revision`, image tag, digest and, when
+selected, the PR number. The comment repeats those details. The base
+status says whether the comparison ran. See the
+[working example](../examples/companion-app/README.md).
+
 ### Booting by command (#379)
 
 A project with no compose file boots by its start command instead:

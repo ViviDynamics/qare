@@ -227,3 +227,15 @@ test('dataset input reaches both execute commands as a single value and defaults
     }
   }
 })
+
+test('companion pairs stay one execute argument and default to absent (#610)', () => {
+  for (const job of ['execute', 'main_execute'] as const) {
+    for (const pairs of ['', 'api=123,worker=24', 'api=12 --workers 99']) {
+      const { ran, args } = runStep(job, { BUILD_CACHE: '', COMPANION_PRS: pairs }, false)
+      expect(ran.status, ran.stderr).toBe(0)
+      expect(args.filter((arg) => arg === '--pairs')).toHaveLength(pairs ? 1 : 0)
+      if (pairs) expect(args[args.indexOf('--pairs') + 1]).toBe(pairs)
+      expect(args).not.toContain('--workers')
+    }
+  }
+})
