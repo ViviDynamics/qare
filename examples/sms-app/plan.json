@@ -1,0 +1,29 @@
+{
+  "schemaVersion": "1",
+  "criteria": [{
+    "id": "sms-signin",
+    "text": "A visitor can use the code sent by text to reach their dashboard.",
+    "checks": [
+      {
+        "kind": "flow", "name": "request a code",
+        "actions": [
+          { "action": "open", "url": "/" },
+          { "action": "type", "element": { "role": "textbox", "name": "Test number" }, "value": "{{run.sms_number}}" },
+          { "action": "click", "element": { "role": "button", "name": "Text me a code" } },
+          { "action": "assertText", "text": "Check your text messages" }
+        ]
+      },
+      { "kind": "sms", "name": "signin", "body": "Your sign-in code is", "code": {}, "singleUse": true, "timeoutMs": 10000 },
+      {
+        "kind": "flow", "name": "use the text to sign in",
+        "actions": [
+          { "action": "open", "url": "/enter" },
+          { "action": "type", "element": { "role": "textbox", "name": "Test number" }, "value": "{{run.sms_number}}" },
+          { "action": "type", "element": { "role": "textbox", "name": "Code" }, "value": "{{sms.signin.code}}" },
+          { "action": "click", "element": { "role": "button", "name": "Continue" } },
+          { "action": "assertText", "text": "Welcome to your dashboard" }
+        ]
+      }
+    ]
+  }]
+}
