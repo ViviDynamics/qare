@@ -810,10 +810,9 @@ export async function loadProfile(dir: string, shared?: { resources?: string }):
     )
   }
   const profile = validateProfileConfig(input)
-  // Fixtures feed the password sign-in qare's flows use (#422): an app with
-  // no app.login, one that signs in through OIDC, keeps none, and a target
-  // profile has none. Every stub is a compose service the profile names
-  // (#416), so nothing is read from a stubs directory and none is required.
+  // Only app.login reads a fixture file. A deployed target carries names
+  // until execute resolves its QA role (#607). Every stub is a compose
+  // service (#416), so no stubs directory is needed.
   const login = profile.app?.login
   if (login !== undefined) {
     await requireBootResource(dir, shared?.resources, 'fixtures', 'fixtures', 'the .qa/ fixtures directory app.login names')

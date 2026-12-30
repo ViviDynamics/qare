@@ -537,7 +537,7 @@ function parseCheck(value: unknown, base: string, extraFlowActions: readonly str
         const filter = parseSuiteFilter(value.filter, `${base}.filter`)
         return finish({ kind: 'flow', name, suite, ...(filter === undefined ? {} : { filter }) }, inferred)
       }
-      const actions = parseFlowActions(value.actions, `${base}.actions`, extraFlowActions)
+      const actions = parseCheckActions(value, base, extraFlowActions)
       return finish({ kind: 'flow', name, actions }, inferred)
     }
     case 'visual': {
@@ -552,7 +552,7 @@ function parseCheck(value: unknown, base: string, extraFlowActions: readonly str
       if (value.url !== undefined && value.actions !== undefined)
         fail(`${base}.url`, 'an a11y check names its page by url or drives to it with actions, not both')
       const url = value.url === undefined ? undefined : nonEmptyString(value.url, `${base}.url`, 'url')
-      const actions = value.actions === undefined ? undefined : parseFlowActions(value.actions, `${base}.actions`, extraFlowActions)
+      const actions = value.actions === undefined ? undefined : parseCheckActions(value, base, extraFlowActions)
       const { widths, themes } = parseViewports(value, base)
       return finish(
         {
@@ -651,6 +651,13 @@ export function parseToolAssertions(value: unknown, base: string): ToolAssertion
     }
     return { ...(path === undefined ? {} : { path }), [matcher]: entry[matcher] } as ToolAssertion
   })
+}
+
+export function parseCheckActions(check: Record<string, unknown>, base: string, extra: readonly string[] = []): FlowActionStep[] {
+  const actions = parseFlowActions(check.actions, `${base}.actions`, extra)
+  if (actions.some(({ action }) => action === 'password' || action === 'totp' || action === 'backupCode'))
+    requireExecute(check.step, base, fail)
+  return actions
 }
 
 /**

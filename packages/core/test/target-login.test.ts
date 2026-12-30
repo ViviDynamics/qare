@@ -50,6 +50,8 @@ test('only execute may resolve a fixture, and a refused request names the step b
     const password = { ...login.password, step }
     expect(() => validateProfileConfig({ target: { ...target, login: { ...login, password } } })).toThrow(new RegExp(step))
     for (const check of [
+      { kind: 'flow', name: 'confirm', step, actions: [{ action: 'totp', element: { role: 'textbox', name: 'Code' } }] },
+      { kind: 'a11y', name: 'recover', step, actions: [{ action: 'backupCode', element: { role: 'textbox', name: 'Code' } }] },
       { kind: 'flow', name: 'sign in', actions: [{ action: 'password', element: { role: 'textbox', name: 'Password' }, step }] },
       { kind: 'http', name: 'account', method: 'GET', path: '/account', credential: 'login', step, expect: { status: 200 } },
     ]) {

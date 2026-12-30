@@ -4,7 +4,7 @@ import { isTargetMarker } from './target-marker.js'
 import { parseMailDelivery, type MailAuthenticationAssertion } from './mail-delivery.js'
 import { COMPANION_SERVICE, isUnsafeProfileName, type QaProfile } from './profile.js'
 import { suiteFilterViolation } from './suite-filter.js'
-import { MAX_VISUAL_WIDTH, PlanValidationError, parseFlowActions, parseToolAssertions, parseToolArgs, type FlowActionStep, type ToolAssertion } from './plan.js'
+import { MAX_VISUAL_WIDTH, PlanValidationError, parseCheckActions, parseToolAssertions, parseToolArgs, type FlowActionStep, type ToolAssertion } from './plan.js'
 import { DEFAULT_PROFILE_NAME } from './monorepo.js'
 import { parseHttpFields, type HttpCheckFields } from './http-check.js'
 
@@ -434,7 +434,7 @@ function parseFlowCheck(value: Record<string, unknown>, base: string): JobFlowCh
   }
   let actions
   try {
-    actions = parseFlowActions(value.actions, `${base}.actions`)
+    actions = parseCheckActions(value, base)
   } catch (error) {
     // The shared flow parser names its errors with the plan loader's type; a
     // job load throws the job loader's type, carrying the same field and text.
@@ -515,7 +515,7 @@ function parseA11yCheck(value: Record<string, unknown>, base: string): JobA11yCh
   let actions: FlowActionStep[] | undefined
   if (value.actions !== undefined) {
     try {
-      actions = parseFlowActions(value.actions, `${base}.actions`)
+      actions = parseCheckActions(value, base)
     } catch (error) {
       if (error instanceof PlanValidationError) throw new JobValidationError(error.field, error.message)
       throw error
