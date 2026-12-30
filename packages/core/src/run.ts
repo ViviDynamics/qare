@@ -2934,9 +2934,11 @@ interface RunCacheContext {
  * a false hit, and says so on stderr where the driver can read it.
  */
 async function openRunCache(job: Job, criteria: JobCriterion[], profile: QaProfile, cacheDir: string | undefined, flakeAttempts = 1): Promise<RunCacheContext | undefined> {
+  // Login inputs can change without changing a reference in the profile.
+  if (profile.target?.login) return undefined
   // A deployment can be reseeded at any time. The checkout cache knows
   // neither its observed dataset nor when it was last reset.
-  if (cacheDir === undefined || profile.target?.login || profile.target?.revision || profile.target?.dataset) return undefined
+  if (cacheDir === undefined || profile.target?.revision || profile.target?.dataset) return undefined
   const [baseSha, headSha] = await Promise.all([resolveRefSha(job.repoPath, job.baseRef), resolveRefSha(job.repoPath, job.headRef)])
   if (baseSha === undefined || headSha === undefined) {
     console.error(`caching skipped: ${job.repoPath} at ${JSON.stringify(baseSha === undefined ? job.baseRef : job.headRef)} could not be resolved to a revision, so the run executes uncached`)

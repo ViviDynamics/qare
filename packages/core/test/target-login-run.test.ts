@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, test, vi } from 'vitest'
@@ -119,4 +120,25 @@ test('a target refused by a several-app job supplies no fixture values to the re
   }))
   expect(result.criteria[0]).toMatchObject({ outcome: 'unverified', reason: expect.stringContaining('hosted target') })
   expect(app.requests).toEqual([])
+})
+
+test('a changed role token at the same revision requires a fresh request', async t => {
+  const seen: string[] = []
+  const app = await deployment(t, res => {
+    seen.push(res.req.headers.authorization ?? '')
+    res.end('ok')
+  })
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: app.repoPath })
+  git('init', '-q')
+  git('-c', 'user.name=QA', '-c', 'user.email=qa@example.test', 'commit', '--allow-empty', '-qm', 'test')
+  t.onTestFinished(() => vi.unstubAllEnvs())
+  const plan = job(app, [[account]])
+  for (const token of ['one', 'two']) {
+    vi.stubEnv('QARE_TARGET_FIXTURES', JSON.stringify({ [login.apiToken.ref]: token }))
+    const { result } = await runJob({
+      ...plan, baseRef: 'HEAD', headRef: 'HEAD', evidenceDir: join(app.repoPath, token),
+    }, { cacheDir: join(app.repoPath, 'cache') })
+    expect(result.verdict).toBe('passed')
+  }
+  expect(seen).toEqual(['Bearer one', 'Bearer two'])
 })
