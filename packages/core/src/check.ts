@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { BootOpts } from './boot.js'
 import { flowDriverFor } from './flow-driver.js'
 import { jobFromPlan } from './job-from-plan.js'
+import { plannerTargetLogin } from './target-login.js'
 import { plannerAddress } from './app-address.js'
 import { judgeExecuted, verifierImageInput } from './judge.js'
 import type { ReadMail } from './mailbox.js'
@@ -224,6 +225,7 @@ async function planOrReport(
       // How the app is addressed, whichever of target, client and booted app
       // the profile names (#267).
       ...plannerAddress(profile),
+      ...plannerTargetLogin(profile),
       ...(server === undefined
         ? {}
         : {

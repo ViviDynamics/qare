@@ -9,7 +9,7 @@ import { DEFAULT_A11Y_THEME, settleA11y, type A11yContext } from './a11y-run.js'
 import { parseDurationMs, shellCharacter } from './duration.js'
 import { prepareBaseCheckout, type BaseCheckout, type BaseCheckoutInput, type BaseCheckoutOutcome } from './base-checkout.js'
 import { baseImageRef, defaultRunDocker, resolveBaseImage } from './base-image.js'
-import { executionLogin, fixtureProblem, type FixtureProblems, type LoginValues } from './target-login.js'
+import { executionLogin, fixtureProblem, withoutFixtures, type FixtureProblems, type LoginValues } from './target-login.js'
 import { collectCriterionFiles, criterionCacheKey, FileCheckCache, planFingerprint, profileFingerprint, resolveRefSha } from './cache.js'
 import { Artefacts, type ArtefactField } from './artefacts.js'
 import { inspectRunnerSafety, type RunnerSafetyProbes } from './runner-safety.js'
@@ -4615,10 +4615,9 @@ function killCheck(child: { pid?: number; kill(signal?: NodeJS.Signals): boolean
  */
 function checkEnvironment(env: JobCommandCheck['env'], execution: ExecutionKind | undefined): Record<string, string> | undefined {
   if (execution !== 'native' && env === undefined) {
-    const keys = Object.keys(process.env)
-    const fixture = (key: string) => key.startsWith('QARE_FIXTURE_') || key === 'QARE_TARGET_FIXTURES'
-    if (!keys.some(fixture)) return undefined
-    return Object.fromEntries(keys.filter(key => !fixture(key)).map(key => [key, process.env[key]!]))
+    const filtered = withoutFixtures(process.env)
+    if (Object.keys(filtered).length === Object.keys(process.env).length) return undefined
+    return Object.fromEntries(Object.entries(filtered).filter((entry): entry is [string, string] => entry[1] !== undefined))
   }
   return {
     PATH: process.env.PATH ?? '/usr/bin:/bin',

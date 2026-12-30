@@ -1,5 +1,6 @@
 import type { JobCheck } from './job.js'
 import type { ProfileLogin, QaProfile } from './profile.js'
+import { redactText, redactionRules } from './redact.js'
 import { decodeBase32 } from './totp.js'
 
 /** References are limited to intentionally public, disposable QA inputs (ADR-0015). */
@@ -16,6 +17,22 @@ export function requireExecute(step: unknown, field: string, fail: (field: strin
 type FixtureField = 'password' | 'totp' | 'backupCode' | 'apiToken'
 export type LoginValues = Omit<ProfileLogin, 'fixture'>
 export type FixtureProblems = Partial<Record<FixtureField, string>>
+
+export function withoutFixtures<T extends string | undefined>(env: Record<string, T>): Record<string, T> {
+  return Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith('QARE_FIXTURE_') && key !== 'QARE_TARGET_FIXTURES'))
+}
+
+/** Offer actions by role without reading the execution environment. */
+export function plannerTargetLogin(profile: QaProfile | undefined) {
+  const role = profile?.target?.login
+  if (!role) return {}
+  const { identifier, apiHeader } = role
+  const show = identifier !== undefined && redactText(identifier, redactionRules(profile?.redact)) === identifier
+  return {
+    ...(role.password ? { login: { role: role.role, ...(show ? { identifier } : {}) } } : {}),
+    ...(role.apiToken ? { credential: { role: role.role, ...(apiHeader ? { header: apiHeader } : {}) } } : {}),
+  }
+}
 
 /** The workflow passes the same names as a JSON variable only to execute. */
 function fixtureInputs(): Record<string, unknown> {

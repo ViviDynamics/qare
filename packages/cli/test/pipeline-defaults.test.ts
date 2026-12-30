@@ -311,3 +311,16 @@ test('a caller selects a reviewed target in exploration, planning and both execu
     }
   }
 })
+
+test('disposable target fixtures go to both execute steps and the VM only', () => {
+  expect(inputs['target-fixtures']).toMatchObject({ type: 'string', default: '' })
+  const readers = Object.entries(pipeline.jobs).filter(([, job]) => JSON.stringify(job).includes('inputs.target-fixtures'))
+  expect(readers.map(([name]) => name).sort()).toEqual(['execute', 'main_execute'])
+  for (const [, job] of readers) {
+    const steps = job.steps.filter(s => JSON.stringify(s).includes('inputs.target-fixtures'))
+    expect(steps).toHaveLength(1)
+    expect(steps[0]).toMatchObject({ env: { QARE_TARGET_FIXTURES: '${{ inputs.target-fixtures }}' } })
+    expect(steps[0]?.run).toContain('vm_options+=("${fixture_env[@]}")')
+    expect(steps[0]?.run).not.toContain('${{ inputs.target-fixtures }}')
+  }
+})

@@ -2,7 +2,7 @@ import { chmod, cp, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { main } from '../src/index.js'
 import type { Writer } from '../src/index.js'
 
@@ -67,4 +67,45 @@ test('the planner is offered the login credential by name, and the token reaches
   expect(seen.prompt).toContain("the API credential of the profile's login role, admin")
   expect(seen.prompt).toContain('"credential":"login"')
   for (const text of [seen.prompt ?? '', written, out.text(), err.text()]) expect(text).not.toContain(TOKEN)
+})
+
+test('a target offers the public role and identifier but passes no fixture inputs to Nare', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'qare-deployed-role-'))
+  const profile = join(dir, '.qa')
+  await mkdir(profile)
+  const login = {
+    role: 'editor', identifier: 'test-editor', password: { ref: 'QARE_FIXTURE_UX_PASSWORD' },
+    apiToken: { ref: 'QARE_FIXTURE_UX_TOKEN' }, apiHeader: 'X-Shop-Access',
+  }
+  const target = { url: ['https:', '//shop.example.test'].join(''), health: { http: '/up', timeout: '1s' }, login }
+  await writeFile(join(profile, 'QA.md'), 'Sign in to read orders.')
+  await writeFile(join(profile, 'config.yml'), JSON.stringify({ target, flavour: 'web' }))
+  await writeFile(join(dir, 'criteria.json'), JSON.stringify([CRITERION]))
+  await writeFile(join(dir, 'change.diff'), 'diff --git a/orders b/orders\n')
+  const seen = join(dir, 'seen.json')
+  const out = join(dir, 'plan.json')
+  const plan = { schemaVersion: '1', criteria: [{ ...CRITERION, checks: [
+    { kind: 'http', name: 'orders', method: 'GET', path: '/orders', credential: 'login', expect: { status: 200 } },
+  ] }] }
+  const binary = join(dir, 'nare')
+  const env = join(dir, 'inherited')
+  const answer = join(dir, 'answer.json')
+  await writeFile(answer, JSON.stringify(plan))
+  await writeFile(binary, `#!/bin/sh
+env | grep '^QARE_\\(FIXTURE_\\|TARGET_FIXTURES=\\)' > "${env}"
+exec node "${NARE}" "${seen}" "$(cat "${answer}")" "$@"\n`)
+  await chmod(binary, 0o755)
+  vi.stubEnv('QARE_FIXTURE_UX_PASSWORD', 'test-reading-orders')
+  vi.stubEnv('QARE_TARGET_FIXTURES', JSON.stringify({ QARE_FIXTURE_UX_TOKEN: TOKEN }))
+  t.onTestFinished(() => vi.unstubAllEnvs())
+  const err = capture()
+  const status = await main(['plan', '--criteria', join(dir, 'criteria.json'), '--diff', join(dir, 'change.diff'), '--out', out, '--nare', binary, '--profile', profile], capture().writer, err.writer)
+  expect(status, err.text()).toBe(0)
+  expect(await readFile(env, 'utf8')).toBe('')
+  const prompt = JSON.parse(await readFile(seen, 'utf8')).prompt as string
+  expect(prompt).toContain("the profile's login role, editor")
+  expect(prompt).toContain('test-editor')
+  expect(prompt).toContain('X-Shop-Access')
+  expect(prompt).not.toContain('QARE_FIXTURE_')
+  expect(await readFile(out, 'utf8')).toContain('"login"')
 })

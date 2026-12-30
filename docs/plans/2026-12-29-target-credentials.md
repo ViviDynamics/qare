@@ -21,5 +21,6 @@ and the in-stack message catcher have separate delivery and test requirements.
 - [ ] Link #217 to ADR-0015 once the decision has a public URL.
 - [x] 3. Validate strict target references and refuse reads outside execute.
 - [x] Resolve the fixture for the selected role in execute and name missing inputs.
+- [x] Give planners the role and offer the same execute inputs on main and pull requests.
 - [ ] 4. Prove sign-in and token checks with synthetic accounts and inspect every
   evidence surface for secrets. Document the workflow and exercise it in CI.

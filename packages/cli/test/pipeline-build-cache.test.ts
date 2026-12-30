@@ -239,3 +239,15 @@ test('companion pairs stay one execute argument and default to absent (#610)', (
     }
   }
 })
+
+test('fixture input stays one execute environment entry in PR and main jobs, absent by default', () => {
+  for (const job of ['execute', 'main_execute'] as const) {
+    for (const value of ['', '{"QARE_FIXTURE_SHOP":"test --workers 99"}']) {
+      const { ran, args } = runStep(job, { BUILD_CACHE: '', QARE_TARGET_FIXTURES: value }, false)
+      expect(ran.status, ran.stderr).toBe(0)
+      const entries = args.filter(arg => arg.startsWith('QARE_TARGET_FIXTURES='))
+      expect(entries).toEqual(value ? [`QARE_TARGET_FIXTURES=${value}`] : [])
+      expect(args).not.toContain('--workers')
+    }
+  }
+})
