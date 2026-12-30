@@ -169,7 +169,7 @@ function evidenceBody(text: string, truncated: boolean, rules: readonly Redactio
   return swept.length <= MAX_HTTP_EVIDENCE_BODY ? swept : `${swept.slice(0, MAX_HTTP_EVIDENCE_BODY)}\n[cut at ${MAX_HTTP_EVIDENCE_BODY} characters]`
 }
 
-async function readCapped(response: Response, cap: number): Promise<{ bytes: Buffer; truncated: boolean }> {
+export async function readCapped(response: Response, cap: number): Promise<{ bytes: Buffer; truncated: boolean }> {
   if (response.body === null) return { bytes: Buffer.alloc(0), truncated: false }
   const reader = response.body.getReader()
   const chunks: Buffer[] = []

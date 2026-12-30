@@ -7,7 +7,7 @@ import { hostName } from './cell-wire.js'
 import { CLIENT_HEADERS as CLIENT_WRITTEN_HEADERS, HEADER_NAME, isSecretHeader, parseHttpPath } from './http-check.js'
 import { MAIL_SOURCE_KINDS, type DeclaredMailSource, type MailSourceKind } from './mail-source.js'
 import { channelToolName, nareNameProblem, nareToolName } from './mcp.js'
-import { RedactionError, redactionRules, validateMaskSelectors, type ProfileRedaction } from './redact.js'
+import { namesSecret, RedactionError, redactionRules, validateMaskSelectors, type ProfileRedaction } from './redact.js'
 
 /**
  * The second factor a profile seeds (#64). The secret is a test-only value the
@@ -1278,6 +1278,7 @@ function markerSource(value: unknown, at: string): TargetMarkerSource {
     return { path, header }
   }
   const field = nonEmptyString(value.field, `${at}.field`, 'top-level JSON field name')
+  if (namesSecret(field)) fail(`${at}.field`, 'use a public JSON field name')
   return { path, field }
 }
 
