@@ -1651,6 +1651,13 @@ an authenticated API request. In `compose-boot-evidence`, see
 `evidence-target-login/checks/editor/0/actions.log` and
 `evidence-target-login/checks/api/0/http.json`.
 
+In the QARE web image, `node -- scripts/target-login.mjs` runs the same
+trial from a read-only source checkout without a build. With no output
+directory, it checks the evidence in a temporary directory, prints the
+browser actions, saved draft heading, API statuses and sweep counts, then
+removes the directory. Pass an output directory as above to test the
+compiled package and retain the files.
+
 ### Choosing a target for one run
 
 Use a reviewed [pool or preview template](SPEC.md#choosing-a-target-for-one-run)

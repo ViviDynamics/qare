@@ -2,13 +2,20 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdir, readFile, readdir } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { editorApp } from '../examples/target-login/app.mjs'
-import { jobFromPlan, loadPlan, loadProfile, runJob, totpCode } from '../packages/core/dist/index.js'
 
+// In the profile's script command the checkout is read-only and has no build.
+// Use the web image's browser with this checkout's source. The hosted job also
+// exercises the compiled package and retains the full evidence directory.
+const output = process.argv[2]
+if (!output) await import('../.qa/checks/source.mjs')
+const { jobFromPlan, loadPlan, loadProfile, runJob, totpCode } = output
+  ? await import('../packages/core/dist/index.js')
+  : await import('../packages/core/src/index.ts')
 const example = resolve('examples/target-login')
-const evidenceDir = resolve(process.argv[2] ?? 'evidence-target-login')
 const password = randomBytes(18).toString('hex')
 const secret = Array.from(randomBytes(32), b => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[b % 32]).join('')
 const token = randomBytes(18).toString('hex')
@@ -25,32 +32,50 @@ const app = editorApp({
   },
 })
 
-async function checkEvidence() {
+async function checkEvidence(signedOut) {
   const files = await readdir(evidenceDir, { recursive: true, withFileTypes: true })
-  for (const entry of files.filter(f => f.isFile())) {
+  const recorded = files.filter(f => f.isFile())
+  let loginValuesFound = 0
+  const screenshotsOrRecordings = recorded.filter(f => /\.(zip|webm|png)$/.test(f.name)).length
+  for (const entry of recorded) {
     const bytes = await readFile(join(entry.parentPath, entry.name))
     for (const value of [password, secret, token, confirmed]) {
-      assert.ok(!bytes.includes(value), `login data in ${entry.name}`)
+      if (bytes.includes(value)) loginValuesFound++
     }
-    assert.doesNotMatch(entry.name, /\.(zip|webm|png)$/)
   }
+  assert.equal(loginValuesFound, 0, 'login data in the evidence directory')
+  assert.equal(screenshotsOrRecordings, 0, 'unexpected visual evidence after the second factor')
   const read = path => readFile(join(evidenceDir, 'checks', path), 'utf8')
-  assert.match(await read('editor/0/actions.log'), /Your saved draft/)
+  const actions = await read('editor/0/actions.log')
+  assert.match(actions, /password .*typed into testId=password/)
+  assert.match(actions, /totp code .*typed into role=textbox name=Verification code/)
+  assert.match(actions, /Your saved draft/)
+  assert.match(actions, /final\.png withheld/)
+  const snapshot = JSON.parse(await read('editor/0/assert-6.json'))
+  assert.equal(snapshot.assertedText, 'Your saved draft')
+  assert.ok(snapshot.snapshot.children.some(node => node.role === 'heading' && node.name === snapshot.assertedText))
   const http = JSON.parse(await read('api/0/http.json'))
   assert.equal(http.response.status, 200)
   assert.match(http.request.adds, /editor/)
+  assert.equal(http.request.headers.authorization, '[redacted]')
+  console.log('checks/editor/0/actions.log\n' + actions.trim())
+  console.log('checks/editor/0/assert-6.json', JSON.stringify(snapshot.snapshot.children))
+  console.log('checks/api/0/http.json', JSON.stringify({ signedOut, request: http.request, signedIn: http.response.status }))
+  console.log('Evidence sweep', JSON.stringify({ files: recorded.length, loginValuesFound, screenshotsOrRecordings }))
 }
 
-await mkdir(evidenceDir)
-app.listen(0, '127.0.0.1')
+const evidenceDir = output ? resolve(output) : await mkdtemp(join(tmpdir(), 'qare-editor-'))
 try {
+  if (output) await mkdir(evidenceDir)
+  app.listen(0, '127.0.0.1')
   await once(app, 'listening')
   const profile = await loadProfile(join(example, '.qa'))
   const bind = address => address.replace(':8137', ':' + app.address().port)
   profile.target.url = bind(profile.target.url)
   profile.target.health.http = bind(profile.target.health.http)
   const url = profile.target.url
-  assert.equal((await fetch(url + '/api/draft')).status, 401)
+  const signedOut = (await fetch(url + '/api/draft')).status
+  assert.equal(signedOut, 401)
   assert.equal((await fetch(url + '/login', { method: 'POST', body: 'name=qa-editor&password=wrong' })).status, 401)
   assert.equal((await fetch(url + '/confirm', { method: 'POST', body: 'code=123456' })).status, 401)
   const plan = loadPlan(await readFile(join(example, 'plan.json'), 'utf8'))
@@ -64,9 +89,10 @@ try {
   for (const c of result.criteria) assert.equal(c.outcome, 'proven', `${c.id} ${c.outcome} ${c.reason}`)
   assert.equal(result.criteria.length, 2)
   assert.ok(confirmed, 'the editor never supplied a valid second factor')
-  await checkEvidence()
+  await checkEvidence(signedOut)
   console.log('The signed-in editor saw the saved draft. The authenticated API returned 200. Evidence checked.')
 } finally {
   app.close()
   app.closeAllConnections()
+  if (!output) await rm(evidenceDir, { recursive: true, force: true })
 }
