@@ -1635,6 +1635,12 @@ and execution. A set requires an explicit name. The profile supplies the
 URL, health path and extra hosts. A fixed target continues to use the
 empty input.
 
+For [deployment markers](SPEC.md#checking-the-deployment), the pipeline
+compares a declared revision with the pull request head SHA or the commit
+on main. Supply `expected-dataset` in `with` to require a particular seed.
+The execute job checks both before running criteria. Target exploration
+during planning still sees whatever the site serves at that time.
+
 ### Planning against a running target
 
 A target profile (one with `target` or `targets` in place of `app`) boots

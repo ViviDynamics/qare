@@ -124,9 +124,13 @@ The evidence directory holds everything a run produced:
     assert-<n>.json                # a flow's assertion (#82): the accessibility tree where it was made
 ```
 
-A run against a target (a profile naming `target` rather than `app`) carries
-`target: { url, comparison: "none" }` in result.json: nothing ran at a base
-revision, so no regression was looked for.
+A deployed target has `target.comparison: "none"` because only one
+revision runs. Declare a [revision source](SPEC.md#checking-the-deployment)
+and pass the deployed commit as `headRef`. To require specific seed data,
+also declare a dataset source and supply `expectedDataset` in the job.
+Read `target.revisionChecked` and the [observed values](schemas.md#deployment-markers)
+in `result.json` before attributing a verdict to a commit. A timeout leaves
+all criteria unverified. Check the deployment and seed before retrying.
 
 `qare run` on a profile that boots an app checks both sides (#147): the same
 plan against the app booted from `baseRef`, then against the head. A client

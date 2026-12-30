@@ -2835,8 +2835,8 @@ that is done for the build a client profile launches ([Containing the
 build](#containing-the-build)) and for command checks (#224).
 
 There is only one side, so nothing runs at a base revision and no regression is
-looked for. The result carries `target: { url, comparison: "none" }` and the
-PR comment says so, rather than implying a base comparison that never ran.
+looked for. The result carries the target URL and `comparison: "none"`.
+The PR comment says whether QARE checked the deployed revision.
 `qare readiness` reports a target profile as ready: without a boot, a compose
 file and stub coverage are not gaps. A client profile (#72) is the same there:
 it launches a build, so it boots and stubs nothing.
@@ -2847,6 +2847,51 @@ deployed environment QARE reads a real mailbox instead. Credentials for those
 sources exist only in this mode, never in the sandboxed step that executes pull
 request code, and anything that cannot be reached is reported as `unverified`
 with the reason named, never as a failed criterion.
+
+### Checking the deployment
+
+A healthy site may still be serving yesterday's build. Give QARE a way
+to read the deployed revision before it tests the feature.
+
+```yaml
+target:
+  url: https://blue.example.test/shop
+  health: { http: /up, timeout: 30s }
+  revision: { path: /version, field: commit }
+  dataset: { path: /version, header: X-Seed }
+```
+
+After `GET /shop/up` succeeds, QARE reads `GET /shop/version` once per
+attempt. For example, the app can return `{"commit":"b12c4f3"}` with an
+`X-Seed: shop-v3` header. Set `headRef` to the exact identifier the app
+reports. The pipeline supplies the full commit SHA, so the endpoint
+must also report the full SHA there. Set `expectedDataset: shop-v3` in
+a single-profile job, pass `--expected-dataset shop-v3` to `qare run` or
+`qare check`, or use the [workflow input](pipeline.md#choosing-a-target-for-one-run)
+`expected-dataset`. A flag and job must agree. Without an expectation
+QARE records the reported dataset and accepts any valid value.
+
+Each marker is optional. Use a path starting with one slash and either
+a top-level JSON `field` or a case-insensitive response `header`.
+A `targets` set declares them alongside its shared `health`. Use public
+identifiers of up to 256 characters with no surrounding whitespace
+or control characters. A marker request stays under the target URL,
+requires HTTP 200 and follows no redirects. The JSON body must fit in
+64 KiB. Only the requested values go into the evidence.
+
+QARE waits up to the health timeout after health succeeds. Every declared
+marker must be readable and every expectation must match in one attempt.
+Until then no criterion runs. An unreadable marker, a persistent mismatch
+or an expected dataset with no source blocks verification. The criteria
+remain unverified. Runs with markers bypass the check cache because a
+deployment can be reseeded without a code change.
+
+With no revision source QARE keeps the usual health check and reports
+that the revision was not checked. A one-off `qare check` also has no
+expected commit. It records a declared revision without comparing it.
+The [result and comment](schemas.md#deployment-markers) describe what
+the site reported before checks began. Reserve the target through the
+end of the run to prevent another rollout during the checks.
 
 ### Choosing a target for one run
 
@@ -2912,8 +2957,8 @@ for a fixed `target.url`.
 The selected URL becomes `{{run.target_url}}`. Only that target contributes
 hosts to the VM policy. Separately declared mail sources and `outbound.hosts`
 still apply. The [result](schemas.md#resultjson-schemaversion-1), `target.json`
-and pull request comment identify the choice. These identify where the
-run went. They do not attest which revision the site served.
+and pull request comment identify the choice. To check which revision
+the site serves, declare [deployment markers](#checking-the-deployment).
 
 Both example profiles live under [examples/target-sets](../examples/target-sets).
 After `pnpm build`, run `node --test examples/test/target-sets.test.mjs`

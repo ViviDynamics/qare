@@ -19,4 +19,4 @@ Check a deployed target after health succeeds and before the first criterion run
 - [x] 2. Test JSON and header sources, subpaths, shared requests, bounded polling through a rollout and cleanup on errors.
 - [x] 3. Test the order of health, markers and criteria. A persistent mismatch blocks every criterion before a check or cache hit can establish a verdict.
 - [x] 4. Prove the actual and expected markers in result loading, redacted evidence and comments. Make unchecked revisions explicit.
-- [ ] 5. Document the contract and exercise both source types against a local HTTP target in CI.
+- [x] 5. Document the contract and exercise both source types against a local HTTP target in CI.
