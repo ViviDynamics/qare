@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, expect, test } from 'vitest'
 import { NO_DIFF, encodePng, loadResult, type BootOpts, type VisualSessionFactory } from '@qare/core'
 import { main } from '../src/index.js'
+import { deployment } from '../../core/test/deployment-server.js'
 import type { Writer } from '../src/index.js'
 
 // No network literals in test files (the offline scanner): joined at runtime,
@@ -105,9 +106,9 @@ test('a criterion in plain words is planned, run and judged, and prints each out
 
   const executed = loadResult(await readFile(join(repo, 'evidence', 'result.json'), 'utf8'))
   const judged = loadResult(await readFile(join(repo, 'evidence', 'judged-result.json'), 'utf8'))
-  expect(executed.target).toEqual({ url: TARGET_URL, comparison: 'none' })
+  expect(executed.target).toEqual({ url: TARGET_URL, comparison: 'none', revisionChecked: false })
   expect(judged.verdict).toBe('blocked')
-  expect(judged.target).toEqual({ url: TARGET_URL, comparison: 'none' })
+  expect(judged.target).toEqual({ url: TARGET_URL, comparison: 'none', revisionChecked: false })
   expect(await readFile(join(repo, 'evidence', 'checks', 'check-1', '0', 'stdout.txt'), 'utf8')).toBe(`checked ${TARGET_URL}/wiki/Ada_Lovelace\n`)
   // The plan records where its time went (#418), which no fixed answer can hold.
   expect(JSON.parse(await readFile(join(repo, 'evidence', 'plan.json'), 'utf8'))).toEqual({ ...PLAN, timing: [{ criteria: expect.any(Array), outcome: 'planned', durationMs: expect.any(Number), turns: 1 }] })
@@ -298,4 +299,38 @@ test('check and plan accept a reviewed target name and refuse a mismatch before 
   expect(prompts).not.toContain('wiki.example.test')
   const result = loadResult(await readFile(join(repo, 'evidence', 'judged-result.json'), 'utf8'))
   expect(result.target).toMatchObject({ name: 'two', url: targets.pool[1]!.url })
+})
+
+test('deployed CLI records a pool response, enforces the requested dataset and leaves a one-off revision unchecked (#608)', async (t) => {
+  const app = await deployment(t, (res) => res.writeHead(200, { 'X-Revision': 'abc123' }).end('{"seed":"demo"}'))
+  const repo = app.repoPath
+  await mkdir(join(repo, '.qa'))
+  await writeFile(join(repo, '.qa', 'QA.md'), '# QA\n')
+  await writeFile(join(repo, '.qa', 'config.yml'), JSON.stringify({ targets: {
+    pool: [{ name: 'blue', url: app.url }], health: { http: '/up', timeout: '350ms' },
+    revision: { path: '/version', header: 'X-Revision' }, dataset: { path: '/version', field: 'seed' },
+  } }))
+  const text = 'the shop answers'
+  const plan = { schemaVersion: '1', criteria: [{ id: 'check-1', text, checks: [
+    { kind: 'http', name: 'page', method: 'GET', path: '/site', expect: { status: 200 } },
+  ] }] }
+  const planFile = join(repo, 'plan.json')
+  await writeFile(planFile, JSON.stringify(plan))
+  const run = ['run', '--plan', planFile, '--id', 'deployed', '--base', 'base', '--head', 'abc123', '--target-name', 'blue']
+  const output = capture()
+  for (const [seed, code] of [['wrong', 2], ['demo', 0]] as const) {
+    const dir = join(repo, seed)
+    const argv = [...run, '--repo', repo, '--profile', join(repo, '.qa'), '--evidence', dir, '--expected-dataset', seed]
+    expect(await main(argv, output.writer, output.writer, { pollIntervalMs: 20 }), output.text()).toBe(code)
+    const result = loadResult(await readFile(join(dir, 'result.json'), 'utf8'))
+    expect(result.target).toMatchObject({ name: 'blue', revision: 'abc123', expectedRevision: 'abc123', revisionChecked: true, dataset: 'demo', expectedDataset: seed })
+    expect(app.requests.includes('/shop/site')).toBe(code === 0)
+    console.info({ target: result.target, verdict: result.verdict })
+  }
+  const nare = await fakeNare(plan)
+  const argv = ['check', text, ...args(repo, '--nare', nare.binary, '--target-name', 'blue', '--expected-dataset', 'demo')]
+  expect(await main(argv, output.writer, output.writer), output.text()).toBe(0)
+  const judged = loadResult(await readFile(join(repo, 'evidence', 'judged-result.json'), 'utf8'))
+  expect(judged.target).toMatchObject({ name: 'blue', revisionChecked: false, revision: 'abc123', dataset: 'demo', expectedDataset: 'demo' })
+  expect(judged.target).not.toHaveProperty('expectedRevision')
 })

@@ -8,7 +8,7 @@ import { unverifiedReasonClass, type UnverifiedReasonClass } from './reason-clas
 import { redactResult } from './redact.js'
 import { BOUNDARY_REFUSAL } from './vm-record.js'
 import type { RunBoundary } from './vm-boundary.js'
-import { serviceFailed, VERIFIER_FINDING, verifierHold, type CriterionResult, type UnverifiedCriterionResult, type RunBootFailure, type RunBootService, type RunEgress, type RunResult, type RunVerdict } from './result.js'
+import { serviceFailed, VERIFIER_FINDING, verifierHold, type CriterionResult, type UnverifiedCriterionResult, type RunBootFailure, type RunBootService, type RunEgress, type RunResult, type RunTarget, type RunVerdict } from './result.js'
 
 export interface CheckRunPayload {
   title: string
@@ -177,6 +177,16 @@ export function codeSpan(text: string): string {
   const fence = '`'.repeat(longest + 1)
   const pad = flat.startsWith('`') || flat.endsWith('`') ? ' ' : ''
   return `${fence}${pad}${flat}${pad}${fence}`
+}
+
+function deploymentNote(target: RunTarget): string {
+  const details = []
+  if (!target.revisionChecked) details.push('The revision was not checked.')
+  if (target.revision !== undefined) details.push(`Reported revision ${codeSpan(target.revision)}.`)
+  if (target.expectedRevision !== undefined) details.push(`Expected revision ${codeSpan(target.expectedRevision)}.`)
+  if (target.dataset !== undefined) details.push(`Reported dataset ${codeSpan(target.dataset)}.`)
+  if (target.expectedDataset !== undefined) details.push(`Expected dataset ${codeSpan(target.expectedDataset)}.`)
+  return details.join(' ')
 }
 
 /** An artefact as a comment names it (#75): its path, and the start of the hash of the file that was installed. */
@@ -551,7 +561,7 @@ export function renderComment(input: RunResult, links: EvidenceLinks = { kind: '
           ...(result.target.name === undefined ? [] : [
             `Selected target ${codeSpan(result.target.name)}. Its hosts are ${result.target.hosts!.map((host) => codeSpan(host)).join(', ')}.`,
           ]),
-          `Checked against the running target ${codeSpan(result.target.url)}. Nothing ran at a base revision, so there is no base comparison and no regression was looked for. The target is not a stack this run booted, so its own egress was not contained by the run.`,
+          `Checked against the running target ${codeSpan(result.target.url)}. ${deploymentNote(result.target)} Nothing ran at a base revision, so there is no base comparison and no regression was looked for. The target is not a stack this run booted, so its own egress was not contained by the run.`,
           '',
         ]),
     // A build the run launched has one side too (#72): the driver and the
