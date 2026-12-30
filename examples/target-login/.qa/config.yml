@@ -1,0 +1,10 @@
+flavour: web
+target:
+  url: http://127.0.0.1:8137/shop
+  health: { http: /up, timeout: 3s }
+  login:
+    role: editor
+    identifier: qa-editor
+    password: { ref: QARE_FIXTURE_PASSWORD }
+    totp: { ref: QARE_FIXTURE_FACTOR }
+    apiToken: { ref: QARE_FIXTURE_TOKEN }

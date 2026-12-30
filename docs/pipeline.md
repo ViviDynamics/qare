@@ -210,7 +210,7 @@ so use the separate base and head check evidence for revision-specific claims.
 | `model-key-env` | `OPENAI_API_KEY` | The environment variable the provider reads its key from. Set it to `ANTHROPIC_API_KEY` with `nare-provider: anthropic`. |
 | `profile` | `.qa` | The directory that holds the QA profile. |
 | `companion-prs` | empty | Pair declared Compose services with GitHub pull requests for the head only. For example, `api=123,worker=45`. Use `profile/service=number` when checking multiple profiles. See the [two-repository example](../examples/companion-app/README.md). |
-| `expected-dataset` | empty | Require the deployed target to report this dataset before checks run. Leave empty to record its declared dataset without comparing it. |
+| `target-fixtures` | empty | Optional JSON object of disposable QA sign-in inputs, supplied only to execute. See [Signing in on a target](#signing-in-on-a-target). |\n| `expected-dataset` | empty | Require the deployed target to report this dataset before checks run. Leave empty to record its declared dataset without comparing it. |
 | `target-name` | empty | For a [target set](#choosing-a-target-for-one-run), pass a pool member or a preview name. Every other profile leaves this empty. |
 | `runs-on` | `"ubuntu-latest"` | Where every job runs, as JSON: one label, or a list of labels for your own runners. |
 | `execute-runs-on` | empty | Where execute and main_execute run, in the same JSON form. Self-hosted execution requires a pool different from `runs-on`, unless `ephemeral-runners` is `true`. Empty still means `runs-on` on GitHub-hosted runners. See "Your own runners". |
@@ -1610,6 +1610,45 @@ prompt and every evidence file, as it does the password:
   "headers": { "content-type": "application/json" }, "body": "{\"title\":\"Pay rent\",\"due_on\":\"2026-02-30\"}",
   "credential": "login", "expect": { "status": 422 } }
 ```
+
+### Signing in on a target
+
+Use [a named test role](SPEC.md#signing-in-to-a-deployed-target) to get to
+the page you want to check. Put the role and references in the profile,
+then set a GitHub Actions **variable** named `QARE_TARGET_FIXTURES` to
+a JSON object. Its keys must match the references exactly. Its values
+are nonempty strings for disposable QA accounts, readable by pull request
+code. Never pass a secret or a provider credential here.
+
+Add this input to the caller's existing `with` block for the reusable workflow.
+
+```yaml
+with:
+  target-fixtures: ${{ vars.QARE_TARGET_FIXTURES }}
+```
+
+For the [editor example](../examples/target-login/.qa/config.yml), the
+object has keys `QARE_FIXTURE_PASSWORD`, `QARE_FIXTURE_FACTOR` (the base32
+seed) and `QARE_FIXTURE_TOKEN`. Only the execute steps on pull requests
+and main receive it. Locally, set the referenced variables individually
+in the environment of the runner, or set `QARE_TARGET_FIXTURES`. A nonempty
+JSON input replaces individual variables. A malformed input supplies no
+values. Look for the missing reference in the criterion's `unverified`
+reason. Leave the input empty if your target needs no sign-in.
+
+Try the complete flow from a QARE checkout with dependencies installed.
+
+```sh
+pnpm --filter ./packages/core build
+node packages/core/node_modules/playwright-core/cli.js install --only-shell chromium
+node scripts/target-login.mjs evidence-target-login
+```
+
+The CI Compose job runs this trial on a temporary loopback site. It checks
+signed-out access, a real Chromium sign-in, the editor's saved draft and
+an authenticated API request. In `compose-boot-evidence`, see
+`evidence-target-login/checks/editor/0/actions.log` and
+`evidence-target-login/checks/api/0/http.json`.
 
 ### Choosing a target for one run
 

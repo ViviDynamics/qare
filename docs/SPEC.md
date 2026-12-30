@@ -2838,7 +2838,7 @@ dependencies are real. The checks are the same checks; only the profile's target
 and its sources change.
 
 Such a profile names a `target` in place of `app`, and it needs nothing else
-but `QA.md`: no compose file, seed, login fixture, stubs, or `fixtures/` and
+but `QA.md`: no compose file, seed, login fixture file, stubs, or `fixtures/` and
 `stubs/` directories. `visual` and `suites` stay optional.
 
 ```yaml
@@ -2890,6 +2890,51 @@ deployed environment QARE reads a real mailbox instead. Credentials for those
 sources exist only in this mode, never in the sandboxed step that executes pull
 request code, and anything that cannot be reached is reported as `unverified`
 with the reason named, never as a failed criterion.
+
+### Signing in to a deployed target
+
+To check a page behind sign-in, declare a disposable QA role under
+`target.login`. A pool or preview template shares one role under
+`targets.login`. The selected target supplies the origin and base path.
+[ADR-0015](decisions/adr-0015-deployed-credentials.md) covers these
+synthetic accounts. Anyone able to run pull request code can read the
+test data. Keep provider keys, production accounts and other secrets out.
+
+```yaml
+flavour: web
+target:
+  url: https://qa.example.test/shop
+  health: { http: /up, timeout: 30s }
+  login:
+    role: editor
+    identifier: qa-editor
+    password: { ref: QARE_FIXTURE_PASSWORD }
+    totp: { ref: QARE_FIXTURE_FACTOR }
+    apiToken: { ref: QARE_FIXTURE_TOKEN }
+```
+
+Only `role` and at least one of `password`, `totp` or `apiToken` are
+required. `identifier` is a public login name. Type it with `type`, then
+use `password` and `totp` on the form controls. Each input must still be
+on the selected target when QARE types it. The second factor takes a
+base32 seed and accepts `digits`, `period` and `algorithm` beside `ref`
+(defaults 6, 30 seconds and SHA1). With `totp` you can also declare
+`backupCode: { ref: QARE_FIXTURE_BACKUP }` and use the `backupCode` action.
+An HTTP check with `"credential": "login"` sends the token as a bearer
+token, or as the value of the optional `apiHeader`. It follows no redirect.
+
+References take the prefix `QARE_FIXTURE_`, an uppercase letter and up to
+95 further uppercase letters, digits or underscores. Values belong only
+in [execute inputs](pipeline.md#signing-in-on-a-target). If you specify
+`step` on a reference, login action or check, only `execute` is allowed.
+A different step is named and refused at validation. An unset or unusable
+reference leaves the criteria that need it `unverified` and names the
+reference. Independent checks can still prove their criteria.
+
+QARE sweeps the resolved values and generated codes from evidence, skips
+raw traces for login flows and withholds captures that could show a code.
+A signed-in check should assert the outcome a user cares about, such as
+the [saved draft in this example](../examples/target-login/plan.json).
 
 ### Checking the deployment
 
