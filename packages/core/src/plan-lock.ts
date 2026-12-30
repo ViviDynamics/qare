@@ -27,6 +27,11 @@ function canonicalCheck(check: PlanCheck): PlanCheck {
     if (check.suite !== undefined) canonical.suite = check.suite
     if (check.filter !== undefined) canonical.filter = check.filter
     if (check.actions !== undefined) canonical.actions = [...check.actions]
+  } else if (check.kind === 'sms') {
+    canonical.body = check.body
+    if (check.code !== undefined) canonical.code = { ...check.code }
+    if (check.timeoutMs !== undefined) canonical.timeoutMs = check.timeoutMs
+    if (check.singleUse !== undefined) canonical.singleUse = check.singleUse
   } else if (check.kind === 'mail') {
     canonical.address = check.address
     if (check.from !== undefined) canonical.from = check.from
@@ -221,6 +226,7 @@ function describeCheck(check: PlanCheck): string {
       ? `flow "${check.name}" (suite ${check.suite}${check.filter === undefined ? '' : `, filter ${check.filter}`})`
       : `flow "${check.name}" (actions ${JSON.stringify(check.actions ?? [])})`
   }
+  if (check.kind === 'sms') return `sms "${check.name}"`
   if (check.kind === 'mail') return `mail "${check.name}" (${check.address})`
   if (check.kind === 'tool') return `tool "${check.name}" (tool ${check.tool})`
   if (check.kind === 'http') return `http "${check.name}" (${check.method} ${check.path})`

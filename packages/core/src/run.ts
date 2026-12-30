@@ -2670,10 +2670,15 @@ function validatePlanValues(criteria: JobCriterion[], profile: QaProfile, values
   }
   // A mail source may be published behind a port the run mints (#65).
   if (profile.mail?.source !== undefined) validateValueReferences(profile.mail.source.url, values, 'mail.source.url')
-  // Mail artefact names are validated in walk order: a check may only read an
+  // Validate references before boot. Only a successful reservation supplies a runtime value.
+  if (profile.sms !== undefined) {
+    validateValueReferences(profile.sms.source.url, values, 'sms.source.url')
+    values = { ...values, sms_number: profile.sms.range.first }
+  }
+  // Message artefact names are validated in walk order: a check may only read an
   // artefact from a mail check that has already waited for its message (#69),
   // and only for the fields that check actually exposes (#64).
-  const mailChecks = new Map<string, { count: number; code: boolean }>()
+  const messageChecks = new Map<string, { count: number; code: boolean }>()
   const unserved = undeclaredCheckKinds(flowDriver)
   for (const [criterionIndex, criterion] of criteria.entries()) {
     for (const [checkIndex, check] of (criterion.checks ?? []).entries()) {
@@ -2682,15 +2687,17 @@ function validatePlanValues(criteria: JobCriterion[], profile: QaProfile, values
       // refused like an action it lacks (#72), before anything boots.
       if (unserved.includes(check.kind))
         throw new JobValidationError(`${base}.kind`, `a ${check.kind} check is not one the ${flowDriver.name} driver declares, so the plan cannot run against it`)
-      if (check.kind === 'mail') {
-        validateValueReferences(check.address, values, `${base}.address`)
-        for (const field of ['from', 'subject', 'body'] as const) {
-          const value = check[field]
-          if (value !== undefined) validateValueReferences(value, values, `${base}.${field}`)
+      if (check.kind === 'mail' || check.kind === 'sms') {
+        if (check.kind === 'mail') {
+          validateValueReferences(check.address, values, `${base}.address`)
+          if (check.from !== undefined) validateValueReferences(check.from, values, `${base}.from`)
+          if (check.subject !== undefined) validateValueReferences(check.subject, values, `${base}.subject`)
         }
+        if (check.body !== undefined) validateValueReferences(check.body, values, `${base}.body`)
         if (check.name !== undefined) {
-          const seen = mailChecks.get(check.name) ?? { count: 0, code: false }
-          mailChecks.set(check.name, { count: seen.count + 1, code: seen.code || check.code !== undefined })
+          const key = `${check.kind}.${check.name}`
+          const seen = messageChecks.get(key) ?? { count: 0, code: false }
+          messageChecks.set(key, { count: seen.count + 1, code: seen.code || check.code !== undefined })
         }
         continue
       }
@@ -2708,8 +2715,8 @@ function validatePlanValues(criteria: JobCriterion[], profile: QaProfile, values
         // the page's or the suite's own, and pass through untouched.
         const allow = (field: string) => (name: string): boolean => {
           if (name.startsWith('run.')) return false
-          if (!name.startsWith('mail.')) return true
-          validateMailArtefactName(name, mailChecks, field)
+          if (!name.startsWith('mail.') && !name.startsWith('sms.')) return true
+          validateMessageArtefactName(name, messageChecks, field)
           return true
         }
         for (const [actionIndex, action] of (check.actions ?? []).entries()) {
@@ -2769,8 +2776,8 @@ function validatePlanValues(criteria: JobCriterion[], profile: QaProfile, values
             `refused: ${JSON.stringify(check.tool)} is not a tool the profile's MCP servers register for the execute step; a tool check calls only a tool the profile named`,
           )
         const allow = (field: string) => (name: string): boolean => {
-          if (!name.startsWith('mail.')) return false
-          validateMailArtefactName(name, mailChecks, field)
+          if (!name.startsWith('mail.') && !name.startsWith('sms.')) return false
+          validateMessageArtefactName(name, messageChecks, field)
           return true
         }
         for (const [key, value] of Object.entries(check.args ?? {})) {
@@ -2795,8 +2802,8 @@ function validatePlanValues(criteria: JobCriterion[], profile: QaProfile, values
       }
       if (check.kind === 'pr-template') continue
       const allow = (field: string) => (name: string): boolean => {
-        if (!name.startsWith('mail.')) return false
-        validateMailArtefactName(name, mailChecks, field)
+        if (!name.startsWith('mail.') && !name.startsWith('sms.')) return false
+        validateMessageArtefactName(name, messageChecks, field)
         return true
       }
       validateValueReferences(check.run, values, `${base}.run`, allow(`${base}.run`))
@@ -2816,21 +2823,21 @@ function validatePlanValues(criteria: JobCriterion[], profile: QaProfile, values
  * mail checks share. The seed command and a mail check's own matchers never carry
  * artefact references at all: a mail artefact does not exist before a run starts.
  */
-function validateMailArtefactName(name: string, mailChecks: Map<string, { count: number; code: boolean }>, field: string): void {
+function validateMessageArtefactName(name: string, messageChecks: Map<string, { count: number; code: boolean }>, field: string): void {
   const parts = name.split('.')
   const [kind, checkName, artefact] = parts
-  if (kind !== 'mail' || checkName === undefined || (artefact !== 'link' && artefact !== 'code') || parts.length !== 3) {
-    throw new JobValidationError(field, `unknown artefact ${JSON.stringify(`{{${name}}}`)}; a mail check exposes {{mail.<name>.link}}, the first link in the message it read, and {{mail.<name>.code}}, the one-time code read from its body, and a mail check name carries no dot`)
+  if ((kind !== 'mail' && kind !== 'sms') || checkName === undefined || (artefact !== 'link' && artefact !== 'code') || parts.length !== 3) {
+    throw new JobValidationError(field, `unknown artefact ${JSON.stringify(`{{${name}}}`)}; a ${kind} check exposes {{${kind}.<name>.link}}, the first link in the message it read, and {{${kind}.<name>.code}}, the one-time code read from its body, and a ${kind} check name carries no dot`)
   }
-  const entry = mailChecks.get(checkName)
+  const entry = messageChecks.get(`${kind}.${checkName}`)
   if (entry === undefined) {
-    throw new JobValidationError(field, `no mail check named ${checkName} runs before this check; an artefact is read from a mail check that has already waited for its message`)
+    throw new JobValidationError(field, `no ${kind} check named ${checkName} runs before this check; an artefact is read from a ${kind} check that has already waited for its message`)
   }
   if (entry.count > 1) {
-    throw new JobValidationError(field, `${entry.count} earlier mail checks are named ${checkName}; the artefact reference is ambiguous, so rename one of them`)
+    throw new JobValidationError(field, `${entry.count} earlier ${kind} checks are named ${checkName}; the artefact reference is ambiguous, so rename one of them`)
   }
   if (artefact === 'code' && !entry.code) {
-    throw new JobValidationError(field, `the mail check named ${checkName} declares no code section, so it exposes no {{mail.${checkName}.code}}; give it a code section with a pattern, or read {{mail.${checkName}.link}}`)
+    throw new JobValidationError(field, `the ${kind} check named ${checkName} declares no code section, so it exposes no {{${kind}.${checkName}.code}}; give it a code section with a pattern, or read {{${kind}.${checkName}.link}}`)
   }
 }
 
@@ -2938,7 +2945,7 @@ async function openRunCache(job: Job, criteria: JobCriterion[], profile: QaProfi
   if (profile.target?.login) return undefined
   // A deployment can be reseeded at any time. The checkout cache knows
   // neither its observed dataset nor when it was last reset.
-  if (cacheDir === undefined || profile.target?.revision || profile.target?.dataset) return undefined
+  if (cacheDir === undefined || profile.sms !== undefined || profile.target?.revision || profile.target?.dataset) return undefined
   const [baseSha, headSha] = await Promise.all([resolveRefSha(job.repoPath, job.baseRef), resolveRefSha(job.repoPath, job.headRef)])
   if (baseSha === undefined || headSha === undefined) {
     console.error(`caching skipped: ${job.repoPath} at ${JSON.stringify(baseSha === undefined ? job.baseRef : job.headRef)} could not be resolved to a revision, so the run executes uncached`)
@@ -3117,6 +3124,10 @@ async function runCriterion(
         evidence.push(path)
         return record
       }, policy.attempts))
+      continue
+    }
+    if (substituted.kind === 'sms') {
+      unverifiedReason ??= 'no SMS catcher is available'
       continue
     }
     if (substituted.kind === 'mail') {
@@ -3669,6 +3680,7 @@ function substituteCheck(check: JobCheck, values: RunValues): JobCheck {
     if (check.actions === undefined) return check
     return { ...check, actions: check.actions.map((action) => mapFlowStrings(action, (value) => substituteValues(value, values))) }
   }
+  if (check.kind === 'sms') return { ...check, body: substituteValues(check.body, values) }
   if (check.kind === 'mail') {
     return {
       ...check,

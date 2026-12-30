@@ -140,6 +140,7 @@ export interface PlanInputs {
    * address. Absent, the address minted for the run is the only one.
    */
   mail?: { catcher: true }
+  sms?: { catcher: true }
   /**
    * The host's registered MCP servers (#93), as the plan step's model session
    * reaches them: one tool server the harness serves, where each registered
@@ -917,6 +918,7 @@ export function planOutputSchema(
   browserless?: { suites: boolean },
   /** The profile boots an app or names a target an http check can address (#378). */
   http = false,
+  sms = false,
 ) {
   const base = driver === undefined ? FLOW_ACTION_KINDS : FLOW_ACTION_KINDS.filter((kind) => driver.actions.includes(kind))
   const kinds = [...new Set([...base, ...extraFlowActions])]
@@ -926,6 +928,7 @@ export function planOutputSchema(
     browserless === undefined
       ? ['command', 'flow', 'visual', 'mail', 'a11y'].filter((kind) => !unserved.includes(kind))
       : ['command', ...(browserless.suites ? ['flow'] : []), 'mail']
+  if (sms) checkKinds.push('sms')
   checkKinds.push('pr-template')
   const schema = planSchemaOver(http ? [...checkKinds, 'http'] : checkKinds, kinds)
   if (!http) for (const field of HTTP_CHECK_FIELDS) delete (schema.properties.criteria.items.properties.checks.items.properties as Record<string, unknown>)[field]
@@ -1017,6 +1020,7 @@ function planSchemaOver(checkKinds: string[], kinds: string[]) {
                 subject: { type: 'string' },
                 body: { type: 'string' },
                 timeoutMs: { type: 'integer' },
+                singleUse: { type: 'boolean' },
                 code: { type: 'object', properties: { pattern: { type: 'string' } } },
                 authentication: {
                   type: 'object',
@@ -1166,6 +1170,11 @@ function prompt(inputs: PlanInputs, correction?: string): string {
         ? ['- flow: {"kind":"flow","name":...,"suite":"an existing suite"}']
         : []),
     ...(unserved.includes('visual') ? [] : ['- visual: {"kind":"visual","name":...,"screenshot":"name","url":"/the/page","widths":[390],"themes":["light"]}']),
+    ...(inputs.sms?.catcher === true ? [
+      '- sms: {"kind":"sms","name":"signin","body":"a substring to match","code":{},"singleUse":true}',
+      'First have the app send to {{run.sms_number}}. Then wait at the SMS catcher with an sms check. Do not specify a recipient.',
+      'A later flow can type {{sms.signin.code}} or open {{sms.signin.link}}. Omit code when no code is needed.',
+    ] : []),
     '- mail: {"kind":"mail","name":...,"address":"{{run.mail_address}}","subject":"a substring to match", "timeoutMs":60000}',
     ...(unserved.includes('a11y') ? [] : ['- a11y: {"kind":"a11y","name":...,"url":"/the/page"}']),
     ...(httpOffered(inputs)
@@ -1862,6 +1871,8 @@ function mailAddressGap(plan: Plan, inputs: PlanInputs): string | undefined {
   for (const criterion of plan.criteria) {
     if (!('checks' in criterion)) continue
     for (const check of criterion.checks) {
+      if (inputs.sms === undefined && (check.kind === 'sms' || /\{\{(?:run\.sms_number\}\}|sms\.)/.test(JSON.stringify(check))))
+        return `criterion ${criterion.id} needs an SMS catcher that the profile does not declare`
       if (check.kind !== 'mail' || check.address.includes(MINTED_ADDRESS)) continue
       if (allowed.includes(check.address.trim().toLowerCase())) continue
       const where = `criterion ${criterion.id} mail check "${check.name}" waits at ${check.address}`
@@ -2033,7 +2044,7 @@ function browserGap(plan: Plan, inputs: PlanInputs): string | undefined {
     if (!('checks' in criterion)) continue
     for (const check of criterion.checks) {
       // An http check sends a request and opens no page (#378).
-      if (check.kind === 'command' || check.kind === 'mail' || check.kind === 'http' || check.kind === 'pr-template') continue
+      if (check.kind === 'command' || check.kind === 'mail' || check.kind === 'sms' || check.kind === 'http' || check.kind === 'pr-template') continue
       if (check.kind === 'flow' && check.suite !== undefined) continue
       return (
         `criterion ${criterion.id} ${check.kind} check "${check.name}" drives a browser, and the checks run in the qare-${flavour} image ` +
@@ -3098,6 +3109,7 @@ async function planTurns(
           inputs.driver,
           inputs.noBrowser === undefined ? undefined : { suites: (inputs.suites?.length ?? 0) > 0 },
           httpOffered(inputs),
+          inputs.sms?.catcher === true,
         ),
       ),
       budget,

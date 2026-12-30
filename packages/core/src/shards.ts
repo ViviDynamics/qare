@@ -35,7 +35,7 @@ export function criterionOwnBoot(criterion: JobCriterion, isolatedSuites: Set<st
   return false
 }
 
-const ARTEFACT_REFERENCE = /\{\{\s*mail\./
+const ARTEFACT_REFERENCE = /\{\{\s*(?:(?:mail|sms)\.|run\.sms_number\b)/
 
 /**
  * True when the criterion hands values to, or takes them from, another
@@ -48,7 +48,7 @@ const ARTEFACT_REFERENCE = /\{\{\s*mail\./
  */
 function criterionHandsOff(criterion: JobCriterion): boolean {
   for (const check of criterion.checks ?? []) {
-    if (check.kind === 'mail') return true
+    if (check.kind === 'mail' || check.kind === 'sms') return true
     if (ARTEFACT_REFERENCE.test(JSON.stringify(check))) return true
   }
   return false

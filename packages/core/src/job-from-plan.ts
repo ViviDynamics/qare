@@ -37,6 +37,11 @@ function runnable(check: PlanCheck): JobCheck | undefined {
         ...(check.filter === undefined ? {} : { filter: check.filter }),
         ...(check.actions === undefined ? {} : { actions: check.actions }),
       }
+    case 'sms': {
+      const sms = { ...check }
+      delete sms.inferred
+      return sms
+    }
     case 'mail':
       return {
         kind: 'mail',
@@ -133,7 +138,7 @@ export function jobFromPlan(plan: Plan, context: RunContext): { job: Job; notes:
     const skipped = criterion.checks.filter((check) => runnable(check) === undefined)
     if (skipped.length > 0)
       notes.push(
-        `${criterion.id}: ${skipped.length} check(s) not run, because the runner executes command, mail, flow, tool, visual, a11y, http and pr-template checks only` +
+        `${criterion.id}: ${skipped.length} check(s) not run, because the runner executes command, mail, sms, flow, tool, visual, a11y, http and pr-template checks only` +
           ` (${[...new Set(skipped.map((check) => check.kind))].join(', ')})`,
       )
     const kinds = [...new Set(skipped.map((check) => check.kind))].join(', ')
