@@ -1,3 +1,4 @@
+import { withoutFixtures } from './target-login.js'
 import { EXPLORATION_BRIDGE_ALIAS } from './explore-bridge.js'
 export type ToolPolicy = 'none' | 'read-only'
 
@@ -437,7 +438,7 @@ function toolFlag(policy: ToolPolicy): string {
  * anyone.
  */
 function childEnv(over: Record<string, string> | undefined): Record<string, string | undefined> {
-  const env: Record<string, string | undefined> = { ...process.env, ...over }
+  const env = withoutFixtures({ ...process.env, ...over })
   delete env.QARE_EXPLORATION_TOOLS
   delete env.QARE_EXPLORATION_ENDPOINT
   delete env.QARE_MCP_TOOLS

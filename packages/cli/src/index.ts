@@ -60,6 +60,7 @@ import {
   browserlessFlavour,
   flowDriverFor,
   plannerAddress,
+  plannerTargetLogin,
   redactEvidenceDir,
   redactText,
   redactionRules,
@@ -1411,6 +1412,7 @@ async function planCommand(argv: string[], out: Writer, err: Writer): Promise<nu
         // The login role's API credential (#492): the role and its header
         // cross, never the token, which the run adds to an http check itself.
         ...plannerCredential(profile),
+        ...plannerTargetLogin(profile),
         // A catcher in the run's own stack reaches no person (#494), so a mail
         // check may wait at a QA user's address there.
         ...(profile !== undefined && mailCatcherInStack(profile) ? { mail: { catcher: true as const } } : {}),

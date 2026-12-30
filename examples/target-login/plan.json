@@ -1,0 +1,29 @@
+{
+  "schemaVersion": "1",
+  "criteria": [
+    {
+      "id": "editor",
+      "text": "After signing in and confirming the verification code, the editor sees their saved draft.",
+      "checks": [{
+        "kind": "flow", "name": "read the draft",
+        "actions": [
+          { "action": "open", "url": "/login" },
+          { "action": "type", "element": { "role": "textbox", "name": "Name" }, "value": "qa-editor" },
+          { "action": "password", "element": { "testId": "password" } },
+          { "action": "click", "element": { "role": "button", "name": "Continue" } },
+          { "action": "totp", "element": { "role": "textbox", "name": "Verification code" } },
+          { "action": "click", "element": { "role": "button", "name": "Confirm" } },
+          { "action": "assertText", "text": "Your saved draft" }
+        ]
+      }]
+    },
+    {
+      "id": "api",
+      "text": "The draft API accepts the editor's token.",
+      "checks": [{
+        "kind": "http", "name": "get the editor's draft",
+        "method": "GET", "path": "/api/draft", "credential": "login", "expect": { "status": 200 }
+      }]
+    }
+  ]
+}

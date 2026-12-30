@@ -1,3 +1,4 @@
+import { withoutFixtures } from './target-login.js'
 import { spawn } from 'node:child_process'
 import { createServer, request } from 'node:http'
 import { untrustedToolResult } from './explore.js'
@@ -387,7 +388,7 @@ function stdioWire(spec: ProfileMcpServer): McpWire {
       // The child's stderr is ignored: nothing reads it, and a server that
       // logs enough to fill the pipe would block before answering the
       // handshake and look unreachable (#167 review).
-      const spawned = spawn(executable, command.slice(1), { stdio: ['pipe', 'pipe', 'ignore'] })
+      const spawned = spawn(executable, command.slice(1), { stdio: ['pipe', 'pipe', 'ignore'], env: withoutFixtures(process.env) })
       child = spawned
       stdin = spawned.stdin!
       spawned.on('error', (error) => {

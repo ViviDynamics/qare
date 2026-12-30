@@ -130,6 +130,10 @@ jobs:
         run: |
           mv evidence evidence-pinned-app
           scripts/crash-boot.sh qare-core:ci
+      - name: Reach a deployed draft through the password form, second factor and API
+        run: |
+          node packages/core/node_modules/playwright-core/cli.js install --only-shell chromium
+          node scripts/target-login.mjs evidence-target-login
       - name: Boot the example compose app with the build cache
         run: |
           mv evidence evidence-crash-app
@@ -146,6 +150,7 @@ jobs:
             evidence-egress-app/
             evidence-pinned-app/
             evidence-crash-app/
+            evidence-target-login/
           if-no-files-found: ignore
 
   # A real mail catcher (#65): the pipeline's execute steps run against

@@ -64,6 +64,8 @@ export type {
   ProfileCompanion,
   ProfileLogin,
   ProfileLoginAccount,
+  TargetLogin,
+  FixtureReference,
   ProfileTarget,
   ProfileTargets,
   TargetMarkerSource,
@@ -349,6 +351,7 @@ export { BROWSER_FLOW_DRIVER, makePlaywrightFlowSession, PlaywrightFlowSessionEr
 export { ELECTRON_FLOW_DRIVER, ElectronFlowSessionError, applicationPathProblem, electronDisplayProblem, makeElectronFlowSession } from './flow-electron.js'
 export type { ElectronAppProcess, ElectronHost } from './flow-electron.js'
 export { BROWSER_FLAVOURS, DEFAULT_FLAVOUR, browserlessFlavour, flowDriverFor } from './flow-driver.js'
+export { plannerTargetLogin } from './target-login.js'
 export { bootedAppOrigin, flowOpenUrl, httpCheckUrl, plannedAppAddress, plannerAddress } from './app-address.js'
 export { runHttpCheckJob } from './http-run.js'
 export type { HttpCheckJobInput, HttpCheckOutcome, HttpCredential } from './http-run.js'
