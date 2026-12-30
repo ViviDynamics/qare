@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { parse as parseYaml } from 'yaml'
 import { isTargetMarker } from './target-marker.js'
 import { parseMailDelivery, type MailAuthenticationAssertion } from './mail-delivery.js'
-import { isUnsafeProfileName, type QaProfile } from './profile.js'
+import { COMPANION_SERVICE, isUnsafeProfileName, type QaProfile } from './profile.js'
 import { suiteFilterViolation } from './suite-filter.js'
 import { MAX_VISUAL_WIDTH, PlanValidationError, parseFlowActions, parseToolAssertions, parseToolArgs, type FlowActionStep, type ToolAssertion } from './plan.js'
 import { DEFAULT_PROFILE_NAME } from './monorepo.js'
@@ -149,6 +149,8 @@ export interface JobProfileGroup {
 }
 
 interface JobBase {
+  /** Companion service to paired pull request number. Qualify with the profile name in a multi-profile job. */
+  pairs?: Record<string, number>
   id: string
   repoPath: string
   baseRef: string
@@ -243,6 +245,7 @@ export function parseJob(input: unknown): Job {
     repoPath: nonEmptyString(input.repoPath, 'repoPath', 'repo path'),
     baseRef: nonEmptyString(input.baseRef, 'baseRef', 'base ref'),
     headRef: nonEmptyString(input.headRef, 'headRef', 'head ref'),
+    ...(input.pairs === undefined ? {} : { pairs: parsePairs(input.pairs) }),
   }
   // The fields are validated in the order a job file names them, so the first
   // mistake a plan made is the first one reported.
@@ -263,6 +266,16 @@ export function parseJob(input: unknown): Job {
   const choice = input.targetName === undefined ? {} : { targetName: nonEmptyString(input.targetName, 'targetName', 'target name') }
   const dataset = input.expectedDataset === undefined ? {} : { expectedDataset: parseExpectedDataset(input.expectedDataset) }
   return { ...base, ...choice, ...dataset, profile, criteria, evidenceDir, post: parsePost(input.post) }
+}
+
+export function parsePairs(input: unknown): Record<string, number> {
+  if (!isRecord(input) || !Object.keys(input).length) fail('pairs', 'expected a map of companion services to pull request numbers')
+  return Object.fromEntries(Object.entries(input).map(([name, number]) => {
+    const parts = name.split('/')
+    if (parts.length > 2 || !parts.every((part) => COMPANION_SERVICE.test(part)) || typeof number !== 'number' || !Number.isSafeInteger(number) || number <= 0)
+      fail('pairs', 'name a service or profile/service and a positive pull request number')
+    return [name, number]
+  }))
 }
 
 export function parseExpectedDataset(value: unknown): string {
