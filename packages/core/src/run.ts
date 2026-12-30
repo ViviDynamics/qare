@@ -1234,12 +1234,9 @@ async function runSeveralProfiles(
     }
   }
   const rules: RedactionRule[] = [...BUILTIN_REDACTION_RULES]
-  const logins = new Map<string, ReturnType<typeof executionLogin>>()
   for (const entry of planned) {
-    if (entry.profile === undefined) continue
-    const resolved = executionLogin(entry.profile)
-    logins.set(entry.group.name, resolved)
-    rules.push(...profileRules(entry.profile), ...valueRules(resolved.values))
+    const login = entry.profile?.app?.login
+    rules.push(...redactionRules(entry.profile?.redact), ...valueRules(loginSecrets(login)))
   }
   rules.push(...(side?.extraRules ?? []))
   // A caller-carried isolation belongs to a single-profile run: one isolation
@@ -1312,7 +1309,7 @@ async function runSeveralProfiles(
       const outcome: ProfileGroupOutcome =
         entry.refusal !== undefined
           ? { criteria: entry.group.criteria.map((criterion) => ({ id: criterion.id, outcome: 'unverified' as const, reason: entry.refusal! })), verdict: 'refused' }
-          : await runProfileGroup(job, entry.group, entry.profile!, logins.get(entry.group.name)!, rules, masks, opts, cleanups, execution, policy, side)
+          : await runProfileGroup(job, entry.group, entry.profile!, rules, masks, opts, cleanups, execution, policy, side)
       criteria.push(...outcome.criteria)
       profiles.push({
         name: entry.group.name,
@@ -1345,7 +1342,6 @@ async function runSeveralProfiles(
   const judged = judgeRun({ base: [], head: toSideResults({ criteria }), egressVerdict: egressRefused ? 'refused' : 'allowed' }).verdict
   const verdict = egressBlocked && judged === 'passed' ? 'blocked' : judged
   await writeCacheHits(job.evidenceDir, cacheHits)
-  await sweepLoginValues(job, rules, [...logins.values()].flatMap(entry => entry.values))
   const finished = await finishRun(job, { schemaVersion: RESULT_SCHEMA_VERSION, verdict, criteria, startedAt, profiles, ...selectedCompanions(opts, side) }, rules, undefined, execution, opts.host)
   await feedIfOptedIn(opts, job, finished.result)
   return { result: finished.result, ...(isolations.length > 0 ? { isolations } : {}) }
@@ -1391,7 +1387,6 @@ async function runProfileGroup(
   job: SeveralProfilesJob,
   group: JobProfileGroup,
   profile: QaProfile,
-  { login, problems, values: fixtureValues }: ReturnType<typeof executionLogin>,
   rules: RedactionRule[],
   masks: string[],
   opts: BootOpts & {
@@ -1468,6 +1463,7 @@ async function runProfileGroup(
   // This app's cache (#47): per group, as the isolation and the artefact
   // ledger are, so one app's cached results are never served to another's.
   const cache = await openRunCache(job, group.criteria, profile, opts.cacheDir, policy.attempts)
+  const login = profile.app?.login
   const bootedProfile =
     isolation === undefined || profile.app === undefined
       ? profile
@@ -1502,7 +1498,7 @@ async function runProfileGroup(
     // Single-use artefacts are a per-run ledger; per app, the ledger starts
     // empty, so one app's checks cannot spend another app's artefacts (#69).
     const artefacts = new Artefacts()
-    const target = profile.target === undefined ? undefined : targetContext(profile.target, fixtureValues)
+    const target = profile.target === undefined ? undefined : targetContext(profile.target)
     const totp =
       login?.totp === undefined ? undefined : { ...login.totp, ...(login.backupCode === undefined ? {} : { backupCode: login.backupCode.value }) }
     const password = login?.account?.password
@@ -1519,7 +1515,6 @@ async function runProfileGroup(
       target,
       ...(commands === undefined ? {} : { commands }),
       totp,
-      problems,
       ...(password === undefined ? {} : { password }),
       ...(httpCredential === undefined ? {} : { httpCredential }),
       mcp: profile.mcp,
@@ -2875,7 +2870,7 @@ function exists(path: string): Promise<boolean> {
   return lstat(path).then(() => true, () => false)
 }
 
-/** A later check can repeat an earlier sign-in code, even across workers or profiles. */
+/** A later check can repeat an earlier sign-in code, even across workers. */
 async function sweepLoginValues(job: Job, rules: RedactionRule[], values: string[]): Promise<void> {
   if (!values.length) return
   const sweep = valueRules([...new Set(values)])

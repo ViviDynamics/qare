@@ -2896,6 +2896,8 @@ with the reason named, never as a failed criterion.
 To check a page behind sign-in, declare a disposable QA role under
 `target.login`. A pool or preview template shares one role under
 `targets.login`. The selected target supplies the origin and base path.
+Check it in a single-profile job. A job over several apps cannot name a
+deployed target in its report and refuses it before reading its fixtures.
 [ADR-0015](decisions/adr-0015-deployed-credentials.md) covers these
 synthetic accounts. Anyone able to run pull request code can read the
 test data. Keep provider keys, production accounts and other secrets out.

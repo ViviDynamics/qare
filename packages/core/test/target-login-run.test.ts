@@ -106,3 +106,17 @@ test('a login action refuses to type after a redirect even to a permitted second
   for (const criterion of result.criteria) expect(criterion.reason).toContain('selected target')
   expect(typed).toEqual([])
 })
+
+test('a target refused by a several-app job supplies no fixture values to the report', async t => {
+  // Even a password that matches ordinary report text must not censor another profile.
+  vi.stubEnv('QARE_TARGET_FIXTURES', JSON.stringify({ [login.password.ref]: 'hosted target' }))
+  t.onTestFinished(() => vi.unstubAllEnvs())
+  const app = await deployment(t, res => res.end())
+  const target = { url: app.url, health: { http: '/up', timeout: '1s' }, login }
+  const { result } = await runJob(parseJob({
+    id: 'many', repoPath: app.repoPath, headRef: 'now', baseRef: 'then', evidenceDir: app.evidenceDir, post: 'none',
+    profiles: [{ name: 'shop', profile: { inline: { target } }, criteria: [{ id: 'read', text: 'Read orders', checks: [account] }] }],
+  }))
+  expect(result.criteria[0]).toMatchObject({ outcome: 'unverified', reason: expect.stringContaining('hosted target') })
+  expect(app.requests).toEqual([])
+})
