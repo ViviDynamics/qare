@@ -1,0 +1,98 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-30T04:28:07.200Z",
+  "runId": "pr-615",
+  "startedAt": "2026-12-30T04:26:52.931Z",
+  "finishedAt": "2026-12-30T04:27:23.914Z",
+  "wallMs": 30983,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-e2c725481f955a39",
+        "outcome": "unverified",
+        "reason": "the check ran nothing: it exited 77, which its declared command names as running nothing, and said: unit-test: no test ran, so this proves nothing: no build of the workspace at qare-artefacts/workspace.tar.gz: qare's QARE workflow hands one over from its build job on a pull request whose workspace builds, and this run has none"
+      },
+      {
+        "id": "c-ebf3f0375e1b7a9c",
+        "outcome": "unverified",
+        "reason": "the check ran nothing: it exited 77, which its declared command names as running nothing, and said: unit-test: no test ran, so this proves nothing: no build of the workspace at qare-artefacts/workspace.tar.gz: qare's QARE workflow hands one over from its build job on a pull request whose workspace builds, and this run has none"
+      },
+      {
+        "id": "c-f09c01930c9d8ce2",
+        "outcome": "unverified",
+        "reason": "the check ran nothing: it exited 77, which its declared command names as running nothing, and said: unit-test: no test ran, so this proves nothing: no build of the workspace at qare-artefacts/workspace.tar.gz: qare's QARE workflow hands one over from its build job on a pull request whose workspace builds, and this run has none"
+      },
+      {
+        "id": "c-97aaf536b2842606",
+        "outcome": "unverified",
+        "reason": "the check ran nothing: it exited 77, which its declared command names as running nothing, and said: unit-test: no test ran, so this proves nothing: no build of the workspace at qare-artefacts/workspace.tar.gz: qare's QARE workflow hands one over from its build job on a pull request whose workspace builds, and this run has none"
+      },
+      {
+        "id": "c-36e6a153fb32adb8",
+        "outcome": "unverified",
+        "reason": "the check ran nothing: it exited 77, which its declared command names as running nothing, and said: unit-test: no test ran, so this proves nothing: no build of the workspace at qare-artefacts/workspace.tar.gz: qare's QARE workflow hands one over from its build job on a pull request whose workspace builds, and this run has none"
+      },
+      {
+        "id": "c-968a89c4eefe867c",
+        "outcome": "unverified",
+        "reason": "the check ran nothing: it exited 77, which its declared command names as running nothing, and said: unit-test: no test ran, so this proves nothing: no build of the workspace at qare-artefacts/workspace.tar.gz: qare's QARE workflow hands one over from its build job on a pull request whose workspace builds, and this run has none"
+      },
+      {
+        "id": "c-ccae8b5bb27f65bb",
+        "outcome": "unverified",
+        "reason": "the check ran nothing: it exited 77, which its declared command names as running nothing, and said: unit-test: no test ran, so this proves nothing: no build of the workspace at qare-artefacts/workspace.tar.gz: qare's QARE workflow hands one over from its build job on a pull request whose workspace builds, and this run has none"
+      },
+      {
+        "id": "c-099be56738007994",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it (outside a pull request's reach: deployment): The criterion is about reading a real SMS provider on a deployed environment, which only a deployment shows. This run's stack uses a synthetic in-stack catcher and no provider account, and the executing job has no deployed target or provider credentials, so no check here can observe it. The criterion's own words also defer the work to a follow-up, so there is nothing for a pull request run to check."
+      }
+    ],
+    "counts": {
+      "unverified": 8
+    }
+  },
+  "qareVersion": "2026.12.77",
+  "model": {
+    "plan": {
+      "inputTokens": 587117,
+      "outputTokens": 14691
+    }
+  },
+  "context": {
+    "pr": 615
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-30T03:30:34Z",
+      "completedAt": "2026-12-30T04:22:35Z",
+      "wallMs": 3121000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-30T04:22:42Z",
+      "completedAt": "2026-12-30T04:23:03Z",
+      "wallMs": 21000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-30T04:23:09Z",
+      "completedAt": "2026-12-30T04:25:27Z",
+      "wallMs": 138000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-30T04:25:34Z",
+      "completedAt": "2026-12-30T04:27:38Z",
+      "wallMs": 124000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-30T04:27:45Z",
+      "completedAt": "2026-12-30T04:28:11Z",
+      "wallMs": 26000
+    }
+  ]
+}
