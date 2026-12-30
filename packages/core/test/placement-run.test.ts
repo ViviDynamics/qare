@@ -123,7 +123,7 @@ test('a run needing macOS on a host without it is refused with a named reason, b
   // And it says what was required, and of which host.
   expect(result.requirements).toEqual({ os: 'macos' })
   expect(result.environment?.host).toEqual({ os: 'linux', arch: 'x64', virtualisation: false })
-  expect(result.target).toEqual({ url: TARGET_URL, comparison: 'none' })
+  expect(result.target).toEqual({ url: TARGET_URL, comparison: 'none', revisionChecked: false })
 })
 
 test('everything that is missing is named at once, and a profile that boots an app boots nothing (#76)', async () => {
@@ -264,7 +264,7 @@ test('a public repository on a self-hosted runner is refused before anything run
   expect(result.verdict).toBe('refused')
   // What the profile required is recorded here too, though it is not why the run was refused.
   expect(result.requirements).toEqual({ os: 'linux' })
-  expect(result.target).toEqual({ url: TARGET_URL, comparison: 'none' })
+  expect(result.target).toEqual({ url: TARGET_URL, comparison: 'none', revisionChecked: false })
   expect(result.criteria[0]?.reason).toBe(
     'refused: placement: this repository is public and the run landed on a self-hosted runner: a public repository keeps its runs on GitHub-hosted runners, because a runner that outlives its job keeps whatever a pull request left on it; to use your own capacity anyway, opt in with the pipeline input self-hosted: allow',
   )

@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { checkDeployment } from './deployment.js'
 import { checkPrTemplate } from './pr-template.js'
 import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -548,6 +549,7 @@ function profileNote(profile: QaProfile): ProfileNote {
       ? {
           target: {
             url: profile.target.url,
+            revisionChecked: false,
             comparison: 'none' as const,
             ...(profile.target.name === undefined ? {} : { name: profile.target.name, hosts: targetContext(profile.target).hosts }),
           },
@@ -685,6 +687,8 @@ async function runSide(job: Job, opts: SideOpts = {}, side?: SideContext): Promi
     // so the evidence says what nobody checked and what onboarding needs.
     return refuseRun(job, opts, BUILTIN_REDACTION_RULES, `this repository has no usable .qa/ profile yet, so qare will not claim to have checked it: ${error.message}`, undefined, undefined, execution, startedAt)
   }
+  if (job.expectedDataset !== undefined && profile.target === undefined)
+    return refuseRun(job, opts, profileRules(profile), 'refused: expectedDataset requires a deployed target', undefined, undefined, execution, startedAt)
   // A base whose profile names a running target has no app of its own to
   // boot: checking the live target would compare the head with itself (#147).
   if (side?.name === 'base' && profile.target !== undefined)
@@ -836,14 +840,20 @@ async function runSide(job: Job, opts: SideOpts = {}, side?: SideContext): Promi
       void _side
       targetNote.client = { ...targetNote.client, artefact: named }
     }
-    if (boot.kind === 'blocked') {
+    let deploymentProblem: string | undefined
+    if (boot.kind === 'up' && profile.target && targetNote.target) {
+      const deployment = await checkDeployment(profile.target, job, opts.pollIntervalMs)
+      targetNote.target = { ...targetNote.target, ...deployment.markers }
+      deploymentProblem = deployment.problem
+    }
+    if (boot.kind === 'blocked' || deploymentProblem !== undefined) {
       // A provisioning failure is blocked with its log attached (#75), never
       // a failed criterion: nothing was checked, and the log says why.
       const attached = await writeProvisionLog(job.evidenceDir, boot.logs, rules)
       const criteria: CriterionResult[] = job.criteria.map((criterion) => ({
         id: criterion.id,
         outcome: 'unverified',
-        reason: boot.reason ?? 'boot did not come up',
+        reason: deploymentProblem ?? boot.reason ?? 'boot did not come up',
         ...(attached ? { evidence: [PROVISION_LOG] } : {}),
       }))
       // Each service of the stack, read before anything took it down, and
@@ -2858,7 +2868,8 @@ async function finishRun(
   )
   await mkdir(job.evidenceDir, { recursive: true })
   await writeFile(join(job.evidenceDir, 'result.json'), `${JSON.stringify(full, null, 2)}\n`)
-  if (full.target?.name !== undefined)
+  if (full.target?.name !== undefined || full.target?.revision !== undefined || full.target?.expectedRevision !== undefined ||
+      full.target?.dataset !== undefined || full.target?.expectedDataset !== undefined)
     await writeFile(join(job.evidenceDir, 'target.json'), `${JSON.stringify(full.target, null, 2)}\n`)
   if (values !== undefined) {
     // Evidence is published, so the minted values go through the same redaction
@@ -2893,7 +2904,9 @@ interface RunCacheContext {
  * a false hit, and says so on stderr where the driver can read it.
  */
 async function openRunCache(job: Job, criteria: JobCriterion[], profile: QaProfile, cacheDir: string | undefined, flakeAttempts = 1): Promise<RunCacheContext | undefined> {
-  if (cacheDir === undefined) return undefined
+  // A deployment can be reseeded at any time. The checkout cache knows
+  // neither its observed dataset nor when it was last reset.
+  if (cacheDir === undefined || profile.target?.revision || profile.target?.dataset) return undefined
   const [baseSha, headSha] = await Promise.all([resolveRefSha(job.repoPath, job.baseRef), resolveRefSha(job.repoPath, job.headRef)])
   if (baseSha === undefined || headSha === undefined) {
     console.error(`caching skipped: ${job.repoPath} at ${JSON.stringify(baseSha === undefined ? job.baseRef : job.headRef)} could not be resolved to a revision, so the run executes uncached`)

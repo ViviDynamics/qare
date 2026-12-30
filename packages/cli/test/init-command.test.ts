@@ -191,7 +191,7 @@ test('on a repository with no compose file, init --target writes a target profil
   expect(out.text()).toContain('check-1 proven: the app answers')
   const judged = loadResult(await readFile(join(repo, 'evidence', 'judged-result.json'), 'utf8'))
   expect(judged.verdict).toBe('passed')
-  expect(judged.target).toEqual({ url: target, comparison: 'none' })
+  expect(judged.target).toEqual({ url: target, comparison: 'none', revisionChecked: false })
 })
 
 test('a repository with a client profile gets its workflow, and its profile is left as it was written (#75)', async () => {

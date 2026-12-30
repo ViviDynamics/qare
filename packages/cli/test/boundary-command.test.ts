@@ -358,7 +358,7 @@ test('preview targets agree across qare run, exploration and boundary policy (#6
   const result = JSON.parse(await readFile(join(dir, 'evidence', 'result.json'), 'utf8'))
   const url = targets.urlTemplate.replace('{{target.name}}', '42')
   expect(probes).toEqual([url + '/up'])
-  expect(result.target).toEqual({ name: '42', url, hosts: ['pr-42.example.test'], comparison: 'none' })
+  expect(result.target).toEqual({ name: '42', url, hosts: ['pr-42.example.test'], comparison: 'none', revisionChecked: false })
   expect(JSON.parse(await readFile(join(dir, 'evidence', 'target.json'), 'utf8'))).toEqual(result.target)
   expect(await main(['explore', 'boot', '--profile', join(dir, '.qa'), '--out', join(dir, 'explore'), ...choice], out.writer, err.writer)).toBe(0)
   const app = JSON.parse(await readFile(join(dir, 'explore', 'app.json'), 'utf8'))
