@@ -46,7 +46,7 @@ import { ProfileMissingError, TargetSelectionError, selectTarget, clientExecutab
 import { mostlyBinary, renderPieces, splitBinary, type StreamPiece } from './binary-output.js'
 import { BUILTIN_REDACTION_RULES, REDACTED, decodeText, redactEvidenceDir, redactResult, redactText, mailEvidenceRules, redactValue, redactionRules, valueRules, type RedactionRule } from './redact.js'
 import { BOOT_TAIL_LINES, RESULT_SCHEMA_VERSION, type CriterionBase, type CriterionResult, type RunBase, type RunBaseImage, type RunBootFailure, type RunBootService, type RunEgress, type RunProfileSummary, type RunRepairRecord, type RunResult, type RunVerdict } from './result.js'
-import { shardCriteria, type LanePlan } from './shards.js'
+import { checkNeedsSms, shardCriteria, type LanePlan } from './shards.js'
 import { flowOpenUrl } from './app-address.js'
 import { runHttpCheckJob, type HttpCredential } from './http-run.js'
 import { runVisualCheckJob, visualPageUrl, type VisualComparison, type VisualContext, type VisualSessionFactory } from './visual-run.js'
@@ -976,7 +976,7 @@ async function runSide(job: Job, opts: SideOpts = {}, side?: SideContext): Promi
     const egress = new StackEgressLedger()
     const criteria = await runCriteriaAcrossLanes(
       job.criteria,
-      shardCriteria(job.criteria, opts.workers ?? 1, isolatedSuitesOf(profile)),
+      shardCriteria(job.criteria, opts.workers ?? 1, isolatedSuitesOf(profile), profile.suites),
       { job, profile, rules, values, mail, artefacts, flow, execution, cache, policy, opts, egress, ...(side?.gate === undefined ? {} : { gate: side.gate }) },
     )
     await cleanMail(mail, values.mail_address, job.evidenceDir, 'mail-cleanup.json', rules)
@@ -1529,7 +1529,7 @@ async function runProfileGroup(
     const ledger = new StackEgressLedger()
     const criteria = await runCriteriaAcrossLanes(
       group.criteria,
-      shardCriteria(group.criteria, opts.workers ?? 1, isolatedSuitesOf(profile)),
+      shardCriteria(group.criteria, opts.workers ?? 1, isolatedSuitesOf(profile), profile.suites),
       { job, profile, rules, values, mail, artefacts, flow, execution, cache, policy, opts, egress: ledger, ...(side?.gate === undefined ? {} : { gate: side.gate }) },
       `sms-cleanup-${group.name}.json`,
     )
@@ -1807,11 +1807,6 @@ async function runCriteriaAcrossLanes(criteria: JobCriterion[], lanes: LanePlan,
   const needed = criteria.some((criterion, i) => !own.has(i) && usesSms(criterion, ctx.profile))
   return withSms(needed ? ctx.profile.sms : undefined, ctx.values, ctx.opts.messageSource, join(ctx.job.evidenceDir, cleanup),
     sms => executeLanes(criteria, lanes, { ...ctx, mail: { ...ctx.mail, sms, smsDeclared: !!ctx.profile.sms } }))
-}
-
-function checkNeedsSms(check: JobCheck, suites: QaProfile['suites']): boolean {
-  return check.kind === 'sms' || JSON.stringify(check).includes('{{run.sms_number}}') ||
-    (check.kind === 'flow' && suites.some(suite => suite.name === check.suite && suite.command.includes('{{run.sms_number}}')))
 }
 
 function usesSms(criterion: JobCriterion, profile: QaProfile): boolean {

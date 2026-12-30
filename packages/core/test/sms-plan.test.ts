@@ -78,3 +78,9 @@ test('a forward, ambiguous, wrong-field or undeclared SMS reference is refused b
     } finally { await rm(dir, { recursive: true, force: true }) }
   }
 })
+
+test('the suite that sends to the leased number stays ordered even when the plan names only the suite', () => {
+  const job = parseJob({ ...context, criteria: [{ ...criterion, checks: [{ kind: 'flow', suite: 'send' }] }] })
+  const suites = [{ name: 'send', kind: 'flow' as const, command: 'send {{run.sms_number}}' }]
+  expect(shardCriteria(job.criteria, 3, new Set(), suites).sequential).toEqual([{ index: 0, ownBoot: false }])
+})

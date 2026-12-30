@@ -1,4 +1,5 @@
-import type { JobCriterion } from './job.js'
+import type { JobCheck, JobCriterion } from './job.js'
+import type { ProfileSuite } from './profile.js'
 
 /**
  * The lanes a run's criteria divide into when it shards its work (#48):
@@ -9,7 +10,7 @@ import type { JobCriterion } from './job.js'
  *   neighbours still reuses it.
  * - Sequential: the criteria that cannot run side by side, in the plan order
  *   the job gave them, one after another. A criterion is sequential when it
- *   publishes or consumes mail artefacts (`{{mail.<name>.link}}`,
+ *   uses a run's text number or publishes or consumes message artefacts (`{{mail.<name>.link}}`,
  *   `{{mail.<name>.code}}`) or reads the inbox, because a run that reordered
  *   those hand-offs could return different verdicts than a serial run does.
  *   A criterion whose checks mutate shared state is sequential too, and runs
@@ -35,7 +36,12 @@ export function criterionOwnBoot(criterion: JobCriterion, isolatedSuites: Set<st
   return false
 }
 
-const ARTEFACT_REFERENCE = /\{\{\s*(?:(?:mail|sms)\.|run\.sms_number\b)/
+export function checkNeedsSms(check: JobCheck, suites: readonly ProfileSuite[]): boolean {
+  return check.kind === 'sms' || JSON.stringify(check).includes('{{run.sms_number}}') ||
+    (check.kind === 'flow' && suites.some(suite => suite.name === check.suite && suite.command.includes('{{run.sms_number}}')))
+}
+
+const ARTEFACT_REFERENCE = /\{\{\s*(?:mail|sms)\./
 
 /**
  * True when the criterion hands values to, or takes them from, another
@@ -46,9 +52,9 @@ const ARTEFACT_REFERENCE = /\{\{\s*(?:(?:mail|sms)\.|run\.sms_number\b)/
  * cannot run beside the workers without risking a different verdict than a
  * serial run gives.
  */
-function criterionHandsOff(criterion: JobCriterion): boolean {
+function criterionHandsOff(criterion: JobCriterion, suites: readonly ProfileSuite[]): boolean {
   for (const check of criterion.checks ?? []) {
-    if (check.kind === 'mail' || check.kind === 'sms') return true
+    if (check.kind === 'mail' || checkNeedsSms(check, suites)) return true
     if (ARTEFACT_REFERENCE.test(JSON.stringify(check))) return true
   }
   return false
@@ -80,11 +86,11 @@ export interface LanePlan {
  * a suite declares one. With one worker (the default) this is the serial
  * run: every criterion runs in plan order against the one booted app.
  */
-export function shardCriteria(criteria: JobCriterion[], workers: number, isolatedSuites: Set<string>): LanePlan {
+export function shardCriteria(criteria: JobCriterion[], workers: number, isolatedSuites: Set<string>, suites: readonly ProfileSuite[] = []): LanePlan {
   const slices = Array.from({ length: Math.max(1, workers) }, (): number[] => [])
   const plan: LanePlan = { sequential: [], shared: slices }
   for (const [index, criterion] of criteria.entries()) {
-    if (!criterionHandsOff(criterion) && !criterionOwnBoot(criterion, isolatedSuites)) {
+    if (!criterionHandsOff(criterion, suites) && !criterionOwnBoot(criterion, isolatedSuites)) {
       const slice = plan.shared[index % plan.shared.length]
       if (slice === undefined) throw new Error('sharding: no worker slice to place a criterion in')
       slice.push(index)

@@ -1922,6 +1922,18 @@ Reading a real provider's mailbox on a deployed environment is not built yet
 (#217). Its credentials could not live in execute, which runs pull request
 code and holds no secret.
 
+## Text messages in a Compose stack
+
+For a sign-in or notification sent by SMS, see the
+[working example](../examples/sms-app) and [check contract](SPEC.md#sms-checks).
+Point the app's messaging client at the in-stack sender endpoint. Configure
+a `catcher` source under the app's loopback port and a synthetic number range.
+Use `{{run.sms_number}}` in the sending flow, then an `sms` check named
+`signin` with `code: {}`, then `{{sms.signin.code}}` in the next flow.
+The Compose CI job runs that sequence in Chromium, verifies the dashboard
+and checks the receipt and deletion count. It needs no provider account.
+Real provider access on a deployed target remains separate work with #217.
+
 ## Your own runners
 
 qare's rule is that secrets never share a machine with pull request code.
