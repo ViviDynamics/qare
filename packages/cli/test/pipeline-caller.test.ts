@@ -222,6 +222,7 @@ test('the interface a caller sees: its inputs, their defaults, and its secrets',
     'quarantine',
     'runs-on',
     'self-hosted',
+    'target-fixtures',
     'target-name',
     'verify-batch-size',
   ])

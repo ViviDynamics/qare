@@ -1901,7 +1901,9 @@ jobs:
           if [ -n "${COMPANION_PRS:-}" ]; then target_args+=(--pairs "$COMPANION_PRS"); fi
           fixture_env=()
           if [ -n "${QARE_TARGET_FIXTURES:-}" ]; then
-            fixture_env=(-e "QARE_TARGET_FIXTURES=$QARE_TARGET_FIXTURES")
+            # The VM transports one argument per line. A malformed input supplies no fixtures.
+            fixtures=$(jq -cs 'if length == 1 and (.[0] | type == "object") then .[0] else {} end' <<< "$QARE_TARGET_FIXTURES" 2>/dev/null) || fixtures='{}'
+            fixture_env=(-e "QARE_TARGET_FIXTURES=$fixtures")
             unset QARE_TARGET_FIXTURES
           fi
           # The run's own facts come from here rather than from the plan: a
@@ -3840,7 +3842,9 @@ jobs:
           if [ -n "${COMPANION_PRS:-}" ]; then target_args+=(--pairs "$COMPANION_PRS"); fi
           fixture_env=()
           if [ -n "${QARE_TARGET_FIXTURES:-}" ]; then
-            fixture_env=(-e "QARE_TARGET_FIXTURES=$QARE_TARGET_FIXTURES")
+            # The VM transports one argument per line. A malformed input supplies no fixtures.
+            fixtures=$(jq -cs 'if length == 1 and (.[0] | type == "object") then .[0] else {} end' <<< "$QARE_TARGET_FIXTURES" 2>/dev/null) || fixtures='{}'
+            fixture_env=(-e "QARE_TARGET_FIXTURES=$fixtures")
             unset QARE_TARGET_FIXTURES
           fi
           # One revision, so one side: the base and the head are the same

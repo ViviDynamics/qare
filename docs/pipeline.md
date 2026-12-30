@@ -210,7 +210,8 @@ so use the separate base and head check evidence for revision-specific claims.
 | `model-key-env` | `OPENAI_API_KEY` | The environment variable the provider reads its key from. Set it to `ANTHROPIC_API_KEY` with `nare-provider: anthropic`. |
 | `profile` | `.qa` | The directory that holds the QA profile. |
 | `companion-prs` | empty | Pair declared Compose services with GitHub pull requests for the head only. For example, `api=123,worker=45`. Use `profile/service=number` when checking multiple profiles. See the [two-repository example](../examples/companion-app/README.md). |
-| `target-fixtures` | empty | Optional JSON object of disposable QA sign-in inputs, supplied only to execute. See [Signing in on a target](#signing-in-on-a-target). |\n| `expected-dataset` | empty | Require the deployed target to report this dataset before checks run. Leave empty to record its declared dataset without comparing it. |
+| `target-fixtures` | empty | Optional JSON object of disposable QA sign-in inputs, supplied only to execute. See [Signing in on a target](#signing-in-on-a-target). |
+| `expected-dataset` | empty | Require the deployed target to report this dataset before checks run. Leave empty to record its declared dataset without comparing it. |
 | `target-name` | empty | For a [target set](#choosing-a-target-for-one-run), pass a pool member or a preview name. Every other profile leaves this empty. |
 | `runs-on` | `"ubuntu-latest"` | Where every job runs, as JSON: one label, or a list of labels for your own runners. |
 | `execute-runs-on` | empty | Where execute and main_execute run, in the same JSON form. Self-hosted execution requires a pool different from `runs-on`, unless `ephemeral-runners` is `true`. Empty still means `runs-on` on GitHub-hosted runners. See "Your own runners". |
