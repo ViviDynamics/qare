@@ -147,17 +147,17 @@ SHA-256 digest of the schema, normalized repository identity and exact file.
    The workflow fetches by blob ID with read access to its own repository.
 2. In a reviewed PR, add the regular file `.github/qare-policy.lock` and
    pin the pipeline and `qare-ref` to the same supporting release in
-   `.github/workflows/qare.yml`. Keep the chosen model and runner. Omit
-   static capacity inputs that should inherit. An explicit, nonempty
-   caller input wins only within both ceilings. For a dynamic budget,
-   keep its existing reviewed expression. Never take values from a PR
+   `.github/workflows/qare.yml`. Keep the chosen model, runner and
+   existing capacity inputs for a reversible migration. Omitted inputs
+   inherit. An explicit, nonempty input wins only within both ceilings.
+   Keep any reviewed dynamic budget expression. Never take values from a PR
    description, PR-controlled job output, checkout or application profile.
 3. Collection reads the lock at the PR base or the default-branch commit.
    A PR introducing the lock still runs against the previous policy.
    With a lock, a PR can update the two release pins in the standard
    caller. Other changes to the caller are refused before using its inputs.
-   For a different caller change, first remove the lock by reviewed PR,
-   retaining explicit baseline values, then re-enroll with the new caller.
+   For a different caller change, follow the staged rollback below, then
+   re-enroll with the new caller.
 4. After merge, run the main lane and check the collection summary against
    the intended effective settings, sources, limits and selected-input
    digest. Confirm judgment and publication on the same commit. Check the
@@ -172,7 +172,18 @@ snapshot. Execution downloads neither. Missing or damaged inputs stop the
 run. Re-run **all jobs** for an enrolled caller so the new attempt collects
 fresh snapshots. An absent lock on the trusted commit keeps legacy inputs.
 
-To roll back, restore the previous reviewed pin and corresponding release.
-To stop inheriting, restore the old explicit caller inputs if needed and
-remove the lock by reviewed PR. Check the first run on the restored commit.
-Changing a catalog or publishing a new blob alone cannot activate it.
+### Rollback
+
+For a previous policy on a supporting release, restore its lock and the
+two release pins by reviewed PR. To unenroll, first remove **only the lock**
+by reviewed PR. That PR uses the old lock and the unchanged caller. After
+merge, verify the legacy values on the default branch before changing the
+caller or reverting the release in a second PR. Editing capacity inputs in
+the removal PR would fail the base caller check.
+
+If a previous migration removed explicit inputs, omitted values fall back
+to built-ins between these two merges. Compare those values before
+unenrolling. If this would change capacity, retain enrollment and restore
+a known-good policy until an operator approves the transition. Keeping
+the original inputs and matching the defaults for omissions avoids that
+interval. Changing a catalog or publishing a blob alone cannot activate it.

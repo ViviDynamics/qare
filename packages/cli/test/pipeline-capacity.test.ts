@@ -63,11 +63,11 @@ beforeEach(() => {
   proposal("      qare-ref: '2026.12.2'\n")
   env = {
     PATH: cwd + ':' + process.env.PATH, CLI: cli, RUNNER_TEMP: cwd,
-    GITHUB_API_URL: 'https://api.example.test', GITHUB_REPOSITORY: repo, GITHUB_REPOSITORY_ID: '45',
+    GITHUB_API_URL: 'offline-api', GITHUB_REPOSITORY: repo, GITHUB_REPOSITORY_ID: '45',
     GITHUB_RUN_ID: '101', GITHUB_RUN_ATTEMPT: '1', GITHUB_SHA: base, GITHUB_WORKFLOW_SHA: base,
     GITHUB_WORKFLOW_REF: repo + '/' + caller + '@refs/heads/main', GITHUB_EVENT_NAME: 'pull_request',
     GITHUB_OUTPUT: join(cwd, 'outputs'), GITHUB_STEP_SUMMARY: join(cwd, 'summary'),
-    EXPECTED: 'https://api.example.test/repos/' + repo + '/git/blobs/' + pin.split(' ')[1],
+    EXPECTED: 'offline-api/repos/' + repo + '/git/blobs/' + pin.split(' ')[1],
   }
   writeFileSync(join(cwd, 'curl'), '#!/bin/bash\nset -eu\ntest "${!#}" = "$EXPECTED"\ncat projection\n', { mode: 0o700 })
   // Stand in for Docker and the artifact service only. Run the real pinned
@@ -162,6 +162,16 @@ test('PR changes cannot supply overrides, change the pin or suppress a malformed
   base = commit()
   env.GITHUB_EVENT_NAME = 'schedule'
   expect(() => run(capacity('main_collect'))).toThrow()
+})
+test('rollback uses the old policy on the removal PR and unchanged caller inputs after merge', () => {
+  git('rm', '-q', lock)
+  head = commit()
+  git('checkout', '-q', base)
+  expect(run(capacity('collect')).policy).toBe('locked')
+  git('checkout', '-q', head)
+  base = head
+  env.GITHUB_EVENT_NAME = 'push'
+  expect(run(capacity('main_collect'))).toEqual({ policy: 'legacy' })
 })
 test('legacy callers pass the original strings through on both lanes and execution gets neither snapshot', () => {
   git('rm', '-q', lock)
