@@ -92,6 +92,11 @@ workflow of about ten lines, pinned to a qare release tag. The caller
 workflow, its inputs, its secrets, the identity qare posts as and how to upgrade are in
 [docs/pipeline.md](docs/pipeline.md).
 
+[Organization settings](docs/organization-config.md) let you share
+planning and verification limits across repositories. Inspect them offline
+with `qare config show` or export one repository's policy for a hosted run
+with `qare config export`.
+
 ## Extending the images
 
 Images are layered: a project starts from the base and adds what it needs. The

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { ModelUsage } from './metrics.js'
+import type { OrganizationSettings } from './organization.js'
 import { BUILTIN_REDACTION_RULES, redactAdvisory, redactText, type RedactionRule } from './redact.js'
 import type { RunResult } from './result.js'
 import { modelCallFailure, modelRetryLines, outputBudget, stoppedRunFailure, type AgentRunRequest, type AgentRunner } from './runner.js'
@@ -394,6 +395,7 @@ export async function runUxReview(
 }
 
 export interface ReviewJudgedOptions extends Omit<UxReviewInputs, 'screens'> {
+  organization?: OrganizationSettings
   /** The reviewer's model; absent to make no review. */
   reviewer?: AgentRunner
   /** Criteria whose screens are left out: the ones of a profile that turned the review off. */
@@ -453,6 +455,7 @@ export async function reviewJudged(result: RunResult, opts: ReviewJudgedOptions)
           }),
     },
     {
+      ...(opts.organization && { budget: { maxOutputTokens: opts.organization.settings['max-output-tokens'] } }),
       ...(opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
       ...(opts.log === undefined ? {} : { log: (line: string) => opts.log?.(sweep(line)) }),
     },

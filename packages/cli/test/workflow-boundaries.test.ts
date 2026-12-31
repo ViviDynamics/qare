@@ -220,12 +220,24 @@ for (const job of ['judge', 'main_judge']) {
     const destinations = new Set<string>()
     for (const step of downloads) {
       const destination = step.with?.path
-      expect(destination, step.with?.name).toMatch(/^[a-z][a-z-]+$/)
+      let target: string
+      if (step.name === 'Download only the judge settings') {
+        // The numeric policy is outside the checkout, in a directory for
+        // this attempt alone. No other input may use a dynamic path.
+        expect(destination).toBe('${{ runner.temp }}/qare-judge-${{ github.run_id }}-${{ github.run_attempt }}')
+        const runnerTemp = temporary('qare-runner-temp-')
+        target = destination!.replace('${{ runner.temp }}', runnerTemp)
+          .replace('${{ github.run_id }}', '123').replace('${{ github.run_attempt }}', '2')
+        expect(target).toBe(join(runnerTemp, 'qare-judge-123-2'))
+      } else {
+        expect(destination, step.with?.name).toMatch(/^[a-z][a-z-]+$/)
+        target = join(dir, destination!)
+      }
       expect(destination).not.toBe('.qare-pipeline')
       expect(destinations.has(destination!)).toBe(false)
       destinations.add(destination!)
       // Simulate a file with the same relative name as the pinned trusted script.
-      const artifactFile = join(dir, destination!, '.qare-pipeline/owned-script')
+      const artifactFile = join(target, '.qare-pipeline/owned-script')
       mkdirSync(dirname(artifactFile), { recursive: true })
       writeFileSync(artifactFile, 'artifact data')
       expect(readFileSync(trusted, 'utf8')).toBe('trusted')

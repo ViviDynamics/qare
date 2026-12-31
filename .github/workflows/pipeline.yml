@@ -421,6 +421,9 @@ jobs:
       issues: read
       pull-requests: read
     outputs:
+      policy: ${{ steps.capacity.outputs.policy }}
+      judge-digest: ${{ steps.capacity.outputs.judge-digest }}
+      plan-digest: ${{ steps.capacity.outputs.plan-digest }}
       criteria: ${{ steps.inputs.outputs.criteria }}
       # Which profile the planner reads (#431): base, head (the pull
       # request's, as data, because the base has none) or none.
@@ -885,6 +888,80 @@ jobs:
             rm -f advisory-dismissed.json
             echo "::warning::recorded advisory context could not be read; judging has no known dismissals, and no new reply was carried out"
           fi
+      # Only the trusted commit can enroll, change pins or return to legacy.
+      # A PR can change the release tag, but cannot rewrite the caller supplying
+      # runtime overrides. Inspect the head as Git objects, never as a checkout.
+      - &collect-capacity
+        name: Resolve the reviewed repository settings
+        id: capacity
+        if: steps.inputs.outputs.criteria == 'present'
+        shell: bash
+        env:
+          IMAGE_REF: ${{ steps.image.outputs.digest }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          CALLER_MAX_OUTPUT_TOKENS: ${{ inputs.max-output-tokens }}
+          CALLER_PLAN_BATCH_SIZE: ${{ inputs.plan-batch-size }}
+          CALLER_PLAN_CONCURRENCY: ${{ inputs.plan-concurrency }}
+          CALLER_VERIFY_BATCH_SIZE: ${{ inputs.verify-batch-size }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BASE_SHA"
+          lock=.github/qare-policy.lock
+          entry=$(git ls-tree "$BASE_SHA" -- "$lock")
+          if [ -z "$entry" ]; then
+            echo "policy=legacy" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [[ "$entry" == "100644 blob "* ]]
+          caller=.github/workflows/qare.yml
+          [[ "$GITHUB_WORKFLOW_REF" == "$GITHUB_REPOSITORY/$caller@"* ]]
+          directory=$(mktemp -d "$RUNNER_TEMP/qare-capacity.XXXXXXXX")
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            for ref in "$BASE_SHA" "$HEAD_SHA"; do
+              git show "$ref:$caller" | sed -E \
+                -e 's|^( +uses: ViviDynamics/qare/\.github/workflows/pipeline\.yml@)[0-9]{4}\.[0-9]+\.[0-9]+$|\1TAG|' \
+                -e "s/^( +qare-ref: )'[0-9]{4}\.[0-9]+\.[0-9]+'$/\1TAG/" > "$directory/$ref"
+            done
+            if ! cmp -s "$directory/$BASE_SHA" "$directory/$HEAD_SHA"; then
+              echo "::error::Review caller changes separately before supplying QARE capacity overrides"
+              exit 1
+            fi
+          fi
+          git show "$BASE_SHA:$lock" > "$directory/lock"
+          POLICY_LOCK=$(cat "$directory/lock")
+          [[ "$POLICY_LOCK" =~ ^qare-v1\ ([a-f0-9]{40})\ [a-f0-9]{64}$ ]]
+          blob="${BASH_REMATCH[1]}"
+          printf '%s\n' "$POLICY_LOCK" | cmp -s - "$directory/lock"
+          export POLICY_LOCK
+          curl -fsS --max-filesize 8192 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github.raw+json' \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/git/blobs/$blob" > "$directory/projection"
+          mkdir "$directory/sealed"
+          docker run -i --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp \
+            -e GITHUB_REPOSITORY -e GITHUB_REPOSITORY_ID -e GITHUB_EVENT_NAME -e GITHUB_SHA \
+            -e GITHUB_WORKFLOW_SHA -e GITHUB_RUN_ID -e GITHUB_RUN_ATTEMPT -e BASE_SHA -e HEAD_SHA -e IMAGE_REF \
+            -e POLICY_LOCK -e CALLER_MAX_OUTPUT_TOKENS -e CALLER_PLAN_BATCH_SIZE \
+            -e CALLER_PLAN_CONCURRENCY -e CALLER_VERIFY_BATCH_SIZE \
+            -v "$directory/sealed:/sealed" -w /sealed "$IMAGE_REF" qare config seal --actions \
+            < "$directory/projection" >> "$GITHUB_OUTPUT"
+          cat "$directory/sealed/record.md" >> "$GITHUB_STEP_SUMMARY"
+          echo "directory=$directory/sealed" >> "$GITHUB_OUTPUT"
+          echo "policy=locked" >> "$GITHUB_OUTPUT"
+      - name: Upload the plan settings
+        if: steps.capacity.outputs.policy == 'locked'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qare-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.capacity.outputs.directory }}/plan.snapshot
+          if-no-files-found: error
+      - name: Upload the judge settings
+        if: steps.capacity.outputs.policy == 'locked'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qare-judge-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.capacity.outputs.directory }}/judge.snapshot
+          if-no-files-found: error
       - name: Upload the QA inputs
         if: steps.inputs.outputs.criteria == 'present'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -972,6 +1049,38 @@ jobs:
           fi
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
           echo "digest=$immutable" >> "$GITHUB_OUTPUT"
+      - name: Download only the plan settings
+        if: needs.collect.outputs.policy == 'locked'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: qare-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qare-plan-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Check the plan settings before model access
+        id: capacity
+        shell: bash
+        env:
+          IMAGE_REF: ${{ steps.image.outputs.digest }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          MODE: ${{ needs.collect.outputs.policy }}
+          POLICY_DIGEST: ${{ needs.collect.outputs.plan-digest }}
+          STAGE: plan
+          LEGACY: >-
+            {"max-output-tokens":${{ toJSON(inputs.max-output-tokens) }},"plan-batch-size":${{ toJSON(inputs.plan-batch-size) }},"plan-concurrency":${{ toJSON(inputs.plan-concurrency) }}}
+        run: &verify-capacity |
+          set -euo pipefail
+          case "$MODE" in
+            legacy) printf 'settings=%s\n' "$LEGACY" >> "$GITHUB_OUTPUT"; exit 0 ;;
+            locked) test -n "$POLICY_DIGEST" ;;
+            *) echo "::error::QARE policy selection is missing"; exit 1 ;;
+          esac
+          directory="$RUNNER_TEMP/qare-$STAGE-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          settings=$(docker run -i --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp \
+            -e GITHUB_REPOSITORY -e GITHUB_REPOSITORY_ID -e GITHUB_EVENT_NAME -e GITHUB_SHA \
+            -e GITHUB_WORKFLOW_SHA -e GITHUB_RUN_ID -e GITHUB_RUN_ATTEMPT -e BASE_SHA -e HEAD_SHA -e IMAGE_REF \
+            -e POLICY_DIGEST "$IMAGE_REF" qare config verify "$STAGE" < "$directory/$STAGE.snapshot")
+          test -n "$settings"
+          echo "settings=$settings" >> "$GITHUB_OUTPUT"
       - name: Download the QA inputs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -1222,9 +1331,9 @@ jobs:
           NARE_MODEL: ${{ inputs.nare-model }}
           NARE_CONTEXT_WINDOW: ${{ inputs.nare-context-window }}
           NARE_STREAM: ${{ inputs.nare-stream }}
-          QARE_MAX_OUTPUT_TOKENS: ${{ inputs.max-output-tokens }}
-          QARE_PLAN_BATCH_SIZE: ${{ inputs.plan-batch-size }}
-          QARE_PLAN_CONCURRENCY: ${{ inputs.plan-concurrency }}
+          QARE_MAX_OUTPUT_TOKENS: ${{ fromJSON(steps.capacity.outputs.settings).max-output-tokens }}
+          QARE_PLAN_BATCH_SIZE: ${{ fromJSON(steps.capacity.outputs.settings).plan-batch-size }}
+          QARE_PLAN_CONCURRENCY: ${{ fromJSON(steps.capacity.outputs.settings).plan-concurrency }}
           PROFILE: ${{ inputs.profile }}
           TARGET_NAME: ${{ inputs.target-name }}
           PLAN_PROFILE: ${{ needs.collect.outputs.plan-profile }}
@@ -2358,6 +2467,25 @@ jobs:
           fi
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
           echo "digest=$immutable" >> "$GITHUB_OUTPUT"
+      - name: Download only the judge settings
+        if: needs.collect.outputs.policy == 'locked'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: qare-judge-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qare-judge-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Check the judge settings before model access
+        id: capacity
+        shell: bash
+        env:
+          IMAGE_REF: ${{ steps.image.outputs.digest }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          MODE: ${{ needs.collect.outputs.policy }}
+          POLICY_DIGEST: ${{ needs.collect.outputs.judge-digest }}
+          STAGE: judge
+          LEGACY: >-
+            {"max-output-tokens":${{ toJSON(inputs.max-output-tokens) }},"verify-batch-size":${{ toJSON(inputs.verify-batch-size) }}}
+        run: *verify-capacity
       - name: Download the QA inputs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -2404,8 +2532,8 @@ jobs:
           NARE_MODEL: ${{ inputs.nare-model }}
           NARE_CONTEXT_WINDOW: ${{ inputs.nare-context-window }}
           NARE_STREAM: ${{ inputs.nare-stream }}
-          QARE_MAX_OUTPUT_TOKENS: ${{ inputs.max-output-tokens }}
-          QARE_VERIFY_BATCH_SIZE: ${{ inputs.verify-batch-size }}
+          QARE_MAX_OUTPUT_TOKENS: ${{ fromJSON(steps.capacity.outputs.settings).max-output-tokens }}
+          QARE_VERIFY_BATCH_SIZE: ${{ fromJSON(steps.capacity.outputs.settings).verify-batch-size }}
           QARE_VERIFIER_IMAGE_INPUT: ${{ inputs.nare-image-input }}
         run: |
           set -euo pipefail
@@ -3253,7 +3381,7 @@ jobs:
   # pull request, told that no change is under review.
   #
   # Secret-hygiene map (rule 7), the same as above:
-  #   - main_collect: holds the GitHub token only (the checkout; no model key)
+  #   - main_collect: holds the GitHub token only (checkout and policy read)
   #   - main_execute: holds no secrets at all     (it runs the repository's code)
   #   - main_judge: holds the model key only (the verifier reads evidence)
   #   - main_publish: holds a fresh GitHub identity token (files findings)
@@ -3283,6 +3411,8 @@ jobs:
     permissions:
       contents: read
     outputs:
+      policy: ${{ steps.capacity.outputs.policy }}
+      judge-digest: ${{ steps.capacity.outputs.judge-digest }}
       criteria: ${{ steps.inputs.outputs.criteria }}
       # The version of the qare this run uses, read from the revision the
       # caller pinned. main_execute and main_judge pull the images it names.
@@ -3435,6 +3565,14 @@ jobs:
             exit 0
           fi
           echo "criteria=present" >> "$GITHUB_OUTPUT"
+      - *collect-capacity
+      - name: Upload the judge settings
+        if: steps.capacity.outputs.policy == 'locked'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: main-qare-judge-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.capacity.outputs.directory }}/judge.snapshot
+          if-no-files-found: error
       - name: Upload the plan
         if: steps.inputs.outputs.criteria == 'present'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -4176,6 +4314,25 @@ jobs:
           fi
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
           echo "digest=$immutable" >> "$GITHUB_OUTPUT"
+      - name: Download only the judge settings
+        if: needs.main_collect.outputs.policy == 'locked'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: main-qare-judge-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qare-judge-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Check the judge settings before model access
+        id: capacity
+        shell: bash
+        env:
+          IMAGE_REF: ${{ steps.image.outputs.digest }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          MODE: ${{ needs.main_collect.outputs.policy }}
+          POLICY_DIGEST: ${{ needs.main_collect.outputs.judge-digest }}
+          STAGE: judge
+          LEGACY: >-
+            {"max-output-tokens":${{ toJSON(inputs.max-output-tokens) }},"verify-batch-size":${{ toJSON(inputs.verify-batch-size) }}}
+        run: *verify-capacity
       - name: Download the plan
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -4209,8 +4366,8 @@ jobs:
           NARE_MODEL: ${{ inputs.nare-model }}
           NARE_CONTEXT_WINDOW: ${{ inputs.nare-context-window }}
           NARE_STREAM: ${{ inputs.nare-stream }}
-          QARE_MAX_OUTPUT_TOKENS: ${{ inputs.max-output-tokens }}
-          QARE_VERIFY_BATCH_SIZE: ${{ inputs.verify-batch-size }}
+          QARE_MAX_OUTPUT_TOKENS: ${{ fromJSON(steps.capacity.outputs.settings).max-output-tokens }}
+          QARE_VERIFY_BATCH_SIZE: ${{ fromJSON(steps.capacity.outputs.settings).verify-batch-size }}
           QARE_VERIFIER_IMAGE_INPUT: ${{ inputs.nare-image-input }}
           PROFILE: ${{ inputs.profile }}
         run: |

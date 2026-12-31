@@ -1,4 +1,6 @@
 export { VERSION } from './version.js'
+export { exportOrganizationPolicy, repositoryIdentity, resolveOrganizationPolicy, resolveOrganizationSettings, SETTING_NAMES, settingInteger } from './organization.js'
+export type { OrganizationInputs, OrganizationSettings, SettingName } from './organization.js'
 export {
   PLAN_SCHEMA_VERSION,
   PlanValidationError,

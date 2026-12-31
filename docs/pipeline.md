@@ -195,6 +195,11 @@ so use the separate base and head check evidence for revision-specific claims.
 
 ## Inputs
 
+An optional [repository policy](organization-config.md#enroll-a-hosted-repository)
+supplies defaults for the four batch, concurrency and token inputs. For
+enrolled callers an empty value inherits, and an explicit value must fit
+both ceilings. The defaults below describe a caller without a policy.
+
 | Input | Default | What it is |
 | --- | --- | --- |
 | `nare-model` | required | The model the planner and the verifier ask, as the provider names it. |

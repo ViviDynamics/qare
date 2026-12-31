@@ -304,7 +304,7 @@ test('nare-context-window reaches the plan and judge containers of both lanes, a
 test('the output budget reaches the plan and judge containers, and only when set', () => {
   expect(call.inputs['max-output-tokens']?.default).toBe('')
   const text = readFileSync(join(repoRoot, PIPELINE), 'utf8')
-  expect([...text.matchAll(/QARE_MAX_OUTPUT_TOKENS: \$\{\{ inputs\.max-output-tokens \}\}/g)].length, 'plan, judge and main_judge all set it').toBe(3)
+  expect([...text.matchAll(/QARE_MAX_OUTPUT_TOKENS: \$\{\{ fromJSON\(steps\.capacity\.outputs\.settings\)\.max-output-tokens \}\}/g)].length, 'plan, judge and main_judge all set it').toBe(3)
   for (const [job, name] of [['plan', 'Plan the QA run'], ['judge', 'Judge the result'], ['main_judge', 'Judge the result on main']] as const) {
     const step = pipeline.jobs[job]?.steps?.find((candidate) => candidate.name === name)
     expect(step?.run?.replace(/\s+/g, ' '), name).toContain('if [ -n "$QARE_MAX_OUTPUT_TOKENS" ]; then model_env+=(-e QARE_MAX_OUTPUT_TOKENS) fi')
@@ -316,9 +316,9 @@ test('the output budget reaches the plan and judge containers, and only when set
 test('the plan batch size reaches the plan container, and only when set', () => {
   expect(call.inputs['plan-batch-size']?.default).toBe('')
   const text = readFileSync(join(repoRoot, PIPELINE), 'utf8')
-  expect([...text.matchAll(/QARE_PLAN_BATCH_SIZE: \$\{\{ inputs\.plan-batch-size \}\}/g)].length, 'the plan step alone sets it').toBe(1)
+  expect([...text.matchAll(/QARE_PLAN_BATCH_SIZE: \$\{\{ fromJSON\(steps\.capacity\.outputs\.settings\)\.plan-batch-size \}\}/g)].length, 'the plan step alone sets it').toBe(1)
   const plan = pipeline.jobs.plan?.steps?.find((candidate) => candidate.name === 'Plan the QA run')
-  expect(plan?.env?.QARE_PLAN_BATCH_SIZE).toBe('${{ inputs.plan-batch-size }}')
+  expect(plan?.env?.QARE_PLAN_BATCH_SIZE).toBe('${{ fromJSON(steps.capacity.outputs.settings).plan-batch-size }}')
   expect(plan?.run?.replace(/\s+/g, ' ')).toContain('if [ -n "$QARE_PLAN_BATCH_SIZE" ]; then model_env+=(-e QARE_PLAN_BATCH_SIZE) fi')
   // The verifier judges every criterion in one turn and plans nothing: the setting is not its to read.
   const judge = pipeline.jobs.judge?.steps?.find((candidate) => candidate.name === 'Judge the result')
@@ -334,9 +334,9 @@ test('the plan batch size reaches the plan container, and only when set', () => 
 test('the plan concurrency reaches the plan container, and only when set', () => {
   expect(call.inputs['plan-concurrency']?.default).toBe('')
   const text = readFileSync(join(repoRoot, PIPELINE), 'utf8')
-  expect([...text.matchAll(/QARE_PLAN_CONCURRENCY: \$\{\{ inputs\.plan-concurrency \}\}/g)].length, 'the plan step alone sets it').toBe(1)
+  expect([...text.matchAll(/QARE_PLAN_CONCURRENCY: \$\{\{ fromJSON\(steps\.capacity\.outputs\.settings\)\.plan-concurrency \}\}/g)].length, 'the plan step alone sets it').toBe(1)
   const plan = pipeline.jobs.plan?.steps?.find((candidate) => candidate.name === 'Plan the QA run')
-  expect(plan?.env?.QARE_PLAN_CONCURRENCY).toBe('${{ inputs.plan-concurrency }}')
+  expect(plan?.env?.QARE_PLAN_CONCURRENCY).toBe('${{ fromJSON(steps.capacity.outputs.settings).plan-concurrency }}')
   expect(plan?.run?.replace(/\s+/g, ' ')).toContain('if [ -n "$QARE_PLAN_CONCURRENCY" ]; then model_env+=(-e QARE_PLAN_CONCURRENCY) fi')
   // The verifier plans nothing: the setting is not its to read.
   const judge = pipeline.jobs.judge?.steps?.find((candidate) => candidate.name === 'Judge the result')
@@ -373,12 +373,12 @@ test('the verifier image setting reaches the judge containers, only when set, an
 test('the verifier batch size reaches the judge container, and only when set', () => {
   expect(call.inputs['verify-batch-size']?.default).toBe('')
   const text = readFileSync(join(repoRoot, PIPELINE), 'utf8')
-  expect([...text.matchAll(/QARE_VERIFY_BATCH_SIZE: \$\{\{ inputs\.verify-batch-size \}\}/g)].length, 'the two steps that verify set it: judge, and the judge of the main lane (#294)').toBe(2)
+  expect([...text.matchAll(/QARE_VERIFY_BATCH_SIZE: \$\{\{ fromJSON\(steps\.capacity\.outputs\.settings\)\.verify-batch-size \}\}/g)].length, 'the two steps that verify set it: judge, and the judge of the main lane (#294)').toBe(2)
   const judge = pipeline.jobs.judge?.steps?.find((candidate) => candidate.name === 'Judge the result')
-  expect(judge?.env?.QARE_VERIFY_BATCH_SIZE).toBe('${{ inputs.verify-batch-size }}')
+  expect(judge?.env?.QARE_VERIFY_BATCH_SIZE).toBe('${{ fromJSON(steps.capacity.outputs.settings).verify-batch-size }}')
   expect(judge?.run?.replace(/\s+/g, ' ')).toContain('if [ -n "$QARE_VERIFY_BATCH_SIZE" ]; then model_env+=(-e QARE_VERIFY_BATCH_SIZE) fi')
   const mainJudge = pipeline.jobs.main_judge?.steps?.find((candidate) => candidate.name === 'Judge the result on main')
-  expect(mainJudge?.env?.QARE_VERIFY_BATCH_SIZE).toBe('${{ inputs.verify-batch-size }}')
+  expect(mainJudge?.env?.QARE_VERIFY_BATCH_SIZE).toBe('${{ fromJSON(steps.capacity.outputs.settings).verify-batch-size }}')
   expect(mainJudge?.run?.replace(/\s+/g, ' ')).toContain('if [ -n "$QARE_VERIFY_BATCH_SIZE" ]; then model_env+=(-e QARE_VERIFY_BATCH_SIZE) fi')
   expect(mainJudge?.run).not.toContain('QARE_PLAN_BATCH_SIZE')
   // The planner plans and verifies nothing: each step is handed its own setting and not the other's.

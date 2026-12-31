@@ -5,6 +5,7 @@ import { RESULT_SCHEMA_VERSION, VERIFIER_FINDING, VERIFIER_UNASKED, type Criteri
 import { sumUsage, type ModelUsage } from './metrics.js'
 import { EVERY_PAGE } from './qa-md-pages.js'
 import type { PlanProfileSource } from './plan.js'
+import type { OrganizationSettings } from './organization.js'
 import { MAX_OUTPUT_TOKENS_ENV, modelCallFailure, modelRetryLines, outputBudget, stopDetail, stoppedRunFailure, type AgentBudget, type AgentRunRequest, type AgentRunner, type ModelFailure } from './runner.js'
 
 export interface SideResult {
@@ -979,6 +980,7 @@ export function evidenceOf(criterion: CriterionResult): string[] {
 }
 
 export interface JudgeExecutedOptions {
+  organization?: OrganizationSettings
   /** Each criterion's text, which the verifier checks the evidence against. */
   texts: Record<string, string>
   /** The change under review, or NO_DIFF when there is none. */
@@ -1070,7 +1072,10 @@ export async function judgeExecuted(
       'The VM covers both revisions together. Do not attribute a name to a revision or step. ' +
       'Allowed names describe policy, lookups show DNS questions, and proxied names show connections carried, without proving a download. ' +
       'Null means unavailable. Missing or incomplete records cannot establish absence. Report any unsupported claims.'
-    const verified = await runVerifier(opts.verifier, inputs, {}, opts.log)
+    const settings = opts.organization?.settings
+    if (settings) inputs.batchSize = settings['verify-batch-size']
+    const request = settings ? { budget: { maxOutputTokens: settings['max-output-tokens'] } } : {}
+    const verified = await runVerifier(opts.verifier, inputs, request, opts.log)
     // The one gate every proven criterion passes on its way to the verdict
     // when a verifier is given: proven only if the verifier was asked about
     // it. Anything that ever puts a criterion proven after this point, or

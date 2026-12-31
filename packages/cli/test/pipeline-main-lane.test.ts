@@ -117,6 +117,7 @@ test('main_collect holds no model key and no identity, and leaves no credential 
   const collect = job('main_collect')
   expect(JSON.stringify(collect)).not.toMatch(/secrets\.|MODEL_KEY|QARE_APP_ID|QARE_APP_PRIVATE_KEY|QARE_GITHUB_TOKEN/)
   expect(collect.permissions).toEqual({ contents: 'read' })
+  expect(step('main_collect', 'Resolve the reviewed repository settings').env?.GH_TOKEN).toBe('${{ github.token }}')
   const checkouts = (collect.steps ?? []).filter((candidate) => candidate.uses?.startsWith('actions/checkout@'))
   expect(checkouts).toHaveLength(2)
   for (const checkout of checkouts) expect(checkout.with?.['persist-credentials']).toBe(false)
@@ -224,11 +225,12 @@ test('the steps the two lanes share are the same scripts, so a fix to one is a f
 test('the artifacts of the main lane have names of their own, so one workflow run can carry both lanes', () => {
   const names = (id: string): string[] =>
     (job(id).steps ?? []).filter((candidate) => candidate.uses?.startsWith('actions/upload-artifact@')).map((candidate) => String(candidate.with?.name))
-  expect(names('main_collect')).toEqual(['main-inputs'])
+  const settings = 'main-qare-judge-${{ github.run_id }}-${{ github.run_attempt }}'
+  expect(names('main_collect')).toEqual([settings, 'main-inputs'])
   expect(names('main_execute')).toEqual(['main-evidence'])
   expect(names('main_judge')).toEqual(['main-judge-artifacts'])
   const pullRequestLane = ['collect', 'plan', 'execute', 'judge'].flatMap(names)
-  for (const name of ['main-inputs', 'main-evidence', 'main-judge-artifacts']) expect(pullRequestLane).not.toContain(name)
+  for (const name of [settings, 'main-inputs', 'main-evidence', 'main-judge-artifacts']) expect(pullRequestLane).not.toContain(name)
 })
 
 test('main_execute runs the plan the ledger wrote, against the one revision the run was started for', () => {
