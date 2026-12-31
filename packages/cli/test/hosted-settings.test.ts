@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -44,15 +45,14 @@ test('offline export omits identities and siblings, ignores the ambient environm
 
 async function sealed() {
   const data = await exported()
-  const result = JSON.parse(await invoke(['seal'], data.projection))
-  vi.stubEnv('POLICY_DIGEST', result.plan.digest)
-  return result
+  return JSON.parse(await invoke(['seal'], data.projection))
 }
 
 test('only the stage fields reach each model, with caller precedence and both limits enforced', async () => {
   vi.stubEnv('CALLER_PLAN_BATCH_SIZE', '4')
   vi.stubEnv('CALLER_MAX_OUTPUT_TOKENS', '6000')
   const data = await sealed()
+  vi.stubEnv('POLICY_DIGEST', data.plan.digest)
   expect(data.plan.snapshot).not.toMatch(/verify|example-org|web|second-org/)
   expect(data.judge.snapshot).not.toMatch(/plan-|example-org|web|second-org/)
   expect(JSON.parse(await invoke(['verify', 'plan'], data.plan.snapshot))).toEqual({
@@ -73,23 +73,42 @@ test.each([['PLAN_CONCURRENCY', '3'], ['MAX_OUTPUT_TOKENS', '8193'], ['VERIFY_BA
   },
 )
 
-test.each(Object.keys(context))('rejects a missing or changed %s after collection', async key => {
-  const { plan } = await sealed()
-  vi.stubEnv(key, key === 'GITHUB_REPOSITORY' ? 'second-org/web' : key === 'GITHUB_EVENT_NAME' ? 'push'
-    : key === 'IMAGE_REF' ? context.IMAGE_REF.replaceAll('1', '0') : key.endsWith('SHA') ? 'e'.repeat(40) : '99')
-  await expect(invoke(['verify', 'plan'], plan.snapshot)).rejects.toThrow()
-  vi.stubEnv(key, undefined)
-  await expect(invoke(['verify', 'plan'], plan.snapshot)).rejects.toThrow()
-})
+for (const stage of ['plan', 'judge']) {
+  test.each(Object.keys(context))(`${stage} rejects a missing or changed %s after collection`, async key => {
+    const { snapshot, digest } = (await sealed())[stage]
+    vi.stubEnv('POLICY_DIGEST', digest)
+    const verify = () => invoke(['verify', stage], snapshot)
+    expect(JSON.parse(await verify())).toEqual(JSON.parse(snapshot).settings)
 
-test('refuses absent or substituted pins, projections and snapshots', async () => {
-  const { plan } = await sealed()
+    vi.stubEnv(key, key === 'GITHUB_REPOSITORY' ? 'second-org/web' : key === 'GITHUB_EVENT_NAME' ? 'push'
+      : key === 'IMAGE_REF' ? context.IMAGE_REF.replaceAll('1', '0') : key.endsWith('SHA') ? 'e'.repeat(40) : '99')
+    await expect(verify()).rejects.toThrow(/different stage or run/)
+    vi.stubEnv(key, undefined)
+    await expect(verify()).rejects.toThrow(key === 'GITHUB_REPOSITORY' ? 'repository must be OWNER/REPO' : key)
+  })
+
+  test(`${stage} checks the effective ceiling even when the snapshot digest matches`, async () => {
+    const record = JSON.parse((await sealed())[stage].snapshot)
+    expect(record.ceilings['max-output-tokens']).toBe(8192)
+    record.settings['max-output-tokens'] = 8193
+    const input = JSON.stringify(record)
+    vi.stubEnv('POLICY_DIGEST', createHash('sha256').update(input).digest('hex'))
+    await expect(invoke(['verify', stage], input)).rejects.toThrow(/invalid max-output-tokens/)
+  })
+
+  test(`${stage} rejects an absent snapshot or missing collection digest`, async () => {
+    const { snapshot, digest } = (await sealed())[stage]
+    vi.stubEnv('POLICY_DIGEST', digest)
+    await expect(invoke(['verify', stage], '')).rejects.toThrow()
+    vi.stubEnv('POLICY_DIGEST', undefined)
+    await expect(invoke(['verify', stage], snapshot)).rejects.toThrow(/POLICY_DIGEST/)
+  })
+}
+
+test('refuses absent or substituted pins and projections', async () => {
   const data = await exported()
   for (const input of ['', data.projection + ' ', data.projection.replace('8192', '9000')])
     await expect(invoke(['seal'], input)).rejects.toThrow()
   vi.stubEnv('POLICY_LOCK', '')
   await expect(invoke(['seal'], data.projection)).rejects.toThrow()
-  await expect(invoke(['verify', 'plan'], '')).rejects.toThrow()
-  vi.stubEnv('POLICY_DIGEST', undefined)
-  await expect(invoke(['verify', 'plan'], plan.snapshot)).rejects.toThrow()
 })

@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -25,7 +25,7 @@ const jobs: Record<string, { steps: Step[]; outputs: Record<string, string> }> =
   parse(readFileSync(join(root, '.github/workflows/pipeline.yml'), 'utf8')).jobs
 const step = (job: string, name: string) => jobs[job]!.steps.find(s => s.name === name)!
 const capacity = (job: string) => jobs[job]!.steps.find(s => s.id === 'capacity')!
-const inputs = { 'max-output-tokens': '', 'plan-batch-size': '4', 'plan-concurrency': '', 'verify-batch-size': '' }
+const inputs = { profile: '.qa', 'max-output-tokens': '', 'plan-batch-size': '4', 'plan-concurrency': '', 'verify-batch-size': '' }
 let cwd: string
 let env: Record<string, string>
 let base: string
@@ -125,6 +125,14 @@ function deliver(source: string, target: string, outputs: Record<string, string>
   copyFileSync(render(upload.with.path, context), file)
   return file
 }
+function modelStep(job: string) {
+  return step(job, job === 'main_judge' ? 'Judge the result on main' : job === 'plan' ? 'Plan the QA run' : 'Judge the result')
+}
+function modelSettings(job: string, outputs: Record<string, string>) {
+  const context = { steps: { capacity: { outputs } } }
+  return Object.fromEntries(Object.entries(modelStep(job).env).filter(([k]) => /^QARE_(PLAN_|VERIFY_|MAX_)/.test(k))
+    .map(([k, v]) => [k, render(v, context)]))
+}
 
 test.each(['plan', 'judge', 'main_judge'])('%s consumes just its authenticated fields, including omitted caller inputs', job => {
   const main = job === 'main_judge'
@@ -140,15 +148,14 @@ test.each(['plan', 'judge', 'main_judge'])('%s consumes just its authenticated f
   const file = deliver(source, job, stored)
   const extra = { needs: { [source]: { outputs } } }
   const checked = run(capacity(job), extra)
-  const model = step(job, main ? 'Judge the result on main' : job === 'plan' ? 'Plan the QA run' : 'Judge the result')
-  const context = { steps: { capacity: { outputs: checked } } }
-  const settings = Object.fromEntries(Object.entries(model.env).filter(([k]) => /^QARE_(PLAN_|VERIFY_|MAX_)/.test(k))
-    .map(([k, v]) => [k, render(v, context)]))
-  expect(settings).toEqual(phase === 'plan' ? {
+  expect(modelSettings(job, checked)).toEqual(phase === 'plan' ? {
     QARE_PLAN_BATCH_SIZE: '4', QARE_PLAN_CONCURRENCY: '2', QARE_MAX_OUTPUT_TOKENS: '8192',
   } : { QARE_VERIFY_BATCH_SIZE: '3', QARE_MAX_OUTPUT_TOKENS: '8192' })
   expect(readFileSync(env.GITHUB_STEP_SUMMARY!, 'utf8')).toContain('sha256:')
-  expect(jobs[job]!.steps.indexOf(capacity(job))).toBeLessThan(jobs[job]!.steps.indexOf(model))
+  expect(jobs[job]!.steps.indexOf(capacity(job))).toBeLessThan(jobs[job]!.steps.indexOf(modelStep(job)))
+  env.GITHUB_SHA = 'e'.repeat(40)
+  expect(() => run(capacity(job), extra)).toThrow(/different stage or run/)
+  env.GITHUB_SHA = base
   writeFileSync(file, '{}')
   expect(() => run(capacity(job), extra)).toThrow()
   rmSync(file)
@@ -173,19 +180,73 @@ test('rollback uses the old policy on the removal PR and unchanged caller inputs
   env.GITHUB_EVENT_NAME = 'push'
   expect(run(capacity('main_collect'))).toEqual({ policy: 'legacy' })
 })
-test('legacy callers pass the original strings through on both lanes and execution gets neither snapshot', () => {
+
+function collectFirstProfile() {
+  const marker = join(cwd, 'started')
+  const starter = join(cwd, 'starter.mjs')
+  writeFileSync(starter, `import { writeFileSync } from 'node:fs'\nwriteFileSync(${JSON.stringify(marker)}, 'started')\n`)
+  mkdirSync(join(cwd, '.qa'))
+  writeFileSync(join(cwd, '.qa/QA.md'), '# First profile\n')
+  writeFileSync(join(cwd, '.qa/config.yml'), [
+    'flavour: web', 'target:', '  url: http:' + '//localhost:3000', '  health: { http: /up, timeout: 1s }',
+    'explore: target', 'mcp:', '  - name: rig', `    command: node ${starter}`, '    tools: [power_on]', '    steps: [plan]', '',
+  ].join('\n'))
+  git('add', '.qa')
+  head = commit()
+  git('checkout', '-q', base)
+  expect(run(step('collect', 'Choose the profile the planner reads'))['plan-profile']).toBe('head')
+  expect(run(step('plan', 'Read whether the profile explores')).explore).toBe('off')
+  return marker
+}
+
+// Run the built planner with the legacy caller's settings and an offline response.
+function planFirstProfile(settings: Record<string, string>, marker: string) {
+  const criterion = { id: 'c1', text: 'The welcome page is visible' }
+  const checks = [{ kind: 'flow', name: 'welcome', suite: 'smoke' }]
+  const output = { schemaVersion: '1', criteria: [{ ...criterion, checks }] }
+  writeFileSync(join(cwd, 'criteria.json'), JSON.stringify([criterion]))
+  writeFileSync(join(cwd, 'change.diff'), 'diff --git a/ui b/ui\n')
+  const nare = join(cwd, 'nare.mjs')
+  writeFileSync(nare, `#!/usr/bin/env node
+if (process.argv.includes('--mcp-config')) process.exit(1)
+console.log(JSON.stringify({type:'result', status:'done', stop_reason:'end_turn', turns:1, usage:{input:1,output:1},
+  contract:4, output:${JSON.stringify(output)}, error:null, questions:[]}))
+`, { mode: 0o700 })
+  const callerEnv = Object.fromEntries(Object.entries(settings).filter(([, value]) => value !== ''))
+  expect(callerEnv).toEqual({ QARE_PLAN_BATCH_SIZE: '4' })
+  const stdout = execFileSync(process.execPath, [
+    cli, 'plan', '--pr-profile', '.qare-pr-profile', '--criteria', 'criteria.json', '--diff', 'change.diff',
+    '--suites', 'smoke', '--out', 'plan.json', '--nare', nare,
+  ], { cwd, env: { PATH: env.PATH, ...callerEnv }, encoding: 'utf8' })
+  expect(stdout).toContain("host MCP server 'rig' is not started")
+  expect(existsSync(marker)).toBe(false)
+  expect(existsSync(join(cwd, 'plan.json.settings.json'))).toBe(false)
+  expect(JSON.parse(readFileSync(join(cwd, 'plan.json'), 'utf8'))).toMatchObject({
+    profileSource: 'pull-request', exploreSkipped: true, criteria: [{ id: 'c1', checks }],
+  })
+}
+
+test('legacy callers without a policy keep data-only --pr-profile onboarding and both lanes isolate execution', () => {
   git('rm', '-q', lock)
+  rmSync(join(cwd, 'projection'))
   base = commit()
+  env.GITHUB_SHA = base
+  env.GITHUB_WORKFLOW_SHA = base
+  const marker = collectFirstProfile()
   for (const job of ['plan', 'judge', 'main_judge']) {
     const source = job === 'main_judge' ? 'main_collect' : 'collect'
     if (job === 'main_judge') env.GITHUB_EVENT_NAME = 'workflow_dispatch'
     const outputs = run(capacity(source))
     expect(outputs).toEqual({ policy: 'legacy' })
-    const settings = JSON.parse(run(capacity(job), { needs: { [source]: { outputs } } }).settings!)
-    expect(settings).toEqual(job === 'plan' ? { 'max-output-tokens': '', 'plan-batch-size': '4', 'plan-concurrency': '' }
+    const checked = run(capacity(job), { needs: { [source]: { outputs } } })
+    expect(JSON.parse(checked.settings!)).toEqual(job === 'plan' ? { 'max-output-tokens': '', 'plan-batch-size': '4', 'plan-concurrency': '' }
       : { 'max-output-tokens': '', 'verify-batch-size': '' })
+    const settings = modelSettings(job, checked)
+    if (job === 'plan') planFirstProfile(settings, marker)
+    else expect(settings).toEqual({ QARE_MAX_OUTPUT_TOKENS: '', QARE_VERIFY_BATCH_SIZE: '' })
   }
   for (const job of ['execute', 'main_execute']) {
     expect(JSON.stringify(jobs[job])).not.toMatch(/capacity\.outputs|\.snapshot|policy-digest|outputs\.policy|inputs\.(?:plan-batch-size|plan-concurrency|max-output-tokens|verify-batch-size)|secrets\./)
+    expect(JSON.stringify(jobs[job])).not.toMatch(/POLICY_DIGEST|QARE_(PLAN_BATCH_SIZE|PLAN_CONCURRENCY|VERIFY_BATCH_SIZE|MAX_OUTPUT_TOKENS)|qare-policy\.lock|--org-config/)
   }
 })
