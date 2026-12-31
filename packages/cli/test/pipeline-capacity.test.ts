@@ -1,5 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -161,6 +163,23 @@ test.each(['plan', 'judge', 'main_judge'])('%s consumes just its authenticated f
   rmSync(file)
   expect(() => run(capacity(job), extra)).toThrow()
   expect(() => run(capacity(job), { needs: { [source]: { outputs: {} } } })).toThrow()
+})
+test('the offline policy lock check accepts a regular file and rejects an executable copy and a symbolic link', () => {
+  const script = 'scripts/check-policy-lock.mjs'
+  mkdirSync(join(cwd, 'scripts'))
+  copyFileSync(join(root, script), join(cwd, script))
+  const check = () => spawnSync(process.execPath, ['--', script], { cwd, encoding: 'utf8' })
+  const path = join(cwd, lock)
+  expect(check().status).toBe(0)
+
+  chmodSync(path, 0o755)
+  expect(check()).toMatchObject({ status: 1, stderr: expect.stringContaining('non-executable') })
+
+  chmodSync(path, 0o644)
+  renameSync(path, join(cwd, 'valid.lock'))
+  symlinkSync('../valid.lock', path)
+  expect(readFileSync(path, 'utf8')).toBe(pin + '\n')
+  expect(check()).toMatchObject({ status: 1, stderr: expect.stringContaining('regular') })
 })
 test('PR changes cannot supply overrides, change the pin or suppress a malformed trusted pin', () => {
   proposal("      plan-batch-size: '10'\n")
