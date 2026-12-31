@@ -575,6 +575,18 @@ test("qare's own workflow calls the pipeline it ships", () => {
   expect(readFileSync(join(repoRoot, '.github/workflows/qare.yml'), 'utf8')).not.toContain('self-hosted')
 })
 
+test('the repository caller uses the local pipeline and selects the base revision for pull requests', () => {
+  const job = load('.github/workflows/qare.yml').jobs.qare as Job
+  expect(job.uses).toBe('./.github/workflows/pipeline.yml')
+  const ref = job.with?.['qare-ref'] as string
+  const base = 'a'.repeat(40)
+  const head = 'b'.repeat(40)
+  const merge = 'c'.repeat(40)
+  const event = { pull_request: { base: { sha: base }, head: { sha: head } } }
+  expect(evaluate(ref, { github: { event_name: 'pull_request', event, sha: merge } })).toBe(base)
+  expect(evaluate(ref, { github: { event_name: 'push', event: {}, sha: merge } })).toBe(merge)
+})
+
 test("qare's own build job builds the pull request's workspace holding no secret, and hands it to execute (#523)", () => {
   const caller = load('.github/workflows/qare.yml')
   const build = caller.jobs.build as Job
