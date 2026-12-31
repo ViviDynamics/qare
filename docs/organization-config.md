@@ -1,4 +1,4 @@
-# Organization settings for local runs
+# Organization settings
 
 Use one operator-controlled catalog to choose how much model capacity a
 repository uses. The catalog is optional. Without `--org-config`, QARE keeps
@@ -115,5 +115,64 @@ redaction and verdict rules remain separate. A first profile supplied via
 `--pr-profile` stays data only, with exploration and registered MCP servers
 disabled during planning.
 
-The execution command `qare run` takes no catalog. Plan identity, profile
-fingerprints, cache keys, hosted workflows and nightly checks are unchanged.
+The execution command `qare run` takes no catalog. These settings do not
+change what a plan executes, the profile fingerprint, cache keys, baseline
+comparisons or active nightly checks.
+
+## Enroll a hosted repository
+
+Keep the catalog in the operator's private workspace. Export just the
+repository being enrolled. Review the numeric layers and both sets of
+ceilings before publishing. Anyone who can read the repository can read its
+projection. Use this synthetic example offline.
+
+```sh
+qare config export --org-config examples/organizations.yaml \
+  --repository example-org/web > selected.json
+jq -rj .projection selected.json > capacity.json
+jq -r .lock selected.json > qare-policy.lock
+git hash-object capacity.json
+```
+
+Export accepts an optional `--project-config`. It ignores the environment's
+model settings and rejects runtime overrides. The selected file contains no
+owner or repository names, credentials, routes, other projects or profiles.
+The lock has three fields on one line, followed by a newline. The first is
+`qare-v1`, the second is the Git blob ID printed above and the third is a
+SHA-256 digest of the schema, normalized repository identity and exact file.
+
+1. Save `capacity.json` byte for byte under a new path on the repository's
+   existing `qa-assets` branch, for example `capacity/<blob-id>.json`.
+   Verify the Git blob ID against the lock. Retain previous blobs for rollback.
+   The workflow fetches by blob ID with read access to its own repository.
+2. In a reviewed PR, add the regular file `.github/qare-policy.lock` and
+   pin the pipeline and `qare-ref` to the same supporting release in
+   `.github/workflows/qare.yml`. Keep the chosen model and runner. Omit
+   static capacity inputs that should inherit. An explicit, nonempty
+   caller input wins only within both ceilings. For a dynamic budget,
+   keep its existing reviewed expression. Never take values from a PR
+   description, PR-controlled job output, checkout or application profile.
+3. Collection reads the lock at the PR base or the default-branch commit.
+   A PR introducing the lock still runs against the previous policy.
+   With a lock, a PR can update the two release pins in the standard
+   caller. Other changes to the caller are refused before using its inputs.
+   For a different caller change, first remove the lock by reviewed PR,
+   retaining explicit baseline values, then re-enroll with the new caller.
+4. After merge, run the main lane and check the collection summary against
+   the intended effective settings, sources, limits and selected-input
+   digest. Confirm judgment and publication on the same commit. Check the
+   next PR's planning and judgment before expanding a canary.
+
+Collection resolves the four numbers once. It seals separate snapshots
+for planning and judgment. Each job checks its artifact against an
+independent digest from collection, the repository name and ID, run,
+attempt, event, workflow and code revisions, stage and exact core image
+before model access. Main uses the ledger and needs only the judge
+snapshot. Execution downloads neither. Missing or damaged inputs stop the
+run. Re-run **all jobs** for an enrolled caller so the new attempt collects
+fresh snapshots. An absent lock on the trusted commit keeps legacy inputs.
+
+To roll back, restore the previous reviewed pin and corresponding release.
+To stop inheriting, restore the old explicit caller inputs if needed and
+remove the lock by reviewed PR. Check the first run on the restored commit.
+Changing a catalog or publishing a new blob alone cannot activate it.
