@@ -1,0 +1,88 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-31T12:52:46.676Z",
+  "runId": "pr-624",
+  "startedAt": "2026-12-31T12:48:34.897Z",
+  "finishedAt": "2026-12-31T12:51:17.775Z",
+  "wallMs": 162878,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-be9a895655353c41",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-7c50e7a09cc12d02",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-1033a2b9dbd6597c",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-aa96af1f31cd6608",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-5ff8696586740f9d",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-22a70deca1c6e484",
+        "outcome": "unverified",
+        "reason": "verifier: The two probes shown pass: the installed-wheel install check (checks/.../0) and the compat run (checks/.../1, which includes the new 'JSON recovery' group). The criterion also claims full local gates and GitHub-hosted checks pass. No file in the evidence shows a full local gate run (lint, typecheck, unit or full test suite) or the status of any GitHub-hosted check run. The ci.yml lines in the install stdout are image build commands read from the workflow, not check results. Those gate and hosted-check results are unverified."
+      }
+    ],
+    "counts": {
+      "proven": 5,
+      "unverified": 1
+    }
+  },
+  "qareVersion": "2026.12.82",
+  "model": {
+    "plan": {
+      "inputTokens": 165646,
+      "outputTokens": 7223
+    },
+    "judge": {
+      "inputTokens": 104889,
+      "outputTokens": 6655
+    }
+  },
+  "context": {
+    "pr": 624
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-31T12:37:17Z",
+      "completedAt": "2026-12-31T12:44:56Z",
+      "wallMs": 459000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-31T12:44:58Z",
+      "completedAt": "2026-12-31T12:45:27Z",
+      "wallMs": 29000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-31T12:45:33Z",
+      "completedAt": "2026-12-31T12:47:10Z",
+      "wallMs": 97000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-31T12:47:12Z",
+      "completedAt": "2026-12-31T12:51:29Z",
+      "wallMs": 257000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-31T12:51:50Z",
+      "completedAt": "2026-12-31T12:52:48Z",
+      "wallMs": 58000
+    }
+  ]
+}
