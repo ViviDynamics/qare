@@ -16,7 +16,7 @@ keeps its existing behavior. Deployment follows a qualified release and a canary
 
 - [x] Validate and resolve optional local settings, inspect them offline and
   use them for planning, verification and advisory calls.
-- [ ] Export only the selected numeric layers. Bind each hosted run to the
+- [x] Export only the selected numeric layers. Bind each hosted run to the
   approved pin, consumer, image, revisions and attempt.
 - [ ] Check stage-specific settings before model access in both lanes.
 - [ ] Exercise real workflow steps with synthetic inputs and document rollback.

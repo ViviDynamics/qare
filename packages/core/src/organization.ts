@@ -138,11 +138,51 @@ function catalogFor(source: string, repository: string) {
   return { shared, organization: { defaults: org.defaults, ceilings: org.ceilings }, entry }
 }
 
+type Selection = Pick<OrganizationInputs, 'catalog' | 'repository' | 'project'>
+function select(inputs: Selection) {
+  const repository = repositoryIdentity(inputs.repository)
+  const selected = catalogFor(inputs.catalog, repository)
+  const project = inputs.project === undefined ? undefined : layer(document(inputs.project, 'project'), 'project')
+  return { ...selected, project }
+}
+
+// A projection has no selector. The operator selects once, then the reviewed
+// lock binds these exact bytes to the intended repository. Keep the two
+// ceiling layers separate even if only one of them currently constrains a value.
+function encode(selected: ReturnType<typeof select>): string {
+  const scope = ({ defaults, ceilings }: typeof selected.shared) => ({ defaults, policy: { ceilings } })
+  return JSON.stringify({
+    product: 'qare', version: 1, shared: scope(selected.shared), organization: scope(selected.organization),
+    repository: selected.entry, project: selected.project,
+  }) + '\n'
+}
+
+export function exportOrganizationPolicy(inputs: Selection): string {
+  const selected = select(inputs)
+  resolveSelected({ repository: inputs.repository }, selected)
+  return encode(selected)
+}
+
+type Runtime = Omit<OrganizationInputs, 'catalog' | 'project'>
+export function resolveOrganizationPolicy(projection: string, inputs: Runtime): OrganizationSettings {
+  const root = mapping(document(projection, 'policy'), 'policy', ['product', 'version', 'shared', 'organization', 'repository', 'project'])
+  const readScope = (key: string) => defaultsOf(mapping(root.get(key), key, ['defaults', 'policy']), key)
+  const selected = {
+    shared: readScope('shared'), organization: readScope('organization'),
+    entry: layer(root.get('repository'), 'repository'),
+    project: root.has('project') ? layer(root.get('project'), 'project') : undefined,
+  }
+  if (encode(selected) !== projection) throw new Error('expected a canonical QARE v1 policy')
+  return resolveSelected(inputs, selected)
+}
+
 /** Resolve once per repository. Only the four named environment inputs are read. */
 export function resolveOrganizationSettings(inputs: OrganizationInputs): OrganizationSettings {
+  return resolveSelected(inputs, select(inputs))
+}
+
+function resolveSelected(inputs: Runtime, { shared, organization, entry, project }: ReturnType<typeof select>): OrganizationSettings {
   const repository = repositoryIdentity(inputs.repository)
-  const { shared, organization, entry } = catalogFor(inputs.catalog, repository)
-  const project = inputs.project === undefined ? undefined : layer(document(inputs.project, 'project'), 'project')
   const environment: Layer = {}
   const override: Layer = {}
   const overrides = inputs.overrides ?? {}
