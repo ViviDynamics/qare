@@ -900,7 +900,7 @@ jobs:
           IMAGE_REF: ${{ steps.image.outputs.digest }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           CALLER_MAX_OUTPUT_TOKENS: ${{ inputs.max-output-tokens }}
           CALLER_PLAN_BATCH_SIZE: ${{ inputs.plan-batch-size }}
           CALLER_PLAN_CONCURRENCY: ${{ inputs.plan-concurrency }}
@@ -955,8 +955,7 @@ jobs:
           name: qare-plan-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ steps.capacity.outputs.directory }}/plan.snapshot
           if-no-files-found: error
-      - &upload-judge-capacity
-        name: Upload the judge settings
+      - name: Upload the judge settings
         if: steps.capacity.outputs.policy == 'locked'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1071,7 +1070,7 @@ jobs:
         run: &verify-capacity |
           set -euo pipefail
           case "$MODE" in
-            legacy) echo "settings=$LEGACY" >> "$GITHUB_OUTPUT"; exit 0 ;;
+            legacy) printf 'settings=%s\n' "$LEGACY" >> "$GITHUB_OUTPUT"; exit 0 ;;
             locked) test -n "$POLICY_DIGEST" ;;
             *) echo "::error::QARE policy selection is missing"; exit 1 ;;
           esac
@@ -3382,7 +3381,7 @@ jobs:
   # pull request, told that no change is under review.
   #
   # Secret-hygiene map (rule 7), the same as above:
-  #   - main_collect: holds the GitHub token only (the checkout; no model key)
+  #   - main_collect: holds the GitHub token only (checkout and policy read)
   #   - main_execute: holds no secrets at all     (it runs the repository's code)
   #   - main_judge: holds the model key only (the verifier reads evidence)
   #   - main_publish: holds a fresh GitHub identity token (files findings)
@@ -3567,7 +3566,13 @@ jobs:
           fi
           echo "criteria=present" >> "$GITHUB_OUTPUT"
       - *collect-capacity
-      - *upload-judge-capacity
+      - name: Upload the judge settings
+        if: steps.capacity.outputs.policy == 'locked'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: main-qare-judge-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.capacity.outputs.directory }}/judge.snapshot
+          if-no-files-found: error
       - name: Upload the plan
         if: steps.inputs.outputs.criteria == 'present'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -4313,7 +4318,7 @@ jobs:
         if: needs.main_collect.outputs.policy == 'locked'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: qare-judge-${{ github.run_id }}-${{ github.run_attempt }}
+          name: main-qare-judge-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/qare-judge-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Check the judge settings before model access
         id: capacity

@@ -96,7 +96,7 @@ exit 1
 afterEach(() => rmSync(cwd, { recursive: true, force: true }))
 
 function render(source: string, extra: Record<string, unknown>) {
-  const github = { sha: base, run_id: '101', run_attempt: '1',
+  const github = { sha: base, run_id: '101', run_attempt: '1', token: 'only-for-curl',
     event: env.GITHUB_EVENT_NAME === 'pull_request' ? { pull_request: { base: { sha: base }, head: { sha: head } } } : {} }
   return source.replace(/\$\{\{.*?\}\}/g, expr => evaluate(expr, {
     github, inputs, secrets: { GITHUB_TOKEN: 'only-for-curl' }, runner: { temp: cwd },
