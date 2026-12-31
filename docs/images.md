@@ -296,9 +296,9 @@ inside it. The contract-conformant fixture stamped with the release version
 is the fallback for a release whose published base is not reachable, so the
 check stays about the example and the contract rather than the base.
 
-The shared core runtime pins nare **2026.12.23**, machine contract 4. All derived
+The shared core runtime pins nare **2026.12.24**, machine contract 4. All derived
 flavours and the pipeline planner/judge inherit that installation. Host callers
-can install the same wheel from the [nare release](https://github.com/ViviDynamics/nare/releases/tag/2026.12.23)
+can install the same wheel from the [nare release](https://github.com/ViviDynamics/nare/releases/tag/2026.12.24)
 in a separate Python 3.12+ environment.
 
 This pin includes nare's retry for HTTP 524, an origin timeout. The
@@ -391,6 +391,14 @@ compatibility check, a local model fixture returns pairs of calls with a
 duplicate ID, a missing ID and two distinct IDs. Only the last pair reaches
 the host MCP server.
 
+nare 2026.12.24 keeps contract 4. On a finished reply, nare can skip a
+placeholder such as `{path}` in the introduction and supply a missing final
+brace after a complete value. It reports `json_recovery` before validating
+the object. qare reads the validated result without counting recovery as a
+retry. The same reply cut off at the token limit yields no answer. A value
+of the wrong type still needs a correction and fails if that correction
+also violates the schema.
+
 Schema-constrained backend output is opt-in in nare and remains off here:
 qare keeps nare's schema validation and correction without requiring a backend
 to support strict JSON schemas. The new turn-cap summaries retain an error
@@ -406,11 +414,11 @@ run wrote) and fail-closed results against a local model fixture after
 building:
 
 ```sh
-docker build -f images/core/Dockerfile -t qare-core:nare-2026.12.23 .
-docker run --rm --network none -i qare-core:nare-2026.12.23 node --input-type=module < scripts/nare-compat.mjs
+docker build -f images/core/Dockerfile -t qare-core:nare-2026.12.24 .
+docker run --rm --network none -i qare-core:nare-2026.12.24 node --input-type=module < scripts/nare-compat.mjs
 ```
 
-This also asserts the installed nare and Pillow versions (2026.12.23 and 13.0.0).
+This also asserts the installed nare and Pillow versions (2026.12.24 and 13.0.0).
 The patched Pillow dependency addresses ViviDynamics/nare#112, part of qare #347.
 
 The PR workflow runs inside the last published image, so it can have an older

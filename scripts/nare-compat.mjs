@@ -1,6 +1,6 @@
 // Exercise the core image's installed nare through qare's real subprocess seam.
 // No model credentials or external model service are needed:
-// docker run --rm --network none -i qare-core:nare-2026.12.23 node --input-type=module < scripts/nare-compat.mjs
+// docker run --rm --network none -i qare-core:nare-2026.12.24 node --input-type=module < scripts/nare-compat.mjs
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
@@ -27,7 +27,7 @@ const { NareAgentRunner, connectMcpServer, modelRetryLines, runVerifier, startMc
 const versions = JSON.parse(execFileSync('python3', ['-c',
   'import json, importlib.metadata as m; print(json.dumps({p: m.version(p) for p in ["nare", "pillow", "opentelemetry-api"]}))',
 ], { encoding: 'utf8' }))
-assert.equal(versions.nare, '2026.12.23')
+assert.equal(versions.nare, '2026.12.24')
 assert.equal(versions.pillow, '13.0.0')
 const contract = JSON.parse(execFileSync('nare', ['contract'], { encoding: 'utf8' }))
 assert.equal(contract.nare, versions.nare)
@@ -231,6 +231,37 @@ async function checkHosted({ root, env, requests, reset }) {
     reset()
   }
   console.log('PASS: HTTP 401 and 403 are never retried')
+}
+
+async function checkJsonRecovery({ root, env, requests, reset }) {
+  const runner = new NareAgentRunner({ root, env })
+  // The prose marker and missing final brace are recoverable only on a
+  // finished reply. QARE reads the validated object from the typed result.
+  const text = 'For {path}: {"verdict":"recovered"'
+  reset(answer(text))
+  const recovered = await runner.run(base)
+  assert.equal(recovered.status, 'completed')
+  assert.deepEqual(JSON.parse(recovered.output), { verdict: 'recovered' })
+  assert.equal(requests.length, 1)
+  assert.equal(recovered.retries, undefined)
+
+  reset(answer(text, 'length'))
+  const cutOff = await runner.run(base)
+  assert.equal(cutOff.status, 'failed')
+  assert.equal(cutOff.stopReason, 'max_tokens')
+  assert.equal(cutOff.output, undefined)
+  assert.equal(requests.length, 1)
+
+  // Recovery precedes validation. A complete value of the wrong type
+  // still spends the one schema correction and cannot supply an answer.
+  reset(answer('{"verdict":false'), answer('{"verdict":true'))
+  const invalid = await runner.run(base)
+  assert.equal(invalid.status, 'failed')
+  assert.equal(invalid.stopReason, 'schema_violation')
+  assert.equal(invalid.output, undefined)
+  assert.deepEqual(invalid.retries, [{ kind: 'schema', number: 1, codes: ['type'] }])
+  assert.equal(requests.length, 2)
+  console.log('PASS: JSON recovery needs a finished reply and a schema-valid value')
 }
 
 async function checkContract({ root, env, requests, reset, lookup }) {
@@ -515,6 +546,6 @@ async function checkContract({ root, env, requests, reset, lookup }) {
 }
 
 // Finish all cleanup, including when one group fails before the others.
-const results = await Promise.allSettled([checkHosted, checkTransport, checkContract].map(withFixture))
+const results = await Promise.allSettled([checkHosted, checkTransport, checkContract, checkJsonRecovery].map(withFixture))
 const failures = results.filter((result) => result.status === 'rejected').map((result) => result.reason)
 if (failures.length) throw new AggregateError(failures, 'Nare compatibility checks failed')
