@@ -10,7 +10,7 @@ import { judgeExecuted, verifierImageInput } from './judge.js'
 import type { ReadMail } from './mailbox.js'
 import { startMcpToolServer, startRegisteredMcpSources, mcpRecordsFile, type McpCallRecord, type McpSource, type McpToolServer } from './mcp.js'
 import { PLAN_SCHEMA_VERSION, type Plan } from './plan.js'
-import { NO_DIFF, planFailureDetail, planFailureReason, planRun } from './plan-step.js'
+import { NO_DIFF, planFailureDetail, planFailureReason, planRun, type PlanInputs } from './plan-step.js'
 import { qaMdPages } from './qa-md-pages.js'
 import { ProfileMissingError, loadProfile, selectTarget, loginSecrets, type QaProfile } from './profile.js'
 import { redactText, redactionRules, valueRules } from './redact.js'
@@ -26,7 +26,7 @@ export class CheckInputError extends Error {
   }
 }
 
-export interface CheckOptions {
+export interface CheckOptions extends Pick<PlanInputs, 'organization' | 'onConcurrency'> {
   /** Each criterion in plain words; one criterion per entry. */
   criteria: string[]
   /** The `.qa/` profile directory. */
@@ -121,7 +121,7 @@ export async function checkCriteria(opts: CheckOptions): Promise<CheckOutcome> {
   const plan =
     profile === undefined
       ? unplanned(criteria, 'there is no usable profile to plan against')
-      : await planOrReport(opts.planner, criteria, selectTarget(profile, opts.targetName), opts.evidenceDir, notes, opts.repoPath)
+      : await planOrReport(opts, criteria, selectTarget(profile, opts.targetName), notes)
   await writeFile(join(opts.evidenceDir, 'plan.json'), `${JSON.stringify(plan, null, 2)}\n`)
 
   const { job, notes: runNotes } = jobFromPlan(plan, {
@@ -143,6 +143,7 @@ export async function checkCriteria(opts: CheckOptions): Promise<CheckOutcome> {
 
   const rules = redactionRules(profile?.redact)
   const { result: judged, changed } = await judgeExecuted(executed, {
+    organization: opts.organization,
     texts: Object.fromEntries(criteria.map((criterion) => [criterion.id, criterion.text])),
     diff: NO_DIFF,
     rules,
@@ -191,13 +192,12 @@ async function uncomparedVisualNotes(executed: RunResult, evidenceDir: string): 
  * Whatever started is closed before this returns.
  */
 async function planOrReport(
-  planner: AgentRunner,
+  opts: CheckOptions,
   criteria: { id: string; text: string }[],
   profile: QaProfile,
-  evidenceDir: string,
   notes: string[],
-  repoPath?: string,
 ): Promise<Plan> {
+  const { planner, evidenceDir, repoPath, organization, onConcurrency } = opts
   const registered = profile.mcp ?? []
   const records: McpCallRecord[] = []
   let sources: McpSource[] = []
@@ -212,6 +212,8 @@ async function planOrReport(
       notes.push(`host mcp server '${failure.server}' is unreachable: ${failure.reason}`)
     server = sources.length === 0 ? undefined : await startMcpToolServer(sources)
     plan = await planRun(planner, {
+      organization,
+      onConcurrency,
       criteria,
       repoPath,
       suites: profile.suites.map((suite) => suite.name),

@@ -5,6 +5,7 @@ import { EXPLORATION_BRIDGE_ALIAS, type ExploredPage } from './explore-bridge.js
 import { identityOfPath, withTerminalName } from './locator.js'
 import { nareNameProblem, nareToolName } from './mcp.js'
 import type { ProfileCommand } from './profile.js'
+import type { OrganizationSettings } from './organization.js'
 import { sumUsage, type ModelUsage } from './metrics.js'
 import { FLOW_ACTION_KINDS, PLAN_SCHEMA_VERSION, parsePlan, type FlowActionStep, type Plan, type PlanBatchTiming, type PlanCheck } from './plan.js'
 import { placeholderValue, shellCharacter, tokenFillsTemplate } from './run.js'
@@ -34,6 +35,9 @@ export interface DeclaredRunInputs {
 }
 
 export interface PlanInputs {
+  /** A trusted launcher's resolved policy. All overrides must go through the resolver. */
+  organization?: OrganizationSettings
+  onConcurrency?: (capacity: { requested: number; usable: number }) => void
   /** The acceptance criteria, as the ledger or the issue states them. */
   criteria: PlanCriterionInput[]
   /**
@@ -2778,14 +2782,17 @@ export async function planRun(runner: AgentRunner, inputs: PlanInputs): Promise<
   const exploration = inputs.exploration === undefined ? undefined : exploreChannel(inputs.exploration)
   const mcp = inputs.mcp === undefined ? undefined : mcpChannel(inputs.mcp, exploration !== undefined)
 
-  const budget = outputBudget()
-  const size = inputs.batchSize ?? planBatchSize()
+  const settings = inputs.organization?.settings
+  if (settings && (inputs.batchSize !== undefined || inputs.concurrency !== undefined))
+    throw new Error('resolve batch size and concurrency overrides with the organization settings')
+  const budget = settings ? { maxOutputTokens: settings['max-output-tokens'] } : outputBudget()
+  const size = settings?.['plan-batch-size'] ?? inputs.batchSize ?? planBatchSize()
   if (!Number.isSafeInteger(size) || size < 1)
     throw new Error(`the plan batch size is ${String(size)}, and it is a whole number of criteria above zero`)
   const batches: PlanCriterionInput[][] = []
   for (let from = 0; from < inputs.criteria.length; from += size) batches.push(inputs.criteria.slice(from, from + size))
 
-  const concurrency = inputs.concurrency ?? planConcurrency()
+  const concurrency = settings?.['plan-concurrency'] ?? inputs.concurrency ?? planConcurrency()
   if (!Number.isSafeInteger(concurrency) || concurrency < 1)
     throw new Error(`the plan concurrency is ${String(concurrency)}, and it is a whole number of batches above zero`)
 
@@ -2834,6 +2841,7 @@ export async function planRun(runner: AgentRunner, inputs: PlanInputs): Promise<
   // browser, a rig) that one turn would move under another. qare cannot tell
   // which do, so it assumes they all might.
   const workers = exploration === undefined && mcp === undefined ? Math.min(concurrency, batches.length) : 1
+  inputs.onConcurrency?.({ requested: concurrency, usable: workers })
   await Promise.all(Array.from({ length: workers }, () => worker()))
   if (fatal !== undefined) throw fatal.error
 

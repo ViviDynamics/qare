@@ -1,0 +1,28 @@
+product: qare
+version: 1
+defaults:
+  plan-batch-size: 2
+  plan-concurrency: 2
+  verify-batch-size: 1
+  max-output-tokens: 8192
+policy:
+  ceilings:
+    plan-concurrency: 2
+    max-output-tokens: 16384
+organizations:
+  example-org:
+    defaults:
+      verify-batch-size: 3
+    policy:
+      ceilings:
+        max-output-tokens: 8192
+    repositories:
+      web: {}
+      worker:
+        plan-concurrency: 1
+  second-org:
+    defaults:
+      plan-batch-size: 1
+      plan-concurrency: 1
+    repositories:
+      web: {}

@@ -8,6 +8,7 @@ import { exitCodeFor } from './exit-code.js'
 import { rehearseCommand } from './rehearse.js'
 import { initCommand } from './init.js'
 import { exploreCommand } from './explore.js'
+import { hasPolicyFlag, modelOptions, settingsRecord } from './organization.js'
 import {
   BranchLedgerStore,
   FileLedgerStore,
@@ -125,6 +126,7 @@ import type {
   LedgerEntry,
   LedgerResolution,
   MetricsNoteKind,
+  OrganizationSettings,
   Plan,
   QaProfile,
   RedactionRule,
@@ -184,7 +186,23 @@ export async function main(
       return 4
     }
   }
-  if (own.includes('--version') || own.includes('-v')) {
+  if (argv[0] === 'config') {
+    try {
+      if (argv[1] !== 'show') throw new Error('usage: qare config show --org-config <path> --repository OWNER/REPO')
+      const { organization } = await modelOptions('config', argv.slice(2))
+      out.write(`${JSON.stringify(organization, null, 2)}\n`)
+      return 0
+    } catch (error) {
+      err.write(`${formatError(error)}\n`)
+      return 4
+    }
+  }
+  const policy = hasPolicyFlag(own)
+  if (policy && !['check', 'plan', 'judge'].includes(argv[0] ?? '')) {
+    err.write('organization settings are supported by config show, check, plan and judge only\n')
+    return 4
+  }
+  if (!policy && (own.includes('--version') || own.includes('-v'))) {
     out.write(`${VERSION}\n`)
     return 0
   }
@@ -216,12 +234,10 @@ export async function main(
   // the image it is in, never by a person, so the usage below does not list it.
   if (argv[0] === 'cell') return runCellCommand(argv.slice(1), { out: (line) => out.write(`${line}\n`), err: (line) => err.write(`${line}\n`) })
   out.write(
-    `qare ${VERSION}\nusage: qare --version | qare check "<criterion>"... [--target-name <name>] [--expected-dataset <name>] [--file <path>] [--profile <dir>] [--repo <dir>] [--evidence <dir>] [--nare <binary> | --runner none] | qare linked-issues --body <path> | qare issue-criteria --out <file> (<issue.md>... | --pr-body <path>) | qare plan [--target-name <name>] (--issue <path> | --criteria <path>) --diff <path> [--allow-no-criteria] [--out <file>] [--suites a,b] [--nare <binary>] [--profile <dir> | --pr-profile <dir>] | qare run [--pairs <service=number,...>] [--target-name <name>] [--expected-dataset <name>] (--job <path|-> | --plan <path> --id <id> --repo <dir> --base <ref> --head <ref> [--profile <dir>] --evidence <dir> | --criteria <ids> --id <id> --repo <dir> --base <ref> --head <ref> --profile <dir> --evidence <dir> [--ledger <dir>]) [--base-repo <dir>] [--workers <n>] [--build-cache-from <dir>] [--build-cache-to <dir>] | qare judge --result <path> (--plan <path> (--diff <path> | --no-diff) [--nare <binary>] | --runner none) [--outDir <dir>] [--profile <dir>] [--dismissed <path>] [--no-advisory] | qare ledger <list|show|diff|status|plan|contradict|resolve|decide|export|import|publish|migrate> [--ledger <dir>] | qare select [--ledger <dir>] (--diff <path> | --paths a,b) [--budget <ms>] [--smoke <suite>] [--out <file>] | qare ingest --sources <manifest.json> --out <dir> --nare <binary> [--ledger <dir>] [--profile <dir>] | qare init [path] [--target <url>] [--health <path>] [--service <name>] [--model <name>] [--file-issues <owner/name>] [--author-skill | --author-only] | qare readiness [path] [--out <file>] | qare rehearse [path] [--suite <name>] [--evidence <new-dir>] | qare profiles [path] [--diff <path> | --paths a,b) [--out <file>] | qare doctor [--profile <dir>] [--nare <binary>] [--json] | qare redact --evidence <dir> [--profile <dir>] | qare job-summary <plan --plan <path> [--flow-actions a,b] | run --result <path> [--artifact-url <url>]> | qare sweep [--ledger <dir>] [--json] [--out <file>] | qare metrics <record|note> | qare reap [project...] | qare replay <dir>\n`,
+    `qare ${VERSION}\nusage: qare --version | qare config show --org-config <file> --repository <owner/repo> [--project-config <file>] | qare check "<criterion>"... [--target-name <name>] [--expected-dataset <name>] [--file <path>] [--profile <dir>] [--repo <dir>] [--evidence <dir>] [--nare <binary> | --runner none] | qare linked-issues --body <path> | qare issue-criteria --out <file> (<issue.md>... | --pr-body <path>) | qare plan [--target-name <name>] (--issue <path> | --criteria <path>) --diff <path> [--allow-no-criteria] [--out <file>] [--suites a,b] [--nare <binary>] [--profile <dir> | --pr-profile <dir>] | qare run [--pairs <service=number,...>] [--target-name <name>] [--expected-dataset <name>] (--job <path|-> | --plan <path> --id <id> --repo <dir> --base <ref> --head <ref> [--profile <dir>] --evidence <dir> | --criteria <ids> --id <id> --repo <dir> --base <ref> --head <ref> --profile <dir> --evidence <dir> [--ledger <dir>]) [--base-repo <dir>] [--workers <n>] [--build-cache-from <dir>] [--build-cache-to <dir>] | qare judge --result <path> (--plan <path> (--diff <path> | --no-diff) [--nare <binary>] | --runner none) [--outDir <dir>] [--profile <dir>] [--dismissed <path>] [--no-advisory] | qare ledger <list|show|diff|status|plan|contradict|resolve|decide|export|import|publish|migrate> [--ledger <dir>] | qare select [--ledger <dir>] (--diff <path> | --paths a,b) [--budget <ms>] [--smoke <suite>] [--out <file>] | qare ingest --sources <manifest.json> --out <dir> --nare <binary> [--ledger <dir>] [--profile <dir>] | qare init [path] [--target <url>] [--health <path>] [--service <name>] [--model <name>] [--file-issues <owner/name>] [--author-skill | --author-only] | qare readiness [path] [--out <file>] | qare rehearse [path] [--suite <name>] [--evidence <new-dir>] | qare profiles [path] [--diff <path> | --paths a,b) [--out <file>] | qare doctor [--profile <dir>] [--nare <binary>] [--json] | qare redact --evidence <dir> [--profile <dir>] | qare job-summary <plan --plan <path> [--flow-actions a,b] | run --result <path> [--artifact-url <url>]> | qare sweep [--ledger <dir>] [--json] [--out <file>] | qare metrics <record|note> | qare reap [project...] | qare replay <dir>\n`,
   )
   return 0
 }
-
-const CHECK_FLAGS = new Set(['--target-name', '--expected-dataset', '--file', '--profile', '--repo', '--evidence', '--nare', '--runner', '--id'])
 
 /**
  * `qare check "<criterion>"`: a criterion in plain words in, a verdict out
@@ -231,16 +247,7 @@ const CHECK_FLAGS = new Set(['--target-name', '--expected-dataset', '--file', '-
  */
 async function checkCommand(argv: string[], out: Writer, err: Writer, boot: BootOpts): Promise<number> {
   try {
-    const sentences: string[] = []
-    for (let i = 0; i < argv.length; i += 1) {
-      const arg = argv[i] as string
-      if (CHECK_FLAGS.has(arg)) {
-        i += 1
-        continue
-      }
-      if (arg.startsWith('--')) throw new Error(`unknown check flag ${JSON.stringify(arg)}`)
-      sentences.push(arg)
-    }
+    const { sentences, organization } = await modelOptions('check', argv)
     const file = flag(argv, '--file')
     if (file !== undefined) {
       // One criterion per line; blank lines and # comments are skipped.
@@ -254,8 +261,11 @@ async function checkCommand(argv: string[], out: Writer, err: Writer, boot: Boot
     const repoPath = resolve(flag(argv, '--repo') ?? '.')
     // Evidence stays where qare runs, never in the repository checked.
     const evidenceDir = resolve(flag(argv, '--evidence') ?? defaultCheckEvidenceDir(process.cwd()))
+    const record = await settingsRecord(organization, join(evidenceDir, 'judged-result.json'), join(evidenceDir, 'plan.json'))
 
     const { criteria, judged, notes } = await checkCriteria({
+      organization,
+      onConcurrency: record.onConcurrency,
       criteria: sentences,
       // Named paths resolve from where qare runs; the default profile is the
       // repository's. The MCP tool resolves them the same way.
@@ -269,6 +279,7 @@ async function checkCommand(argv: string[], out: Writer, err: Writer, boot: Boot
       ...(flag(argv, '--id') === undefined ? {} : { id: flag(argv, '--id') as string }),
       run: boot,
     })
+    await record.write()
     for (const note of notes) err.write(`${note}\n`)
     const texts = new Map(criteria.map((criterion) => [criterion.id, criterion.text]))
     for (const criterion of judged.criteria) {
@@ -1201,6 +1212,7 @@ function declaredRunPaths(outPath: string, profilePath: string | undefined, diff
 
 async function planCommand(argv: string[], out: Writer, err: Writer): Promise<number> {
   try {
+    const { organization } = await modelOptions('plan', argv)
     const criteriaPath = flag(argv, '--criteria')
     const issuePath = flag(argv, '--issue')
     const diffPath = flag(argv, '--diff')
@@ -1209,6 +1221,7 @@ async function planCommand(argv: string[], out: Writer, err: Writer): Promise<nu
     if (criteriaPath !== undefined && issuePath !== undefined)
       throw new Error('qare plan takes --criteria or --issue, not both')
     const outPath = resolve(flag(argv, '--out') ?? 'plan.json')
+    const record = await settingsRecord(organization, outPath)
     const suites = flag(argv, '--suites')
       ?.split(',')
       .map((suite) => suite.trim())
@@ -1370,6 +1383,8 @@ async function planCommand(argv: string[], out: Writer, err: Writer): Promise<nu
         out.write(`host mcp server '${failure.server}' is unreachable: ${failure.reason}\n`)
       mcpServer = started.sources.length === 0 ? undefined : await startMcpToolServer(started.sources)
       plan = await planRun(runner, {
+        organization,
+        onConcurrency: record.onConcurrency,
         criteria,
         diff,
         ...(driver === undefined ? {} : { driver }),
@@ -1504,6 +1519,7 @@ async function planCommand(argv: string[], out: Writer, err: Writer): Promise<nu
       )
     }
     await writeFile(outPath, `${JSON.stringify(plan, null, 2)}\n`, 'utf8')
+    await record.write()
     const unplannable = plan.criteria.filter((criterion) => 'unplannable' in criterion).length
     out.write(
       `planned ${plan.criteria.length} criteria (${unplannable} unplannable); ${outPath}\n`,
@@ -1664,6 +1680,7 @@ async function profilesCommand(argv: string[], out: Writer, err: Writer): Promis
 
 async function judgeCommand(argv: string[], out: Writer, err: Writer): Promise<number> {
   try {
+    const { organization } = await modelOptions('judge', argv)
     const executeJob = flag(argv, '--execute-result')
     if (executeJob !== undefined && executeJob !== 'success' && executeJob !== 'failure' && executeJob !== 'cancelled' && executeJob !== 'skipped')
       throw new Error('--execute-result must be success, failure, cancelled or skipped')
@@ -1692,6 +1709,7 @@ async function judgeCommand(argv: string[], out: Writer, err: Writer): Promise<n
 
     const resultPath = resolve(resultSpec)
     const outDir = outDirSpec === undefined ? dirname(resultPath) : resolve(outDirSpec)
+    const record = await settingsRecord(organization, join(outDir, 'judged-result.json'))
     const loaded = loadResult(await readFile(resultPath, 'utf8'))
     // Everything judge writes is published, and the verifier's reasons are
     // model text about evidence and a diff that can carry fixture data. The
@@ -1724,6 +1742,7 @@ async function judgeCommand(argv: string[], out: Writer, err: Writer): Promise<n
     // them, as the plan step held its flow to them, swept like the diff.
     const qaMd = verify ? (await uxContextFor(flag(argv, '--profile'), loaded.profiles)).qaMd : undefined
     const { result: judged, changed, baseChanged } = await judgeExecuted(loaded, {
+      organization,
       texts,
       ...(executeJob === undefined ? {} : { executeJob }),
       ...(qaMd === undefined ? {} : { pages: qaMdPages(redactText(qaMd, rules)) }),
@@ -1755,10 +1774,11 @@ async function judgeCommand(argv: string[], out: Writer, err: Writer): Promise<n
     // verifier answers for the criteria, and nothing about it is a screen to
     // look at for a pull request that cannot merge on it.
     const result = verify && !refused && !argv.includes('--no-advisory')
-      ? await reviewAdvisory(judged, { argv, binary, evidenceDir, texts, rules, profiles: loaded.profiles, err })
+      ? await reviewAdvisory(judged, { argv, binary, evidenceDir, texts, rules, profiles: loaded.profiles, err, organization })
       : judged
     await mkdir(outDir, { recursive: true })
     await writeFile(join(outDir, 'judged-result.json'), `${JSON.stringify(result, null, 2)}\n`, 'utf8')
+    await record.write()
     await writeFile(join(outDir, 'comment.md'), `${renderComment(result)}\n`, 'utf8')
     await writeFile(join(outDir, 'checkrun.json'), `${JSON.stringify(renderCheckRun(judged), null, 2)}\n`, 'utf8')
     out.write(`verdict ${judged.verdict}; artifacts ${outDir}\n`)
@@ -1780,6 +1800,7 @@ async function judgeCommand(argv: string[], out: Writer, err: Writer): Promise<n
 async function reviewAdvisory(
   judged: RunResult,
   opts: {
+    organization?: OrganizationSettings
     argv: string[]
     binary: string | undefined
     evidenceDir: string
@@ -1793,6 +1814,7 @@ async function reviewAdvisory(
     const context = await uxContextFor(flag(opts.argv, '--profile'), opts.profiles)
     const dismissed = await dismissedFindings(flag(opts.argv, '--dismissed'), opts.err)
     const reviewed = await reviewJudged(judged, {
+      organization: opts.organization,
       reviewer: nareRunners(opts.binary).verifier(opts.evidenceDir),
       texts: opts.texts,
       rules: opts.rules,
