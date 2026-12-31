@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, test } from 'vitest'
+import { parse } from 'yaml'
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 // The pipeline is a reusable workflow (#145): its jobs live in pipeline.yml,
@@ -11,6 +12,15 @@ const workflowPath = join(repoRoot, '.github', 'workflows', 'pipeline.yml')
 const callerPath = join(repoRoot, '.github', 'workflows', 'qare.yml')
 const workflow = readFileSync(workflowPath, 'utf8')
 const lines = workflow.split('\n')
+// Inspect the scripts GitHub runs, including steps that reuse a YAML anchor.
+interface PipelineStep { name?: string; id?: string; if?: string; run?: string; env?: Record<string, string>; with?: { ref?: string } }
+const { jobs } = parse(workflow) as { jobs: Record<string, { steps: PipelineStep[] }> }
+
+function imageStep(job: string): PipelineStep {
+  const image = jobs[job]!.steps.find((step) => step.id === 'image')
+  expect(image?.run, job).toContain('docker pull "$immutable"')
+  return image!
+}
 
 function section(job: string): string {
   const start = lines.indexOf(`  ${job}:`)
@@ -159,11 +169,12 @@ test('plan and judge run the same image, whose nare is pinned in one place (#88)
   // the jobs pull the same published image for the version they run.
   const recipe = readFileSync(join(repoRoot, 'images', 'core', 'Dockerfile'), 'utf8')
   expect(recipe).toMatch(/NARE_WHEEL=/)
-  const refs = [section('plan'), section('judge')].map(
-    (job) => job.match(/ghcr\.io\/vividynamics\/qare-core:\$QARE_VERSION/)?.[0],
-  )
-  expect(refs[0]).toBeDefined()
-  expect(refs[1]).toBe(refs[0])
+  for (const job of ['plan', 'judge']) {
+    const image = imageStep(job)
+    expect(image.env?.FLAVOUR).toBe('core')
+    expect(image.env?.QARE_VERSION).toBe('${{ needs.collect.outputs.qare-version }}')
+    expect(image.run).toBe(imageStep('collect').run)
+  }
 })
 
 test('a fork pull request skips the model-key job rather than failing', () => {
@@ -197,18 +208,15 @@ test('the pipeline needs no GitHub CLI on the runner: collect reads a linked iss
   // provenance is verified offline with `gh attestation verify --bundle`, with
   // no token, on a GitHub-hosted runner, which ships gh. A runner without gh
   // blocks that run by name; nothing else in the pipeline needs it. The step
-  // is execute's, and main_execute's copy of it (phase 6).
-  const commands = workflow.split('\n').filter((line) => /^\s*(.*[|;(&]\s*)?gh\s+[a-z]+\s/.test(line))
+  // is shared by execute and main_execute (phase 6).
+  const commands = Object.values(jobs).flatMap((job) => job.steps.flatMap((step) => step.run?.split('\n') ?? []))
+    .filter((line) => /^\s*(.*[|;(&]\s*)?gh\s+[a-z]+\s/.test(line))
   expect(commands.map((line) => line.trim())).toEqual(Array(2).fill('if ! (cd "$state" && gh attestation verify "oci://$immutable" --bundle attestation.json \\'))
-  const execute = section('execute')
-  const main = section('main_execute')
-  for (const [job, prepare] of [
-    ['execute', execute.slice(execute.indexOf('- name: Prepare the VM boundary'), execute.indexOf('- name: Reserve the client artefacts directory'))],
-    ['main_execute', main.slice(main.indexOf('- name: Prepare the VM boundary'), main.indexOf('- name: Download the plan'))],
-  ] as const) {
-    expect(prepare, job).toContain("if: env.QARE_EXECUTE_VM != 'off' && env.QARE_EXECUTE_VM != ''")
-    expect(prepare, job).toContain('command -v gh > /dev/null || blocked "this runner has no gh CLI')
-    expect(prepare, job).toContain('gh attestation verify')
+  for (const job of ['execute', 'main_execute']) {
+    const prepare = jobs[job]!.steps.find((step) => step.name === 'Prepare the VM boundary')
+    expect(prepare?.if, job).toBe("env.QARE_EXECUTE_VM != 'off' && env.QARE_EXECUTE_VM != ''")
+    expect(prepare?.run, job).toContain('command -v gh > /dev/null || blocked "this runner has no gh CLI')
+    expect(prepare?.run, job).toContain('gh attestation verify')
   }
   const collect = section('collect')
   expect(collect).toContain('"$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/issues/$number"')
@@ -397,9 +405,12 @@ test('secret-holding jobs run qare from the base commit, not the pull request tr
     expect(jobSection, `${job} installs nothing from a tree`).not.toContain('pnpm install')
     expect(jobSection, `${job} reads no version from a tree`).not.toContain('package.json')
     expect(jobSection).toContain('QARE_VERSION: ${{ needs.collect.outputs.qare-version }}')
-    const pull = jobSection.indexOf('docker pull')
+    const steps = jobs[job]!.steps
+    const checkout = steps.findIndex((step) => step.with?.ref === '${{ github.event.pull_request.base.sha }}')
+    expect(checkout).toBeGreaterThanOrEqual(0)
+    const pull = steps.indexOf(imageStep(job))
     expect(pull, `${job} must pull the image for the pinned revision's version`)
-      .toBeGreaterThan(jobSection.indexOf('ref: ${{ github.event.pull_request.base.sha }}'))
+      .toBeGreaterThan(checkout)
   }
   const collect = section('collect')
   const pinned = collect.indexOf('repository: ViviDynamics/qare\n          ref: ${{ inputs.qare-ref }}\n          path: .qare-pipeline')
@@ -413,7 +424,8 @@ test('secret-holding jobs run qare from the base commit, not the pull request tr
   const pull = collect.indexOf('- name: Pull the core image')
   expect(pull, 'collect pulls the core image once it knows the version').toBeGreaterThan(version)
   expect(collect).toContain('QARE_VERSION: ${{ steps.qare.outputs.version }}')
-  expect(collect).toContain('ref="ghcr.io/vividynamics/qare-core:$QARE_VERSION"')
+  expect(imageStep('collect').env?.FLAVOUR).toBe('core')
+  expect(imageStep('collect').run).toContain('ref="ghcr.io/vividynamics/qare-$FLAVOUR:$QARE_VERSION"')
   expect(collect).toContain('immutable="${ref%:*}@$digest"')
   expect(collect).toContain('docker pull "$immutable"')
   expect(collect).toContain('echo "digest=$immutable" >> "$GITHUB_OUTPUT"')
@@ -686,9 +698,10 @@ test("execute resolves its runtime image from the base revision's version (#194)
   // request's tree, reads no version from any file in it.
   const execute = section('execute')
   expect(execute).not.toContain('package.json')
-  const image = execute.slice(execute.indexOf('Pull the flavour image'), execute.indexOf('\n      - name:', execute.indexOf('Pull the flavour image')))
-  expect(image).toContain('QARE_VERSION: ${{ needs.collect.outputs.qare-version }}')
-  expect(image).toContain('ref="ghcr.io/vividynamics/qare-$FLAVOUR:$QARE_VERSION"')
+  const image = imageStep('execute')
+  expect(image.env?.QARE_VERSION).toBe('${{ needs.collect.outputs.qare-version }}')
+  expect(image.env?.FLAVOUR).toBe('${{ steps.flavour.outputs.flavour }}')
+  expect(image.run).toContain('ref="ghcr.io/vividynamics/qare-$FLAVOUR:$QARE_VERSION"')
   expect(execute).toContain('needs: [collect, plan]')
 })
 

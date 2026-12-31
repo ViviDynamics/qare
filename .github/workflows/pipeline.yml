@@ -571,26 +571,46 @@ jobs:
         shell: bash
         env:
           QARE_VERSION: ${{ steps.qare.outputs.version }}
-        run: |
+          FLAVOUR: core
+        run: &pull-release-image |
           set -euo pipefail
-          ref="ghcr.io/vividynamics/qare-core:$QARE_VERSION"
+          # Collect reads this version from the caller's pinned revision. Never
+          # install tools or load a pull helper from the pull request's tree.
+          ref="ghcr.io/vividynamics/qare-$FLAVOUR:$QARE_VERSION"
           if ! docker buildx version > /dev/null 2>&1; then
             echo "::error::qare image inspection needs Docker buildx with imagetools: install the buildx plugin alongside this runner's Docker client"
             exit 1
           fi
-          if ! digest="$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')"; then
-            echo "::error::qare could not resolve the published image $ref to its registry digest; nothing was pulled"
-            exit 1
-          fi
+          # Resolution and download share one budget. A pull never goes back to the tag.
+          diagnostic="$(mktemp)"
+          trap 'rm -f "$diagnostic"' EXIT
+          delays=(2 6)
+          retry_registry() {
+            local delay="${delays[0]:-}"
+            [[ -n "$delay" ]] || return 1
+            grep -Eiq -e 'blob[_ ]unknown|unknown blob|manifest[_ ]unknown' \
+              -e '(ghcr[.]io/vividynamics/qare-[^ ]+|sha256:[a-f0-9]{64}.*): not found' \
+              -e 'unexpected EOF|i/o timeout|connection reset|status( code)?[: ]+(404|429|50[0234])' "$diagnostic" || return 1
+            delays=("${delays[@]:1}")
+            echo "::warning::Registry read failed. Retrying in $delay seconds."
+            sleep "$delay"
+          }
+          until digest="$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}' 2>"$diagnostic")"; do
+            retry_registry || { echo "::error::Could not resolve the registry digest for $ref. Nothing was pulled."; exit 1; }
+          done
           if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
             echo "::error::qare registry inspection returned no valid SHA-256 digest for $ref; nothing was pulled"
             exit 1
           fi
           immutable="${ref%:*}@$digest"
-          if ! docker pull "$immutable"; then
-            echo "no published qare-core image for version $QARE_VERSION ($ref): the image family publishes when a release is tagged, so tag a release and the images job in qare's .github/workflows/release.yml publishes it; until then this pipeline stays red rather than building qare from source (#88)" >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
+          until docker pull "$immutable" > /dev/null 2>"$diagnostic"; do
+            if ! retry_registry; then
+              echo "::error::Could not pull $immutable for $ref."
+              echo "Check registry availability and the published images for qare $QARE_VERSION. This pipeline requires a released image (#88)." >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+          done
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
           echo "digest=$immutable" >> "$GITHUB_OUTPUT"
       - name: Say why a fork gets no QA
         if: github.event.pull_request.head.repo.full_name != github.repository
@@ -1027,28 +1047,8 @@ jobs:
         shell: bash
         env:
           QARE_VERSION: ${{ needs.collect.outputs.qare-version }}
-        run: |
-          set -euo pipefail
-          ref="ghcr.io/vividynamics/qare-core:$QARE_VERSION"
-          if ! docker buildx version > /dev/null 2>&1; then
-            echo "::error::qare image inspection needs Docker buildx with imagetools: install the buildx plugin alongside this runner's Docker client"
-            exit 1
-          fi
-          if ! digest="$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')"; then
-            echo "::error::qare could not resolve the published image $ref to its registry digest; nothing was pulled"
-            exit 1
-          fi
-          if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
-            echo "::error::qare registry inspection returned no valid SHA-256 digest for $ref; nothing was pulled"
-            exit 1
-          fi
-          immutable="${ref%:*}@$digest"
-          if ! docker pull "$immutable"; then
-            echo "no published qare-core image for version $QARE_VERSION ($ref): the image family publishes when a release is tagged, so tag a release and the images job in qare's .github/workflows/release.yml publishes it; until then this pipeline stays red rather than building qare from source (#88)" >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
-          echo "digest=$immutable" >> "$GITHUB_OUTPUT"
+          FLAVOUR: core
+        run: *pull-release-image
       - name: Download only the plan settings
         if: needs.collect.outputs.policy == 'locked'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1129,28 +1129,8 @@ jobs:
         shell: bash
         env:
           QARE_VERSION: ${{ needs.collect.outputs.qare-version }}
-        run: |
-          set -euo pipefail
-          ref="ghcr.io/vividynamics/qare-web:$QARE_VERSION"
-          if ! docker buildx version > /dev/null 2>&1; then
-            echo "::error::qare image inspection needs Docker buildx with imagetools: install the buildx plugin alongside this runner's Docker client"
-            exit 1
-          fi
-          if ! digest="$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')"; then
-            echo "::error::qare could not resolve the published image $ref to its registry digest; nothing was pulled"
-            exit 1
-          fi
-          if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
-            echo "::error::qare registry inspection returned no valid SHA-256 digest for $ref; nothing was pulled"
-            exit 1
-          fi
-          immutable="${ref%:*}@$digest"
-          if ! docker pull "$immutable"; then
-            echo "no published qare-web image for version $QARE_VERSION ($ref): exploring needs the browser the web image carries (#88)" >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
-          echo "digest=$immutable" >> "$GITHUB_OUTPUT"
+          FLAVOUR: web
+        run: *pull-release-image
       # The runner's docker, found as execute finds it (#209), for the boot
       # alone. ADR-0005 explains what docker access grants; here it is
       # granted to the base revision's compose file, which is code the
@@ -1715,35 +1695,7 @@ jobs:
         env:
           QARE_VERSION: ${{ needs.collect.outputs.qare-version }}
           FLAVOUR: ${{ steps.flavour.outputs.flavour }}
-        run: |
-          set -euo pipefail
-          # The runtime is pipeline infrastructure, resolved exactly as plan
-          # and judge resolve theirs (#88, rule 7): from the qare revision
-          # the caller pinned, which collect read, and never from the pull
-          # request's tree. For qare itself that revision is the base commit,
-          # so a version-bumping pull request ships green before its release
-          # exists, and the release lands after the merge, from the default
-          # branch's history (#194).
-          ref="ghcr.io/vividynamics/qare-$FLAVOUR:$QARE_VERSION"
-          if ! docker buildx version > /dev/null 2>&1; then
-            echo "::error::qare image inspection needs Docker buildx with imagetools: install the buildx plugin alongside this runner's Docker client"
-            exit 1
-          fi
-          if ! digest="$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')"; then
-            echo "::error::qare could not resolve the published image $ref to its registry digest; nothing was pulled"
-            exit 1
-          fi
-          if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
-            echo "::error::qare registry inspection returned no valid SHA-256 digest for $ref; nothing was pulled"
-            exit 1
-          fi
-          immutable="${ref%:*}@$digest"
-          if ! docker pull "$immutable"; then
-            echo "no published qare-$FLAVOUR image for version $QARE_VERSION ($ref): the image family publishes when a release is tagged, so tag a release and the images job in qare's .github/workflows/release.yml publishes it; until then this pipeline stays red rather than building qare from source (#88)" >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
-          echo "digest=$immutable" >> "$GITHUB_OUTPUT"
+        run: *pull-release-image
       # execute-vm left empty (#314, phase 5; the owner's answers of
       # 2026-12-07 and 2026-12-08): block on a GitHub-hosted runner, off on any
       # other. The choice is written to the job's environment, so every step
@@ -1784,7 +1736,7 @@ jobs:
         env:
           QARE_VERSION: ${{ needs.collect.outputs.qare-version }}
           FLAVOUR: ${{ steps.flavour.outputs.flavour }}
-        run: |
+        run: &prepare-verified-vm |
           set -euo pipefail
           state="$RUNNER_TEMP/qare-vm"
           rm -rf "$state"
@@ -1815,8 +1767,23 @@ jobs:
           [ "${FLAVOUR:-core}" != android ] || unmet "the android flavour runs an emulator, which the VM does not offer; execute-vm: off runs it on the runner"
           repo="vividynamics/qare-vm"
           ref="ghcr.io/$repo:$QARE_VERSION"
-          digest="$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}' 2> /dev/null)" \
-            || blocked "the guest image $ref could not be resolved to its registry digest"
+          # Resolution and download share one budget. A pull never goes back to the tag.
+          diagnostic="$(mktemp)"
+          trap 'rm -f "$diagnostic"' EXIT
+          delays=(2 6)
+          retry_registry() {
+            local delay="${delays[0]:-}"
+            [[ -n "$delay" ]] || return 1
+            grep -Eiq -e 'blob[_ ]unknown|unknown blob|manifest[_ ]unknown' \
+              -e '(ghcr[.]io/vividynamics/qare-[^ ]+|sha256:[a-f0-9]{64}.*): not found' \
+              -e 'unexpected EOF|i/o timeout|connection reset|status( code)?[: ]+(404|429|50[0234])' "$diagnostic" || return 1
+            delays=("${delays[@]:1}")
+            echo "::warning::Registry read failed. Retrying in $delay seconds."
+            sleep "$delay"
+          }
+          until digest="$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}' 2>"$diagnostic")"; do
+            retry_registry || blocked "the guest image $ref could not be resolved to its registry digest"
+          done
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || blocked "the registry returned no valid SHA-256 digest for $ref"
           immutable="ghcr.io/$repo@$digest"
           # The attestation bundle the release pushed beside the image
@@ -1839,7 +1806,9 @@ jobs:
               --repo ViviDynamics/qare --signer-workflow ViviDynamics/qare/.github/workflows/release.yml > verify.log 2>&1); then
             blocked "$immutable has no provenance attestation that verifies against ViviDynamics/qare's release workflow: $(tail -n 3 "$state/verify.log" | tr '\n' ' ')"
           fi
-          docker pull -q "$immutable" > /dev/null || blocked "$immutable could not be pulled"
+          until docker pull -q "$immutable" > /dev/null 2>"$diagnostic"; do
+            retry_registry || blocked "$immutable could not be pulled"
+          done
           # The files, out of the image the attestation names, each held to
           # the SHA-256 its VM.json lists before the run step runs any.
           cid="$(docker create --platform linux/amd64 "$immutable" /none)"
@@ -2445,28 +2414,8 @@ jobs:
         shell: bash
         env:
           QARE_VERSION: ${{ needs.collect.outputs.qare-version }}
-        run: |
-          set -euo pipefail
-          ref="ghcr.io/vividynamics/qare-core:$QARE_VERSION"
-          if ! docker buildx version > /dev/null 2>&1; then
-            echo "::error::qare image inspection needs Docker buildx with imagetools: install the buildx plugin alongside this runner's Docker client"
-            exit 1
-          fi
-          if ! digest="$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')"; then
-            echo "::error::qare could not resolve the published image $ref to its registry digest; nothing was pulled"
-            exit 1
-          fi
-          if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
-            echo "::error::qare registry inspection returned no valid SHA-256 digest for $ref; nothing was pulled"
-            exit 1
-          fi
-          immutable="${ref%:*}@$digest"
-          if ! docker pull "$immutable"; then
-            echo "no published qare-core image for version $QARE_VERSION ($ref): the image family publishes when a release is tagged, so tag a release and the images job in qare's .github/workflows/release.yml publishes it; until then this pipeline stays red rather than building qare from source (#88)" >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
-          echo "digest=$immutable" >> "$GITHUB_OUTPUT"
+          FLAVOUR: core
+        run: *pull-release-image
       - name: Download only the judge settings
         if: needs.collect.outputs.policy == 'locked'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -2725,14 +2674,28 @@ jobs:
         shell: bash
         env:
           IMAGE_REF: ${{ needs.judge.outputs.image-digest }}
-        run: |
+        run: &pull-judged-image |
           set -euo pipefail
           if [[ ! "$IMAGE_REF" =~ ^ghcr\.io/vividynamics/qare-core@sha256:[a-f0-9]{64}$ ]]; then
             echo "::error::judge recorded no valid immutable qare-core image; nothing is published"
             exit 1
           fi
-          docker pull "$IMAGE_REF"
-          printf 'digest=%s\n' "$IMAGE_REF" >> "$GITHUB_OUTPUT"
+          # Only the image the judge used may publish its decision.
+          for delay in 0 2 6; do
+            if (( delay )); then
+              echo "::warning::Registry read failed. Retrying the judged image in $delay seconds."
+              sleep "$delay"
+            fi
+            if problem="$(docker pull "$IMAGE_REF" 2>&1 > /dev/null)"; then
+              printf 'digest=%s\n' "$IMAGE_REF" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            grep -Eiq -e 'blob[_ ]unknown|unknown blob|manifest[_ ]unknown' \
+              -e '(ghcr[.]io/vividynamics/qare-[^ ]+|sha256:[a-f0-9]{64}.*): not found' \
+              -e 'unexpected EOF|i/o timeout|connection reset|status( code)?[: ]+(404|429|50[0234])' <<< "$problem" || break
+          done
+          echo "::error::Could not pull the judged qare-core image. Nothing is published."
+          exit 1
       - name: Check that the image reads the minted token
         if: steps.app.outputs.token != ''
         shell: bash
@@ -3519,27 +3482,8 @@ jobs:
         shell: bash
         env:
           QARE_VERSION: ${{ steps.qare.outputs.version }}
-        run: |
-          set -euo pipefail
-          ref="ghcr.io/vividynamics/qare-core:$QARE_VERSION"
-          if ! docker buildx version > /dev/null 2>&1; then
-            echo "::error::qare image inspection needs Docker buildx with imagetools: install the buildx plugin alongside this runner's Docker client"
-            exit 1
-          fi
-          if ! digest="$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')"; then
-            echo "::error::qare could not resolve the published image $ref to its registry digest; nothing was pulled"
-            exit 1
-          fi
-          if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
-            echo "::error::qare registry inspection returned no valid SHA-256 digest for $ref; nothing was pulled"
-            exit 1
-          fi
-          immutable="${ref%:*}@$digest"
-          if ! docker pull "$immutable"; then
-            echo "no published qare-core image for version $QARE_VERSION ($ref): the image family publishes when a release is tagged, so tag a release and the images job in qare's .github/workflows/release.yml publishes it; until then this pipeline stays red rather than building qare from source (#88)" >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          echo "digest=$immutable" >> "$GITHUB_OUTPUT"
+          FLAVOUR: core
+        run: *pull-release-image
       # The plan, read out of the ledger by code: every active criterion,
       # checked by the suites its ledger checks name. The ledger sits in the
       # profile directory (`<profile>/ledger.json`). A ledger that holds no
@@ -3726,35 +3670,7 @@ jobs:
         env:
           QARE_VERSION: ${{ needs.main_collect.outputs.qare-version }}
           FLAVOUR: ${{ steps.flavour.outputs.flavour }}
-        run: |
-          set -euo pipefail
-          # The runtime is pipeline infrastructure, resolved exactly as plan
-          # and judge resolve theirs (#88, rule 7): from the qare revision
-          # the caller pinned, which collect read, and never from the pull
-          # request's tree. For qare itself that revision is the base commit,
-          # so a version-bumping pull request ships green before its release
-          # exists, and the release lands after the merge, from the default
-          # branch's history (#194).
-          ref="ghcr.io/vividynamics/qare-$FLAVOUR:$QARE_VERSION"
-          if ! docker buildx version > /dev/null 2>&1; then
-            echo "::error::qare image inspection needs Docker buildx with imagetools: install the buildx plugin alongside this runner's Docker client"
-            exit 1
-          fi
-          if ! digest="$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')"; then
-            echo "::error::qare could not resolve the published image $ref to its registry digest; nothing was pulled"
-            exit 1
-          fi
-          if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
-            echo "::error::qare registry inspection returned no valid SHA-256 digest for $ref; nothing was pulled"
-            exit 1
-          fi
-          immutable="${ref%:*}@$digest"
-          if ! docker pull "$immutable"; then
-            echo "no published qare-$FLAVOUR image for version $QARE_VERSION ($ref): the image family publishes when a release is tagged, so tag a release and the images job in qare's .github/workflows/release.yml publishes it; until then this pipeline stays red rather than building qare from source (#88)" >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
-          echo "digest=$immutable" >> "$GITHUB_OUTPUT"
+        run: *pull-release-image
       # execute-vm left empty, as in execute (#314, phases 5 and 6; the
       # owner's answers of 2026-12-07 and 2026-12-08): block on a
       # GitHub-hosted runner, off on any other. The choice is written to the job's environment, so every step
@@ -3795,73 +3711,7 @@ jobs:
         env:
           QARE_VERSION: ${{ needs.main_collect.outputs.qare-version }}
           FLAVOUR: ${{ steps.flavour.outputs.flavour }}
-        run: |
-          set -euo pipefail
-          state="$RUNNER_TEMP/qare-vm"
-          rm -rf "$state"
-          mkdir -p "$state/files"
-          case "${QARE_EXECUTE_VM:-}" in
-            block) ;;
-            *)
-              reason="execute-vm takes 'off' or 'block', not '${QARE_EXECUTE_VM:-}': nothing was run"
-              echo "$reason" >> "$GITHUB_STEP_SUMMARY"
-              echo "::error::$reason"
-              exit 1
-              ;;
-          esac
-          # One outcome, written for the run step: a verdict and its reason.
-          stop() {
-            printf '%s\n' "$1" > "$state/verdict"
-            printf '%s\n' "$2" > "$state/reason"
-            echo "$2" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          }
-          unmet() { stop refused "refused: unmet requirement: a VM boundary (execute-vm: block): $1. Nothing was provisioned."; }
-          blocked() { stop blocked "the VM boundary (execute-vm: block) could not start: $1"; }
-          [ "$(uname -s)" = Linux ] || unmet "the VM boots on Linux, and this runner is $(uname -s)"
-          [ "$(uname -m)" = x86_64 ] || unmet "the VM boots on x86_64, and this runner is $(uname -m)"
-          [ -c /dev/kvm ] || unmet "/dev/kvm is not there on this runner"
-          # The android flavour boots an emulator, and the guest offers no
-          # virtualisation to its own processes (ADR-0014).
-          [ "${FLAVOUR:-core}" != android ] || unmet "the android flavour runs an emulator, which the VM does not offer; execute-vm: off runs it on the runner"
-          repo="vividynamics/qare-vm"
-          ref="ghcr.io/$repo:$QARE_VERSION"
-          digest="$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}' 2> /dev/null)" \
-            || blocked "the guest image $ref could not be resolved to its registry digest"
-          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || blocked "the registry returned no valid SHA-256 digest for $ref"
-          immutable="ghcr.io/$repo@$digest"
-          # The attestation bundle the release pushed beside the image
-          # (push-to-registry), found under the tag the registry keeps for
-          # the image's digest, fetched with the registry's anonymous pull
-          # token.
-          command -v gh > /dev/null || blocked "this runner has no gh CLI to verify the provenance of $immutable"
-          token="$(curl -fsS "https://ghcr.io/token?scope=repository:$repo:pull" | jq -er .token)" \
-            || blocked "the registry gave no pull token to read the provenance of $immutable"
-          bundle_manifest="$(curl -fsS -H "Authorization: Bearer $token" -H 'Accept: application/vnd.oci.image.index.v1+json' \
-              "https://ghcr.io/v2/$repo/manifests/sha256-${digest#sha256:}" \
-            | jq -er '[.manifests[]? | select(.artifactType == "application/vnd.dev.sigstore.bundle.v0.3+json")][0].digest')" \
-            || blocked "$immutable has no provenance attestation in the registry"
-          layer="$(curl -fsS -H "Authorization: Bearer $token" -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
-              "https://ghcr.io/v2/$repo/manifests/$bundle_manifest" | jq -er '.layers[0].digest')" \
-            || blocked "the provenance attestation of $immutable cannot be read"
-          curl -fsSL -H "Authorization: Bearer $token" -o "$state/attestation.json" "https://ghcr.io/v2/$repo/blobs/$layer" \
-            || blocked "the provenance attestation of $immutable cannot be read"
-          if ! (cd "$state" && gh attestation verify "oci://$immutable" --bundle attestation.json \
-              --repo ViviDynamics/qare --signer-workflow ViviDynamics/qare/.github/workflows/release.yml > verify.log 2>&1); then
-            blocked "$immutable has no provenance attestation that verifies against ViviDynamics/qare's release workflow: $(tail -n 3 "$state/verify.log" | tr '\n' ' ')"
-          fi
-          docker pull -q "$immutable" > /dev/null || blocked "$immutable could not be pulled"
-          # The files, out of the image the attestation names, each held to
-          # the SHA-256 its VM.json lists before the run step runs any.
-          cid="$(docker create --platform linux/amd64 "$immutable" /none)"
-          for f in VM.json vmlinux kernel.config rootfs.img firecracker jailer qare-vm-run; do
-            docker cp -q "$cid:/$f" "$state/files/$f" || { docker rm "$cid" > /dev/null; blocked "$immutable carries no /$f"; }
-          done
-          docker rm "$cid" > /dev/null
-          (cd "$state/files" && jq -r '.files | to_entries[] | "\(.value)  \(.key)"' VM.json | sha256sum -c --quiet - > /dev/null 2>&1) \
-            || blocked "a file in $immutable does not match the SHA-256 its VM.json names"
-          printf '%s\n' "$immutable" > "$state/image"
-          echo "The run executes inside a VM whose traffic the runner holds to the profile's allow list: \`$immutable\`, provenance verified against ViviDynamics/qare's release workflow." >> "$GITHUB_STEP_SUMMARY"
+        run: *prepare-verified-vm
       - name: Download the plan
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -4292,28 +4142,8 @@ jobs:
         shell: bash
         env:
           QARE_VERSION: ${{ needs.main_collect.outputs.qare-version }}
-        run: |
-          set -euo pipefail
-          ref="ghcr.io/vividynamics/qare-core:$QARE_VERSION"
-          if ! docker buildx version > /dev/null 2>&1; then
-            echo "::error::qare image inspection needs Docker buildx with imagetools: install the buildx plugin alongside this runner's Docker client"
-            exit 1
-          fi
-          if ! digest="$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')"; then
-            echo "::error::qare could not resolve the published image $ref to its registry digest; nothing was pulled"
-            exit 1
-          fi
-          if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
-            echo "::error::qare registry inspection returned no valid SHA-256 digest for $ref; nothing was pulled"
-            exit 1
-          fi
-          immutable="${ref%:*}@$digest"
-          if ! docker pull "$immutable"; then
-            echo "no published qare-core image for version $QARE_VERSION ($ref): the image family publishes when a release is tagged, so tag a release and the images job in qare's .github/workflows/release.yml publishes it; until then this pipeline stays red rather than building qare from source (#88)" >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
-          echo "digest=$immutable" >> "$GITHUB_OUTPUT"
+          FLAVOUR: core
+        run: *pull-release-image
       - name: Download only the judge settings
         if: needs.main_collect.outputs.policy == 'locked'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -4503,14 +4333,7 @@ jobs:
         shell: bash
         env:
           IMAGE_REF: ${{ needs.main_judge.outputs.image-digest }}
-        run: |
-          set -euo pipefail
-          if [[ ! "$IMAGE_REF" =~ ^ghcr\.io/vividynamics/qare-core@sha256:[a-f0-9]{64}$ ]]; then
-            echo "::error::judge recorded no valid immutable qare-core image; nothing is published"
-            exit 1
-          fi
-          docker pull "$IMAGE_REF"
-          printf 'digest=%s\n' "$IMAGE_REF" >> "$GITHUB_OUTPUT"
+        run: *pull-judged-image
       - name: Check that the image reads the minted token
         if: steps.app.outputs.token != ''
         shell: bash
