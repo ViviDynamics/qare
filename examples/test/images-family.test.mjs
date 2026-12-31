@@ -7,12 +7,14 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { recipeEvidence } from '../../.qa/checks/nare-recipes.mjs'
 import { imageInputs, runtimeEvidence } from '../../.qa/checks/nare-images.mjs'
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url))
+const { parse } = createRequire(new URL('../../packages/core/package.json', import.meta.url))('yaml')
 
 test('the core image recipe builds the workspace, stamps the pinned versions and runs as qare', async () => {
   const dockerfile = await readFile(join(ROOT, 'images', 'core', 'Dockerfile'), 'utf8')
@@ -121,16 +123,17 @@ test('the release workflow runs the android preboot check both ways', async () =
 test('the pipeline pulls the image family instead of building qare from source', async () => {
   // The jobs live in the reusable pipeline (#145); qare.yml only calls it.
   const workflow = await readFile(join(ROOT, '.github', 'workflows', 'pipeline.yml'), 'utf8')
-  assert.match(workflow, /ghcr\.io\/vividynamics\/qare-core:\$QARE_VERSION/, 'plan and judge pull the core image for the version they run')
-  assert.match(workflow, /FLAVOUR: \$\{\{ steps\.flavour\.outputs\.flavour \}\}/, 'execute reads the flavour the profile targets')
-  assert.match(workflow, /ghcr\.io\/vividynamics\/qare-\$FLAVOUR:\$QARE_VERSION/, 'execute pulls the flavour the profile targets')
+  const { jobs } = parse(workflow)
   assert.match(workflow, /QARE_IMAGE_REF/, 'the run names the image ref in its evidence')
   assert.match(workflow, /QARE_IMAGE_DIGEST/, 'the run names the image digest in its evidence')
-  const sections = workflow.split('\n  # label: ')
   for (const job of ['plan', 'execute', 'judge']) {
-    const section = sections.find((one) => one.startsWith(job))
-    assert.ok(section, `the ${job} job exists`)
-    assert.doesNotMatch(section, /pnpm install --frozen-lockfile/, `the ${job} job builds no qare from source`)
+    const { steps } = jobs[job]
+    const image = steps.find((step) => step.id === 'image')
+    assert.equal(image.env.FLAVOUR, job === 'execute' ? '${{ steps.flavour.outputs.flavour }}' : 'core')
+    assert.equal(image.env.QARE_VERSION, '${{ needs.collect.outputs.qare-version }}')
+    assert.match(image.run, /ghcr\.io\/vividynamics\/qare-\$FLAVOUR:\$QARE_VERSION/)
+    assert.match(image.run, /docker pull "\$immutable"/)
+    assert.doesNotMatch(JSON.stringify(jobs[job]), /pnpm install --frozen-lockfile/, `the ${job} job builds no qare from source`)
   }
 })
 

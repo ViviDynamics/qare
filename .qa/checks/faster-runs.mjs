@@ -111,10 +111,12 @@ try {
     tool('docker', `printf '%s\\n' "$*" >> "$RUNNER_TEMP/docker-calls"; case "$1 $2" in "buildx version") return 0 ;; "buildx imagetools") echo "${DIGEST}" ;; esac; return 0`)
     const output = join(dir, 'output')
     writeFileSync(output, '')
-    const pulled = runScript(stepOf('collect', 'Pull the core image').run, dir, { QARE_VERSION: '2026.11.17', GITHUB_OUTPUT: output })
+    const pull = stepOf('collect', 'Pull the core image')
+    assert.equal(pull.env.FLAVOUR, 'core')
+    const pulled = runScript(pull.run, dir, { FLAVOUR: pull.env.FLAVOUR, QARE_VERSION: '2026.11.17', GITHUB_OUTPUT: output })
     assert.equal(pulled.status, 0, pulled.stderr)
     const imageRef = `ghcr.io/vividynamics/qare-core@${DIGEST}`
-    assert.equal(readFileSync(output, 'utf8').trim(), `digest=${imageRef}`)
+    assert.equal(readFileSync(output, 'utf8').trim(), `ref=ghcr.io/vividynamics/qare-core:2026.11.17\ndigest=${imageRef}`)
     const pullCalls = readFileSync(join(dir, 'docker-calls'), 'utf8').trim().split('\n')
     assert.deepEqual(pullCalls.slice(-2), [`buildx imagetools inspect ghcr.io/vividynamics/qare-core:2026.11.17 --format {{.Manifest.Digest}}`, `pull ${imageRef}`])
     // collect's own inputs step, run: qare is the image's, run with no network, on the pull request body as a file.
