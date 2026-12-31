@@ -1,0 +1,77 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-31T01:13:35.926Z",
+  "runId": "pr-618",
+  "startedAt": "2026-12-31T01:11:14.285Z",
+  "finishedAt": "2026-12-31T01:12:23.395Z",
+  "wallMs": 69110,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-b7b31a33a1f183db",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-46cf92dbdfebf73d",
+        "outcome": "unverified",
+        "reason": "verifier: The binding-mismatch evidence exercises only the plan stage. The 'rejects a missing or changed <binding> after collection' test calls invoke(['verify', 'plan'], ...) for every binding field (repository, repository ID, run, attempt, event, SHAs, image). No judge-stage verify is run with a changed binding, so the evidence does not show that judgment rejects mismatched run or revision settings, which the criterion requires. The judge-side tampering in pipeline-capacity only covers a replaced artifact, not a changed run or revision binding."
+      },
+      {
+        "id": "c-9dd0f42fb7ffe5e6",
+        "outcome": "unverified",
+        "reason": "verifier: The criterion says a caller without a policy keeps its existing behavior, including first-profile onboarding. The selected checks do not show onboarding. The legacy check (pipeline-capacity, 'legacy callers pass the original strings through...') covers only the pass-through of legacy strings on the plan, judge and main_judge steps and that execution gets no snapshot. The standalone-check check (organization-command, 'standalone check still takes a single-dash sentence...') covers the legacy environment for check. Neither runs `--pr-profile` onboarding without a policy, so that part of the criterion is unshown."
+      }
+    ],
+    "counts": {
+      "proven": 1,
+      "unverified": 2
+    }
+  },
+  "qareVersion": "2026.12.79",
+  "model": {
+    "plan": {
+      "inputTokens": 244476,
+      "outputTokens": 8084
+    },
+    "judge": {
+      "inputTokens": 428808,
+      "outputTokens": 8155
+    }
+  },
+  "context": {
+    "pr": 618
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-31T01:06:03Z",
+      "completedAt": "2026-12-31T01:07:42Z",
+      "wallMs": 99000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-31T01:07:49Z",
+      "completedAt": "2026-12-31T01:08:15Z",
+      "wallMs": 26000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-31T01:08:22Z",
+      "completedAt": "2026-12-31T01:09:45Z",
+      "wallMs": 83000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-31T01:09:52Z",
+      "completedAt": "2026-12-31T01:12:35Z",
+      "wallMs": 163000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-31T01:12:40Z",
+      "completedAt": "2026-12-31T01:13:38Z",
+      "wallMs": 58000
+    }
+  ]
+}
