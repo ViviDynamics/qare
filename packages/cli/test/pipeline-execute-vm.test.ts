@@ -194,13 +194,24 @@ function fakes(dir: string): void {
   writeFileSync(join(files, 'VM.json'), JSON.stringify({ versions: { firecracker: 'v1.18.0' }, files: manifest }))
   bin(dir, 'docker', `echo "docker $*" >> "$HOME/calls"
 case "$1 $2" in
-  "buildx imagetools") echo "${DIGEST}" ;;
-  "pull -q") [ -z "\${FAKE_PULL_FAILS:-}" ] ;;
+  "buildx imagetools")
+    if [ -n "\${FAKE_MISSING_FIRST:-}" ] && [ "$(grep -c '^docker buildx ' "$HOME/calls")" = 1 ]; then
+      echo "ERROR: $4: not found" >&2
+      exit 1
+    fi
+    echo "${DIGEST}" ;;
+  "pull -q")
+    if [ "$(grep -c '^docker pull ' "$HOME/calls")" -le "\${FAKE_FAILURES:-0}" ]; then
+      echo 'BLOB_UNKNOWN: blob unknown to registry' >&2
+      exit 1
+    fi
+    [ -z "\${FAKE_PULL_FAILS:-}" ] ;;
   "create --platform") echo cid ;;
   "cp -q") cp "${files}/\${3#cid:/}" "$4" ;;
   "rm cid") ;;
   *) exit 1 ;;
 esac`)
+  bin(dir, 'sleep', 'echo "sleep $1" >> "$HOME/calls"')
   bin(dir, 'curl', `echo "curl $*" >> "$HOME/calls"
 url="\${*: -1}"
 case "$url" in
@@ -212,6 +223,30 @@ case "$url" in
 esac`)
   bin(dir, 'gh', 'echo "gh $*" >> "$HOME/calls"; [ -z "${FAKE_VERIFY_FAILS:-}" ] || { echo "verifying with issuer sigstore.dev: no matching attestation" >&2; exit 1; }')
 }
+
+test('guest pull recovery keeps the attested digest and never creates a VM from an exhausted pull', () => {
+  for (const failures of [1, 2]) {
+    const dir = scratch()
+    fakes(dir)
+    const result = prepare(dir, '/dev/null', { FAKE_MISSING_FIRST: '1', FAKE_FAILURES: String(failures) })
+    expect(result.status, result.stderr).toBe(0)
+    const calls = readFileSync(join(dir, 'calls'), 'utf8')
+    const image = `ghcr.io/vividynamics/qare-vm@${DIGEST}`
+    expect(calls.match(/docker buildx imagetools inspect/g)).toHaveLength(2)
+    expect(calls.match(/^sleep .*$/gm)).toEqual(['sleep 2', 'sleep 6'])
+    expect(calls.match(/gh attestation verify/g)).toHaveLength(1)
+    expect(calls.lastIndexOf('imagetools inspect')).toBeLessThan(calls.indexOf('gh attestation verify'))
+    expect(calls.indexOf('gh attestation verify')).toBeLessThan(calls.indexOf('docker pull'))
+    expect(calls.match(/^docker pull .*$/gm)).toEqual(Array(2).fill(`docker pull -q ${image}`))
+    if (failures === 1) {
+      expect(state(dir, 'image')).toBe(image)
+    } else {
+      expect(state(dir, 'verdict')).toBe('blocked')
+      expect(calls).not.toContain('docker create')
+      expect(existsSync(join(dir, 'temp/qare-vm/image'))).toBe(false)
+    }
+  }
+})
 
 test('under block the guest is resolved to its digest, its attestation read anonymously from the registry and verified, and its files held to VM.json', () => {
   const dir = scratch()
