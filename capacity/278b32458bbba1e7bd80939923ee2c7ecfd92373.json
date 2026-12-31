@@ -1,0 +1,1 @@
+{"product":"qare","version":1,"shared":{"defaults":{},"policy":{"ceilings":{}}},"organization":{"defaults":{"plan-batch-size":1,"plan-concurrency":1,"verify-batch-size":1,"max-output-tokens":16384},"policy":{"ceilings":{}}},"repository":{}}
