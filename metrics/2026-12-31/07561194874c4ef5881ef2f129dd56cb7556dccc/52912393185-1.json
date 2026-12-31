@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-31T06:07:37.684Z",
+  "runId": "pr-620",
+  "startedAt": "2026-12-31T06:06:51.977Z",
+  "finishedAt": "2026-12-31T06:06:55.012Z",
+  "wallMs": 3035,
+  "verdict": "failed",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-84afd9ce2ba04f98",
+        "outcome": "failed"
+      },
+      {
+        "id": "c-b2e379c011806314",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it: planning failed (PlanStepError: the model could not produce a usable plan: criterion c-b2e379c011806314 command check \"generated caller tests select the base revision for pull requests\": packages/cli/test/pipeline-caller.test.ts is not among the declared run inputs. A command check may read only the declared run inputs (.qa, .github/qare-policy.lock); rewrite the command against them, or mark the criterion unplannable.)"
+      }
+    ],
+    "counts": {
+      "failed": 1,
+      "unverified": 1
+    }
+  },
+  "qareVersion": "2026.12.80",
+  "model": {
+    "plan": {
+      "inputTokens": 970702,
+      "outputTokens": 32486
+    }
+  },
+  "context": {
+    "pr": 620
+  },
+  "jobs": [
+    {
+      "name": "build",
+      "startedAt": "2026-12-31T05:59:31Z",
+      "completedAt": "2026-12-31T06:01:12Z",
+      "wallMs": 101000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-31T06:01:18Z",
+      "completedAt": "2026-12-31T06:01:43Z",
+      "wallMs": 25000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-31T06:01:50Z",
+      "completedAt": "2026-12-31T06:05:28Z",
+      "wallMs": 218000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-31T06:05:34Z",
+      "completedAt": "2026-12-31T06:07:10Z",
+      "wallMs": 96000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-31T06:07:16Z",
+      "completedAt": "2026-12-31T06:07:41Z",
+      "wallMs": 25000
+    }
+  ]
+}
