@@ -1520,8 +1520,7 @@ async function planCommand(argv: string[], out: Writer, err: Writer): Promise<nu
           : 'explore: target did not run: the base revision has no profile, so the plan job served no target to explore; it starts with the first pull request after the profile lands on the base\n',
       )
     }
-    await writeFile(outPath, `${JSON.stringify(plan, null, 2)}\n`, 'utf8')
-    await record.write()
+    await record.write(() => writeFile(outPath, `${JSON.stringify(plan, null, 2)}\n`, 'utf8'))
     const unplannable = plan.criteria.filter((criterion) => 'unplannable' in criterion).length
     out.write(
       `planned ${plan.criteria.length} criteria (${unplannable} unplannable); ${outPath}\n`,

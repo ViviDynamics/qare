@@ -98,7 +98,10 @@ the inspected settings and a SHA-256 digest of the exact output bytes in
 `concurrency.usable` show how many workers were requested and how many could
 run. Exploration and MCP sessions use a single worker. For a new run use a
 fresh output path or evidence directory. Even a standalone command refuses
-to reuse an output that already has a settings record.
+to reuse an output that already has a settings record. If two planners
+target the same path, a completed plan with a settings record keeps that
+path. A failed settings write leaves no partial record, so you can retry
+at the same path after fixing the write error.
 
 The settings digest covers the normalized repository, product, version,
 selected layers and both sets of ceilings. It excludes paths, unrelated

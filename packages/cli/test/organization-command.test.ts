@@ -1,12 +1,17 @@
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { RESULT_SCHEMA_VERSION } from '@qare/core'
 import { main } from '../src/index.js'
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>()
+  return { ...fs, readFile: vi.fn(fs.readFile), writeFile: vi.fn(fs.writeFile) }
+})
 
 const catalog = fileURLToPath(new URL('../../../examples/organizations.yaml', import.meta.url))
 const use = ['--org-config', catalog]
@@ -21,6 +26,7 @@ beforeEach(async () => {
     vi.stubEnv(key, undefined)
 })
 afterEach(async () => {
+  vi.resetAllMocks()
   vi.unstubAllEnvs()
   await rm(dir, { recursive: true, force: true })
 })
@@ -197,6 +203,69 @@ test.each(['plan', 'check', 'judge'])('%s never associates new evidence with a s
   expect(existsSync(f.log) ? await f.calls() : []).toEqual(calls)
   expect(await readFile(output, 'utf8')).toBe(contents)
   expect(await readFile(output + '.settings.json', 'utf8')).toBe(record)
+})
+
+test('a partial settings write leaves the output path reusable', async () => {
+  const f = await fixture()
+  vi.stubEnv('GITHUB_REPOSITORY', 'example-org/web')
+  const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+  const args = [...f.planArgs, ...use]
+  const before = await readdir(dir)
+  vi.mocked(writeFile).mockImplementation(async (path, data, options) => {
+    if (typeof data === 'string' && data.includes('"outputDigest"')) {
+      await fs.writeFile(path, data.slice(0, 5), options)
+      throw Object.assign(new Error('no space left'), { code: 'ENOSPC' })
+    }
+    return fs.writeFile(path, data, options)
+  })
+  expect(await invoke(args)).toMatchObject({ code: 4, err: expect.stringContaining('no space left') })
+  expect((await readdir(dir)).filter(name => !before.includes(name)).sort()).toEqual(['calls', 'plan.json'])
+  vi.mocked(writeFile).mockReset()
+  expect(await invoke(args)).toMatchObject({ code: 0 })
+  const digest = createHash('sha256').update(await readFile(f.plan)).digest('hex')
+  expect((await json(f.plan + '.settings.json')).outputDigest).toBe('sha256:' + digest)
+})
+
+test('until the settings record is complete, even a standalone planner cannot replace the output', async () => {
+  const f = await fixture()
+  vi.stubEnv('GITHUB_REPOSITORY', 'example-org/web')
+  const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+  let competingExit: number | undefined
+  vi.mocked(writeFile).mockImplementation(async (path, data, options) => {
+    if (typeof data === 'string' && data.includes('"outputDigest"')) {
+      expect(existsSync(f.plan + '.settings.json')).toBe(false)
+      competingExit = (await invoke(f.planArgs)).code
+    }
+    return fs.writeFile(path, data, options)
+  })
+  const result = await invoke([...f.planArgs, ...use])
+  expect(result.code, result.err).toBe(0)
+  expect(competingExit).toBe(4)
+  expect((await lstat(f.plan + '.settings.json')).mode & 0o777).toBe(0o600)
+})
+
+test('a planner that finishes late cannot replace a competing plan or its settings', async () => {
+  const f = await fixture()
+  vi.stubEnv('GITHUB_REPOSITORY', 'example-org/web')
+  const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+  const other = join(dir, 'other.json')
+  await writeFile(other, JSON.stringify(criteria.slice(0, 1)))
+  const args = [...f.planArgs, ...use]
+  // Let the second plan finish after the first has checked the path, without relying on timing.
+  let winner: { plan: string; settings: string } | undefined
+  vi.mocked(readFile).mockImplementation(async (path, options) => {
+    if (path === other) {
+      const result = await invoke(args)
+      expect(result.code, result.err).toBe(0)
+      winner = { plan: await fs.readFile(f.plan, 'utf8'), settings: await fs.readFile(f.plan + '.settings.json', 'utf8') }
+    }
+    return fs.readFile(path, options)
+  })
+  const loser = await invoke(args.map(arg => arg === join(dir, 'criteria.json') ? other : arg))
+  expect(winner).toBeDefined()
+  expect(loser.code).toBe(4)
+  expect(await readFile(f.plan, 'utf8')).toBe(winner!.plan)
+  expect(await readFile(f.plan + '.settings.json', 'utf8')).toBe(winner!.settings)
 })
 
 test.each(['edited', 'symlink', 'dangling'])('plan refuses a pre-existing %s settings file without following or replacing it', async kind => {
