@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { lstat, readFile, writeFile } from 'node:fs/promises'
+import { link, lstat, open, readFile, unlink, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import {
   repositoryIdentity, resolveOrganizationSettings, SETTING_NAMES, settingInteger,
@@ -92,26 +92,47 @@ export async function modelOptions(command: Command, args: string[]): Promise<{
   return { sentences, organization }
 }
 
+async function requireFreshOutput(path: string) {
+  try {
+    await lstat(path + '.settings.json')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw error
+  }
+  throw new Error(`${path}.settings.json already exists. Choose a fresh output path or evidence directory.`)
+}
+
 // Check even on a legacy invocation: overwriting an artifact would wrongly
 // associate its previous policy with this run. Never follow or erase a record.
 export async function settingsRecord(organization: OrganizationSettings | undefined, output: string, ...otherOutputs: string[]) {
-  for (const path of [output, ...otherOutputs]) {
-    try {
-      await lstat(path + '.settings.json')
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
-      throw error
-    }
-    throw new Error(`${path}.settings.json already exists. Choose a fresh output path or evidence directory.`)
-  }
+  for (const path of [output, ...otherOutputs]) await requireFreshOutput(path)
   let concurrency: { requested: number; usable: number } | undefined
   return {
     onConcurrency: (capacity: { requested: number; usable: number }) => { concurrency = capacity },
-    async write(): Promise<void> {
-      if (organization) {
-        const outputDigest = 'sha256:' + createHash('sha256').update(await readFile(output)).digest('hex')
-        const body = JSON.stringify({ ...organization, concurrency, outputDigest }, null, 2)
-        await writeFile(output + '.settings.json', body + '\n', { mode: 0o600, flag: 'wx' })
+    async write(writePlan?: () => Promise<void>): Promise<void> {
+      if (!organization && !writePlan) return
+      // The staging file doubles as an exclusive reservation. A peer can
+      // finish during planning, so recheck after acquiring it, before writing.
+      const path = output + '.settings.json'
+      const staging = path + '.tmp'
+      const file = await open(staging, 'wx', 0o600)
+      try {
+        try {
+          if (writePlan) {
+            await requireFreshOutput(output)
+            await writePlan()
+          }
+          if (!organization) return
+          const outputDigest = 'sha256:' + createHash('sha256').update(await readFile(output)).digest('hex')
+          const body = JSON.stringify({ ...organization, concurrency, outputDigest }, null, 2)
+          await writeFile(file, body + '\n')
+        } finally {
+          await file.close()
+        }
+        // Publish only complete records. Unlike rename, link refuses to replace a peer's record.
+        await link(staging, path)
+      } finally {
+        await unlink(staging)
       }
     },
   }
