@@ -109,7 +109,8 @@ function run(s: Step, extra = {}) {
   writeFileSync(env.GITHUB_OUTPUT!, '')
   const vars = Object.fromEntries(Object.entries(s.env).map(([key, value]) => [key, render(value, extra)]))
   const result = spawnSync('bash', ['-c', s.run], { cwd, env: { ...env, ...vars }, encoding: 'utf8' })
-  if (result.status) throw new Error(result.stderr || 'step refused')
+  if (result.error) throw result.error
+  if (result.status !== 0) throw new Error(result.stderr || result.signal || result.stdout || 'step refused')
   return Object.fromEntries(readFileSync(env.GITHUB_OUTPUT!, 'utf8').trim().split('\n')
     .map(line => [line.split('=')[0], line.slice(line.indexOf('=') + 1)]))
 }
@@ -181,6 +182,64 @@ test('the offline policy lock check accepts a regular file and rejects an execut
   expect(readFileSync(path, 'utf8')).toBe(pin + '\n')
   expect(check()).toMatchObject({ status: 1, stderr: expect.stringContaining('regular') })
 })
+test('a signal ends a step even if it already wrote its outputs', () => {
+  const interrupted = { ...capacity('collect'), run: 'echo policy=locked >> "$GITHUB_OUTPUT"; kill -TERM $$' }
+  expect(() => run(interrupted)).toThrow(/SIGTERM/)
+})
+
+test('a branch forked before the caller existed uses the reviewed base policy', () => {
+  writeFileSync(join(cwd, '.github/other'), 'original')
+  git('rm', '-q', caller, lock)
+  const fork = commit()
+  mkdirSync(join(cwd, '.github/workflows'), { recursive: true })
+  writeFileSync(join(cwd, caller), "      qare-ref: '2026.12.1'\n")
+  writeFileSync(join(cwd, lock), pin + '\n')
+  base = commit()
+  git('checkout', '-q', fork)
+  writeFileSync(join(cwd, '.github/other'), 'branch edit')
+  head = commit()
+  git('checkout', '-q', base)
+  expect(run(capacity('collect')).policy).toBe('locked')
+})
+
+test('a branch that deletes the reviewed caller is refused', () => {
+  git('rm', '-q', caller)
+  head = commit()
+  git('checkout', '-q', base)
+  expect(() => run(capacity('collect'))).toThrow(/removes the reviewed QARE caller/)
+})
+
+function pinnedCaller(release: string, quote: string, comment: string) {
+  return `    uses: ViviDynamics/qare/.github/workflows/pipeline.yml@${release}${comment}
+    with:
+      qare-ref: ${quote}${release}${quote}${comment}
+      plan-batch-size: '4'
+`
+}
+
+test.each([['"', ''], ['', ''], ["'", ' # keep'], ['"', '  # keep'], ['', ' # keep']])(
+  'a release-only update accepts quote %j and comment %j', (quote, comment) => {
+    writeFileSync(join(cwd, caller), pinnedCaller('2026.12.1', quote, comment))
+    base = commit()
+    proposal(pinnedCaller('2026.12.2', quote, comment))
+    expect(run(capacity('collect')).policy).toBe('locked')
+  },
+)
+
+test('release changes do not mask edited comments, capacity overrides or other refs', () => {
+  const original = pinnedCaller('2026.12.1', '"', ' # keep')
+  writeFileSync(join(cwd, caller), original)
+  base = commit()
+  const update = pinnedCaller('2026.12.2', '"', ' # keep')
+  for (const changed of [
+    update.replace('keep', 'changed'), update.replace("'4'", "'10'"),
+    update.replace('@2026.12.2', '@main'), update.replace('"2026.12.2"', 'TAG'),
+  ]) {
+    proposal(changed)
+    expect(() => run(capacity('collect'))).toThrow(/Review caller changes separately/)
+  }
+})
+
 test('PR changes cannot supply overrides, change the pin or suppress a malformed trusted pin', () => {
   proposal("      plan-batch-size: '10'\n")
   expect(() => run(capacity('collect'))).toThrow()

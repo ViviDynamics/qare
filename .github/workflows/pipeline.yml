@@ -939,14 +939,30 @@ jobs:
           [[ "$GITHUB_WORKFLOW_REF" == "$GITHUB_REPOSITORY/$caller@"* ]]
           directory=$(mktemp -d "$RUNNER_TEMP/qare-capacity.XXXXXXXX")
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            for ref in "$BASE_SHA" "$HEAD_SHA"; do
-              git show "$ref:$caller" | sed -E \
-                -e 's|^( +uses: ViviDynamics/qare/\.github/workflows/pipeline\.yml@)[0-9]{4}\.[0-9]+\.[0-9]+$|\1TAG|' \
-                -e "s/^( +qare-ref: )'[0-9]{4}\.[0-9]+\.[0-9]+'$/\1TAG/" > "$directory/$ref"
-            done
-            if ! cmp -s "$directory/$BASE_SHA" "$directory/$HEAD_SHA"; then
-              echo "::error::Review caller changes separately before supplying QARE capacity overrides"
-              exit 1
+            # A branch can predate the caller. Use the fork point only to
+            # detect edits, never as the source of reviewed settings.
+            git cat-file -e "$BASE_SHA:$caller"
+            fork=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
+            original=$(git ls-tree "$fork" -- "$caller")
+            proposed=$(git ls-tree "$HEAD_SHA" -- "$caller")
+            if [ "$original" != "$proposed" ]; then
+              if [ -z "$proposed" ]; then
+                echo "::error::The pull request removes the reviewed QARE caller"
+                exit 1
+              fi
+              tag='[0-9]{4}\.[0-9]+\.[0-9]+'
+              suffix='([[:blank:]]+(#.*)?)?$'
+              for ref in "$BASE_SHA" "$HEAD_SHA"; do
+                # Mark unmatched lines so a literal TAG cannot equal a normalized release.
+                git show "$ref:$caller" | sed -E \
+                  -e 's/^/=/' \
+                  -e "s|^=( +uses: ViviDynamics/qare/\.github/workflows/pipeline\.yml@)$tag$suffix|\1TAG\2|" \
+                  -e "s/^=( +qare-ref: )('$tag'|\"$tag\"|$tag)$suffix/\1TAG\3/" > "$directory/$ref"
+              done
+              if ! cmp -s "$directory/$BASE_SHA" "$directory/$HEAD_SHA"; then
+                echo "::error::Review caller changes separately before supplying QARE capacity overrides"
+                exit 1
+              fi
             fi
           fi
           git show "$BASE_SHA:$lock" > "$directory/lock"
