@@ -154,8 +154,11 @@ SHA-256 digest of the schema, normalized repository identity and exact file.
    description, PR-controlled job output, checkout or application profile.
 3. Collection reads the lock at the PR base or the default-branch commit.
    A PR introducing the lock still runs against the previous policy.
-   With a lock, a PR can update the two release pins in the standard
-   caller. Other changes to the caller are refused before using its inputs.
+   A branch that predates the caller uses the base policy if it leaves the
+   caller untouched. With a lock, a PR can update the two release pins in
+   the standard caller. The value of `qare-ref` can be single-quoted,
+   double-quoted or unquoted. Keep any trailing comments on both pins
+   unchanged. Other caller edits are refused before using its inputs.
    For a different caller change, follow the staged rollback below, then
    re-enroll with the new caller.
 4. After merge, run the main lane and check the collection summary against
